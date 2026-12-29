@@ -4,15 +4,15 @@
  * closed list.
  * - `sealValidityRequest`: the page sends a validity request without binders and an enclave address, and gets back
  *   the sealed request.
- * - `sealSpendRequest`: the page sends a spend intent (a ragequit, or a screened transfer under the ASP's signed record)
- *   and an enclave address; the wallet builds the payload and its validity request itself, and gets back the sealed
+ * - `sealSpendRequest`: the page sends a spend intent (a ragequit, or a screened transfer or exit under the ASP's signed
+ *   record) and an enclave address; the wallet builds the payload and its validity request itself, and gets back the sealed
  *   request, the anchor it was built at and the payload.
  *
  * A wallet pads each request with `padValidityRequest` (`@pp/tee-seal`) before it seals it, as the page does, so the
  * host in front of the enclave sees only the request's bucket.
  */
 import { ExecutionPayloadSchema } from "@aztec-labs/aztec.js/wallet"
-import { BN254_P, MAX_SUBTREE_DEPTH, ragequitContentV1, U128_MAX } from "@pp/bridge-spec"
+import { BN254_P, exitContentV1, MAX_SUBTREE_DEPTH, ragequitContentV1, U128_MAX } from "@pp/bridge-spec"
 import type { Address, Hex } from "viem"
 import { z } from "zod"
 import { TEE_PIN_REFUSALS } from "./client/tee-pin"
@@ -140,11 +140,13 @@ export const SealValidityRequestSchema = z.function({
 	output: SealValidityResultSchema,
 })
 
+/** 20 bytes, any case; the wallet checks a mixed-case checksum and the portal (`assertExitPayee`) itself. */
+const payee = z.custom<Address>((v) => typeof v === "string" && /^0x[0-9a-fA-F]{40}$/.test(v), "a 20-byte address")
+
 /** A ragequit's one exit, refused unless `ragequitContentV1` encodes it: a zero payee or label among the rest. */
 const RagequitExitSchema = z
 	.object({
-		/** 20 bytes, any case; the wallet checks a mixed-case checksum and the portal (`assertExitPayee`) itself. */
-		payee: z.custom<Address>((v) => typeof v === "string" && /^0x[0-9a-fA-F]{40}$/.test(v), "a 20-byte address"),
+		payee,
 		amount,
 		label: field,
 	})
@@ -158,6 +160,34 @@ const RagequitExitSchema = z
 		}
 	}, "an exit the ragequit content refuses")
 
+/** Labels one screened send pays from: `transfer_private_labels`' slots, the token's `MAX_LABELS`. */
+export const MAX_SEND_LABELS = 8
+/** Labels one screened exit burns: `exit_private` takes one, `exit_private_pair` two. */
+export const MAX_EXIT_LABELS = 2
+
+/**
+ * `min` to `max` parts, each an amount of one label, the labels strictly ascending: so distinct, and in the one order
+ * a payload is built in.
+ */
+const partsOf = (min: number, max: number) =>
+	z
+		.array(z.object({ label: nonZeroField, amount }).strict())
+		.min(min)
+		.max(max)
+		.refine((parts) => parts.every((p, i) => i === 0 || BigInt(parts[i - 1]!.label) < BigInt(p.label)), "ascending labels")
+
+const record = z.string().max(MAX_ASP_RECORD_BYTES)
+
+/** Whether `exitContentV1` encodes `parts`' sum to `payee`: it refuses a zero payee and a sum past `U128_MAX`. */
+const exitEncodes = (e: { payee: Address; parts: readonly { amount: bigint }[] }): boolean => {
+	try {
+		exitContentV1({ payee: e.payee, amount: e.parts.reduce((sum, p) => sum + p.amount, 0n) })
+		return true
+	} catch {
+		return false
+	}
+}
+
 /**
  * What the page asks a wallet to spend, as JSON. `from` is the account's address and `outputSeed` the seed the wallet
  * puts in the token's output-seed capsule, which the page draws and keeps for this intent until a send lands.
@@ -165,6 +195,10 @@ const RagequitExitSchema = z
  * - `screened`: the token's `transfer_private` of `amount` of `label` to `to`, under `record`, the ASP's signed record
  *   and lists as the route serves them (`serializeSignedAspLists`' wire form), which the wallet checks itself. The
  *   wallet refuses an address `to` that is not on the curve.
+ * - `screened-labels`: the token's `transfer_private_labels` of each part to `to`, from 2 to `MAX_SEND_LABELS` labels,
+ *   under `record` as `screened`.
+ * - `screened-exit`: the hub's `exit_private` of one part or `exit_private_pair` of two, whose sum the hub sends to
+ *   `payee`, under `record` as `screened`.
  *
  * The wallet never takes the payload, the link or the notes from the page.
  */
@@ -187,9 +221,32 @@ export const SpendIntentV1Schema = z.discriminatedUnion("kind", [
 			amount,
 			label: nonZeroField,
 			outputSeed: nonZeroField,
-			record: z.string().max(MAX_ASP_RECORD_BYTES),
+			record,
 		})
 		.strict(),
+	z
+		.object({
+			v: z.literal(1),
+			kind: z.literal("screened-labels"),
+			from: field,
+			to: nonZeroField,
+			parts: partsOf(2, MAX_SEND_LABELS),
+			outputSeed: nonZeroField,
+			record,
+		})
+		.strict(),
+	z
+		.object({
+			v: z.literal(1),
+			kind: z.literal("screened-exit"),
+			from: field,
+			payee,
+			parts: partsOf(1, MAX_EXIT_LABELS),
+			outputSeed: nonZeroField,
+			record,
+		})
+		.strict()
+		.refine(exitEncodes, "an exit the exit content refuses"),
 ])
 
 export type SpendIntentV1 = z.output<typeof SpendIntentV1Schema>

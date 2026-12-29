@@ -213,6 +213,54 @@ describe("sealSpendRequest", () => {
 		for (const r of refused) expect(SpendIntentV1Schema.safeParse(r).success, JSON.stringify(r).slice(0, 120)).toBe(false)
 	})
 
+	it("takes a screened send of 2 to 8 labels and a screened exit of 1 or 2, labels ascending, an exit's sum in range", () => {
+		const part = (label: bigint, amount = "10") => ({ label: word(label), amount })
+		const parts = (n: number) => Array.from({ length: n }, (_, i) => part(BigInt(i + 1)))
+		const labels = {
+			v: 1,
+			kind: "screened-labels",
+			from: intent.from,
+			to: AztecAddress.fromBigIntUnsafe(0xb0bn).toString(),
+			parts: parts(2),
+			outputSeed: word(0x5eedn),
+			record: '{"version":1}',
+		}
+		const { to: _, ...rest } = labels
+		const exit = { ...rest, kind: "screened-exit", payee: PAYEE, parts: parts(1) }
+		expect(SpendIntentV1Schema.parse(labels)).toEqual({ ...labels, parts: labels.parts.map((p) => ({ ...p, amount: 10n })) })
+		const half = (U128_MAX / 2n).toString()
+		const accepted = [
+			{ ...labels, parts: parts(8) },
+			exit,
+			{ ...exit, parts: parts(2) },
+			{ ...exit, parts: [part(1n, half), part(2n, (U128_MAX - U128_MAX / 2n).toString())] },
+			{ ...exit, payee: PAYEE.toLowerCase() },
+		]
+		for (const a of accepted) expect(SpendIntentV1Schema.safeParse(a).success, JSON.stringify(a)).toBe(true)
+		const refused: unknown[] = [
+			{ ...labels, parts: parts(1) },
+			{ ...labels, parts: parts(9) },
+			{ ...labels, parts: [part(2n), part(1n)] },
+			{ ...labels, parts: [part(1n), part(1n)] },
+			{ ...labels, parts: [part(0n), part(1n)] },
+			{ ...labels, parts: [part(1n), part(2n, "0")] },
+			{ ...labels, parts: [part(1n), { ...part(2n), path: [] }] },
+			{ ...labels, to: word(0n) },
+			{ ...labels, v: 2 },
+			{ ...labels, payee: PAYEE },
+			{ ...exit, parts: [] },
+			{ ...exit, parts: parts(3) },
+			{ ...exit, parts: [part(2n), part(1n)] },
+			{ ...exit, parts: [part(1n, half), part(2n, (U128_MAX - U128_MAX / 2n + 1n).toString())] },
+			{ ...exit, payee: `0x${"00".repeat(20)}` },
+			{ ...exit, payee: PAYEE.slice(0, -2) },
+			{ ...exit, to: labels.to },
+			{ ...exit, kind: "screened-labels" },
+			{ ...exit, record: "x".repeat(MAX_ASP_RECORD_BYTES + 1) },
+		]
+		for (const r of refused) expect(SpendIntentV1Schema.safeParse(r).success, JSON.stringify(r).slice(0, 160)).toBe(false)
+	})
+
 	it("takes the sealed request, its anchor and the payload in the SDK's own schema, and nothing beside them", async () => {
 		const { tx, wire } = await spendOk()
 		const parsed = SealSpendResultSchema.parse(wire)
