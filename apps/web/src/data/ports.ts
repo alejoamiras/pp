@@ -23,6 +23,7 @@ import type {
 	StaleRootCode,
 } from "./stack-types"
 import type { PinPolicy } from "./capabilities"
+import type { PagesRead } from "./paging"
 import type { AllowListCode, UiCode } from "./errors"
 import type { ReceiptId } from "./receipt"
 import type { OpenedRequest, RequestCode } from "./request-code"
@@ -414,12 +415,13 @@ export interface LabelBalance {
 	balance: bigint
 }
 
-/** `complete` is false when the account holds more labels than the page reads: `rows` is then a prefix. */
+/** `complete` is false when the account holds more labels than the read reached: `rows` is then a prefix. */
 export type LabelBalances = { rows: LabelBalance[]; complete: boolean }
 
 /** Every send names its account and pays with SponsoredFPC, all through the wallet. */
 export interface AztecPort {
-	balancesByLabel(owner: AztecAddress): Promise<LabelBalances>
+	/** The first `read.batches` × 1,024 labels, in the token's first-seen order. */
+	balancesByLabel(owner: AztecAddress, read?: PagesRead): Promise<LabelBalances>
 	/** Note values, largest first. */
 	notesByLabel(owner: AztecAddress, label: bigint): Promise<bigint[]>
 	publicBalance(owner: AztecAddress): Promise<bigint>
@@ -509,7 +511,7 @@ export interface AztecPort {
 	 * Shield births and paid requests, by label. No protected spend selects these notes, so they never show in
 	 * `balancesByLabel`; their one way out is `unshieldPublicNotes`.
 	 */
-	publicNotesByLabel(owner: AztecAddress): Promise<LabelBalances>
+	publicNotesByLabel(owner: AztecAddress, read?: PagesRead): Promise<LabelBalances>
 	/** A label's public note values, largest first. */
 	publicNoteValues(owner: AztecAddress, label: bigint): Promise<bigint[]>
 	/**
