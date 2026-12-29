@@ -616,6 +616,40 @@ test.each([
 	},
 )
 
+// Fails if a reverted payment leaves Pay open on another account, where a new code shares nothing with it, or closes
+// anything but payments.
+test.each([
+	{
+		end: "its block is final and its receipt still reverted there",
+		receipt: { status: "reverted", block: 40, final: true },
+		landed: undefined,
+	},
+	{ end: "its receipt reads it included", receipt: { status: "success" }, landed: false },
+] as const)("a reverted payment holds payments from every account, and nothing else, until $end", async ({ receipt, landed }) => {
+	let finalized = 39
+	const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue(receipt)
+	const { result, client } = tx({ receipts: receiptsOf(aztec), tips: { proven: () => 40, finalized: () => finalized } })
+	let outcome: unknown
+	await act(async () => {
+		outcome = await result.current.run("payRequest", FROM, revertedIn40, OPTS)
+	})
+	const r = () => result.current
+	const others = ["transferPrivate", "unshield", "shield", "ragequit", "exitPublic", "exitPrivate", "openRequest"] as const
+	expect(outcome).toEqual({ ok: false, code: "PAYMENT_REVERTED", txHash: TX_HASH })
+	expect([
+		r().blocked("payRequest", FROM),
+		r().blocked("payRequest", OTHER),
+		r().claimBlocked(OTHER),
+		...others.map((a) => r().blocked(a, OTHER)),
+	]).toEqual(["WAIT_PAYMENT", "WAIT_PAYMENT", null, ...others.map(() => null)])
+	await readTip(client)
+	expect(r().blocked("payRequest", OTHER)).toBe("WAIT_PAYMENT")
+	finalized = 40
+	await readTip(client)
+	await waitFor(() => expect(r().blocked("payRequest", OTHER)).toBeNull())
+	expect(r().landedLater.get(TX_HASH)).toBe(landed)
+})
+
 test("a reverted public exit read dropped once its block is final keeps its hold, as a block to come may still carry it", async () => {
 	const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ status: "dropped" })
 	const { result, client } = tx({ receipts: receiptsOf(aztec), tips: { proven: () => 40, finalized: () => 40 } })

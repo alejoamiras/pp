@@ -597,7 +597,7 @@ function useRecheck(source: DataSource, w: ReturnType<typeof useWaits>, land: Re
  * or a private exit reverts, no unshield or private exit, from any account, and after a private exit no public
  * exit either, until the same holds or the node's checkpointed tip has passed its deadline with the transaction
  * still reverted or dropped. After a public exit reverts, no public exit from its account until the same holds
- * as for a shield. Read included instead, a revert lands as a held send read included does. A failed read keeps
+ * as for a shield, and after a request payment reverts, no payment from any account. Read included instead, a revert lands as a held send read included does. A failed read keeps
  * every wait (`REVERT_HOLDS`).
  *
  * A send that may still land holds its account: no send from it until a Refresh the user makes reads

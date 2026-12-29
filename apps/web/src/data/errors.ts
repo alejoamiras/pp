@@ -39,6 +39,7 @@ export type AppCode =
 	| "UNSHIELD_PUBLIC_NOTES_REVERTED"
 	| "WITHDRAW_REVERTED"
 	| "PUBLIC_WITHDRAW_REVERTED"
+	| "PAYMENT_REVERTED"
 	| "TX_DROPPED"
 	| "TX_UNCONFIRMED"
 	| "TX_UNSETTLED"
@@ -47,6 +48,7 @@ export type AppCode =
 	| "WAIT_REVERTED"
 	| "WAIT_LABEL_WITHDRAW"
 	| "WAIT_PUBLIC_WITHDRAW"
+	| "WAIT_PAYMENT"
 	| "TX_BUSY"
 	| "CLAIM_BUSY"
 	| "BRIDGE_UNAVAILABLE"
@@ -361,6 +363,8 @@ const MESSAGES: Record<UiCode, string> = {
 		"The withdrawal reverted, which can happen when the allow list changes before it lands. The fee was sponsored. Until its block is final or its deadline has passed, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. Unshield, Withdraw from a label and Withdraw to Ethereum from your public balance wait until then; try again after that if your balances do not show it.",
 	PUBLIC_WITHDRAW_REVERTED:
 		"The withdrawal reverted, which can happen when your public balance fell below the amount before it landed, for example after a send from another tab or device. The fee was sponsored. Until its block is final, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. So that a second withdrawal from this public balance cannot pay the payee again, Withdraw to Ethereum from it waits until the page reads that transaction reverted in a finalized block, then opens by itself. If it stays closed, the network may no longer know the transaction: check your wallet's activity first, then reload.",
+	PAYMENT_REVERTED:
+		"The payment reverted. Until its block is finalized, another block can still carry the same transaction: the page reads it again, and if it landed your public balance shows it, and so does this window while it stays open. Paying waits until then, from every account on this page. The same code can never be paid twice, but a new code can, so ask for one only once Pay opens again and your public balance shows no payment.",
 	TX_DROPPED:
 		"Aztec has not included the transaction yet, and it may still be. The page will not send it again, and sending or claiming with this account waits until Refresh reads it included, or reads that its deadline passed without it.",
 	TX_UNCONFIRMED:
@@ -377,6 +381,8 @@ const MESSAGES: Record<UiCode, string> = {
 		"A withdrawal from a label reverted and can still land, so withdrawing from here to the same address could pay it twice. Withdraw to Ethereum waits until that transaction can no longer land: until its block is finalized, or until its deadline on the chain, about 10 minutes after it reverted, has passed and the network no longer lists it as pending. It opens by itself. If it stays closed, check your wallet's activity first, then reload.",
 	WAIT_PUBLIC_WITHDRAW:
 		"Your last withdrawal from this public balance reverted, and another block can still carry it until its block is finalized. So that a second withdrawal from here cannot pay the payee again, Withdraw to Ethereum waits until the page reads that transaction reverted in a finalized block, then opens by itself. If it stays closed, the network may no longer know it: check your wallet's activity first, then reload.",
+	WAIT_PAYMENT:
+		"A payment from this page reverted, and another block can still carry it until its block is finalized. So that paying a new code cannot pay twice, Pay waits on every account until the page reads that transaction reverted in a finalized block, or landed, then opens by itself. If it stays closed, the network may no longer know it: check your wallet's activity first, then reload.",
 	TX_BUSY: "Wait for your last Aztec transaction to finish.",
 	CLAIM_BUSY: "Wait for your claim on Aztec to finish: the page sends one Aztec transaction at a time.",
 	BRIDGE_UNAVAILABLE: "Bridging is not available in this version of the app yet. Your notes stay in the pool.",
@@ -592,7 +598,7 @@ export const reprovingMessage = (code: StaleRootCode): string => `A root changed
  */
 const REVERTS = [
 	["root retired", "The allow list dropped a label, or changed twice, before the transaction landed. Check the label again, then retry."],
-	["intake changed", "This payment reverted and nothing was charged. Try again; if it fails again, ask the recipient for a new code."],
+	["intake changed", "The deployment's approval of new labels changed before this payment landed."],
 ] as const
 
 export type KnownRevert = (typeof REVERTS)[number][0]
