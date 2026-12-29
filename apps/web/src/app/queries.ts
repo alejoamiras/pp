@@ -322,6 +322,26 @@ const readSoFar = (p: Address) =>
 	queryOptions<readonly ExitRow[]>({ queryKey: ["exits", p, "read so far"], queryFn: skipToken, structuralSharing: false })
 
 /**
+ * `p`'s first listing, its rows written to `readSoFar` once those waiting reach half of those written: a short list
+ * shows each row at once, and a long one is copied and shown a number of times that grows with its length's logarithm.
+ */
+function firstListing(client: QueryClient, source: DataSource, p: Address): Promise<ExitRow[]> {
+	const { queryKey } = readSoFar(p)
+	client.setQueryData(queryKey, [])
+	let shown = 0
+	let waiting: ExitRow[] = []
+	const hear = (rows: readonly ExitRow[]) => {
+		for (const r of rows) waiting.push(r)
+		if (waiting.length * 2 < shown) return
+		const add = waiting
+		waiting = []
+		shown += add.length
+		client.setQueryData(queryKey, (was) => [...(was ?? []), ...add])
+	}
+	return source.exits.tickets(p, hear)
+}
+
+/**
  * One list per payee, so a payee that cannot be read hides only its own exits. A payee's first listing shows its rows
  * as its transactions are read; a later one replaces the rows shown once, when it ends.
  */
@@ -331,12 +351,7 @@ export function useExits(source: DataSource, payees: readonly Address[]) {
 	return useQueries({
 		queries: payees.map((p) => ({
 			queryKey: ["exits", p],
-			queryFn: () => {
-				if (client.getQueryData(["exits", p]) !== undefined) return source.exits.tickets(p)
-				const { queryKey } = readSoFar(p)
-				client.setQueryData(queryKey, [])
-				return source.exits.tickets(p, (rows) => client.setQueryData(queryKey, (was) => [...(was ?? []), ...rows]))
-			},
+			queryFn: () => (client.getQueryData(["exits", p]) === undefined ? firstListing(client, source, p) : source.exits.tickets(p)),
 		})),
 		combine: (lists) => {
 			const rows = new Map<string, ExitRow>()

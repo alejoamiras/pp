@@ -1,56 +1,60 @@
-type Waiting = { lane: string; rank: bigint; order: number; start(): void }
+type Waiting = { rank: bigint; start(): void }
+/** A lane's reads in the order they came, how many slots it holds and has taken, and when it last took one. */
+type Lane = { waiting: Waiting[]; busy: number; started: number; lastTurn: number }
 
 /**
  * At most `size` reads in flight, each in a lane. While reads of two lanes wait, a lane holding `size - 1` slots takes no
- * more, and the lane whose last read started longer ago starts next; within a lane, the highest `rank` starts first,
- * equal ranks in the order they came. So no lane's backlog holds back another's. A read that rejects frees its slot like
- * one that resolves.
+ * more (with two slots or more), and the lane whose last read started longer ago starts next. Within a lane, of every
+ * four reads it starts, three are its highest `rank` waiting (the earliest of equal ranks) and one is its oldest
+ * waiting: a read waits only for higher ranks, and at most four times as many starts as there are reads ahead of it. A
+ * read that rejects frees its slot like one that resolves.
  */
 export function readLimiter(size: number): <T>(lane: string, rank: bigint, read: () => Promise<T>) => Promise<T> {
 	let running = 0
-	let arrived = 0
 	let turns = 0
-	const busy = new Map<string, number>()
-	const lastTurn = new Map<string, number>()
-	const waiting: Waiting[] = []
-	const ahead = (w: Waiting, b: Waiting) => {
-		const [tw, tb] = [lastTurn.get(w.lane) ?? -1, lastTurn.get(b.lane) ?? -1]
-		if (w.lane !== b.lane && tw !== tb) return tw < tb
-		return w.rank > b.rank || (w.rank === b.rank && w.order < b.order)
+	const lanes = new Map<string, Lane>()
+	const laneOf = (name: string): Lane => {
+		const known = lanes.get(name)
+		if (known) return known
+		const fresh = { waiting: [], busy: 0, started: 0, lastTurn: -1 }
+		lanes.set(name, fresh)
+		return fresh
 	}
-	const pick = (): Waiting | undefined => {
-		const shared = size > 1 && new Set(waiting.map((w) => w.lane)).size > 1
-		let best: Waiting | undefined
-		for (const w of waiting) {
-			if (shared && (busy.get(w.lane) ?? 0) >= size - 1) continue
-			if (best === undefined || ahead(w, best)) best = w
-		}
-		return best
+	const nextLane = (): Lane | undefined => {
+		const ready = [...lanes.values()].filter((l) => l.waiting.length > 0)
+		const open = ready.length > 1 && size > 1 ? ready.filter((l) => l.busy < size - 1) : ready
+		return open.reduce<Lane | undefined>((a, l) => (a === undefined || l.lastTurn < a.lastTurn ? l : a), undefined)
+	}
+	const take = (lane: Lane): Waiting => {
+		const w = lane.waiting
+		let at = 0
+		if (lane.started % 4 !== 3) for (let i = 1; i < w.length; i++) if ((w[i] as Waiting).rank > (w[at] as Waiting).rank) at = i
+		return w.splice(at, 1)[0] as Waiting
 	}
 	const next = () => {
-		while (running < size) {
-			const chosen = pick()
-			if (chosen === undefined) return
-			waiting.splice(waiting.indexOf(chosen), 1)
+		for (let lane = nextLane(); running < size && lane !== undefined; lane = nextLane()) {
+			const chosen = take(lane)
 			running++
-			busy.set(chosen.lane, (busy.get(chosen.lane) ?? 0) + 1)
-			lastTurn.set(chosen.lane, turns++)
+			lane.busy++
+			lane.started++
+			lane.lastTurn = turns++
 			chosen.start()
 		}
 	}
-	return <T>(lane: string, rank: bigint, read: () => Promise<T>) =>
+	return <T>(name: string, rank: bigint, read: () => Promise<T>) =>
 		new Promise<T>((resolve, reject) => {
+			const lane = laneOf(name)
 			const start = () => {
 				Promise.resolve()
 					.then(read)
 					.then(resolve, reject)
 					.finally(() => {
 						running--
-						busy.set(lane, (busy.get(lane) ?? 1) - 1)
+						lane.busy--
 						next()
 					})
 			}
-			waiting.push({ lane, rank, order: arrived++, start })
+			lane.waiting.push({ rank, start })
 			next()
 		})
 }

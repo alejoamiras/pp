@@ -123,9 +123,9 @@ and sends the rest; the dialog marks it Left out, still listed, and that row's C
 signer that is unreachable, busy or at its limit, or a node that contradicts itself, still sends
 nothing. Each Collect all takes the largest exits first, and those an earlier one left out after the
 others, until the page reloads. The Exits screen shows a payee's exits as their transactions are read,
-the largest first; status reads take turns with the listing's reads, larger amounts sooner, and none
-waits behind more than a bounded number of later ones, so a long ticket history holds back no exit
-already shown. Every other build bundles `ragequit-s1.stub.ts`, and its ragequit goes
+and status reads take turns with the listing's. Once the first reads have taken the free slots, three
+reads in four go to the largest exit waiting and the fourth to the oldest: a large exit waits only for
+larger ones, and a small one for at most four times as many reads as are ahead of it. Every other build bundles `ragequit-s1.stub.ts`, and its ragequit goes
 out through the exits adapter.
 
 The same build's private send from one label goes out through the enclave as well (`#screened-s1`). While

@@ -90,21 +90,17 @@ export function exitClient(json: StackManifestJson, enclave?: Pick<SealerEnclave
 	return createBridgeClient({ manifest, journal: NO_JOURNAL, timing: bridgeTiming(manifest), cosigner })
 }
 
-/** Reads in flight from the exits list, across every payee, so a long list cannot flood the RPC or the node. */
-const READS_IN_FLIGHT = 4
 /**
- * Listing reads and status reads take turns in two lanes (`readLimiter`), so a long listing cannot hold back the status
- * of a row already shown, nor a flood of rows a listing. Within a lane a read ranks by its amount's bit length times
- * `AGE`, less how many reads were queued before it: each bit more passes `AGE` more of the reads that came before it,
- * and no read is passed by more than `(128 + FIRST) * AGE` of those that came after it.
+ * Reads in flight from the exits list, across every payee, so a long list cannot flood the RPC or the node. Listing
+ * reads and status reads take turns in two lanes (`readLimiter`), so a long listing cannot hold back the status of a
+ * row already shown, nor a flood of rows a listing. Within a lane a read ranks by its amount, a transaction's by its
+ * largest exit's: a read waits only for larger ones, and for at most four times as many starts as there are reads ahead
+ * of it.
  */
-const AGE = 256n
-/** A row's first status read ranks as if its amount were 2^8 times larger: a row without a status cannot be collected. */
-const FIRST = 8n
-/** A payee's event scan starts before any transaction read, since a row must be listed to matter. */
-const SCAN = 1n << 64n
+const READS_IN_FLIGHT = 4
+/** A payee's event scan ranks above every exit, whose amount is below 2^128: a row must be listed to matter. */
+const SCAN = 1n << 128n
 
-const bitLength = (v: bigint): bigint => (v > 0n ? BigInt(v.toString(2).length) : 0n)
 const largest = (group: readonly TicketEvent[]): bigint => group.reduce((m, e) => (e.body.amount > m ? e.body.amount : m), 0n)
 
 type Collects = Pick<ExitPort, "settle" | "settleBatch" | "settleLimit">
@@ -165,12 +161,6 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 	// A transaction's tickets are kept per payee: its group, and so its read, holds only that payee's events.
 	const finalEvents = new Map<string, { from?: bigint; events: TicketEvent[] }>()
 	const finalTx = new Map<string, CoreExitTicket[]>()
-	const attempted = new Set<string>()
-	let queued = 0n
-	const byAmount = (amount: bigint, bonus = 0n) => {
-		queued++
-		return (bitLength(amount) + bonus) * AGE - queued
-	}
 	// Bumped by `forget`; a read started under an older one writes nothing back.
 	let generation = 0
 	const keyOf = (tx: Hex, i: number) => ({ deployment: d.deployment.id, l2TxHash: tx, messageIndexInTx: i })
@@ -178,7 +168,7 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 	const rowsOf = async (payee: Address, tx: Hex, group: TicketEvent[], finalized: number, gen: number): Promise<ExitRow[]> => {
 		const kept = `${payee}:${tx}`
 		try {
-			const read = finalTx.get(kept) ?? (await pool("list", byAmount(largest(group)), () => client.exitTicketsInTx(tx, group)))
+			const read = finalTx.get(kept) ?? (await pool("list", largest(group), () => client.exitTicketsInTx(tx, group)))
 			const rows = read.map((t): ExitRow => {
 				const ticket = appTicket(t)
 				const { l2TxHash: _, messageIndexInTx: __, ...body } = ticket
@@ -232,7 +222,7 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 					})
 				const groups = byTransaction([...kept.events, ...events])
 				const heard = (rows: ExitRow[]) => {
-					if (gen === generation) report(rows)
+					if (gen === generation && rows.length > 0) report(rows)
 					return rows
 				}
 				return (await Promise.all(groups.map(([tx, group]) => rowsOf(p, tx, group, finalized, gen).then(heard)))).flat()
@@ -240,20 +230,13 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 		),
 		status: coalesced(
 			(t: ExitTicket) => `${generation}:${t.l2TxHash}:${t.messageIndexInTx}`,
-			(t: ExitTicket) => {
-				const key = `${t.l2TxHash}:${t.messageIndexInTx}`
-				// Its first attempt, answered or not, is the only one that ranks as a first read.
-				const rank = byAmount(t.amount, attempted.has(key) ? 0n : FIRST)
-				attempted.add(key)
-				return pool("status", rank, () => client.exitStatus(t))
-			},
+			(t: ExitTicket) => pool("status", t.amount, () => client.exitStatus(t)),
 		),
 		...collects(client, d.l1, d.enclave),
 		forget() {
 			generation++
 			finalEvents.clear()
 			finalTx.clear()
-			attempted.clear()
 		},
 	}
 }

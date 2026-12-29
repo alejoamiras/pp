@@ -4,7 +4,7 @@ import { joinedReports, readLimiter } from "./read-limiter"
 const tick = () => new Promise((ok) => setTimeout(ok, 0))
 
 describe("the read limiter", () => {
-	test("starts the highest rank first, equal ranks in arrival order, and frees a slot on a rejection or a throw", async () => {
+	test("starts the highest rank, the earliest of equal ranks, and every fourth start the oldest; a rejection or a throw frees a slot", async () => {
 		const pool = readLimiter(1)
 		const started: string[] = []
 		let release = () => {}
@@ -22,7 +22,8 @@ describe("the read limiter", () => {
 		release()
 		await first
 		const settled = await reads
-		expect(started).toEqual(["high", "tie-a", "tie-b", "low"])
+		// "first" was the lane's first start, so its fourth is the oldest waiting.
+		expect(started).toEqual(["high", "tie-a", "low", "tie-b"])
 		expect(settled.map((s) => s.status)).toEqual(["fulfilled", "rejected", "rejected", "fulfilled"])
 	})
 

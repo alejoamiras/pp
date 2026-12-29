@@ -550,11 +550,11 @@ export interface ExitView {
 export interface ExitPort {
 	/**
 	 * Every exit paying `payee`, oldest first; one transaction that cannot be read leaves only its own rows without a
-	 * ticket. `onRows` hears each transaction's rows once, as they are read, before the listing ends: a caller that
-	 * joins a running listing first hears the rows read so far.
+	 * ticket. `onRows` hears each transaction's rows once, as they are read, before the listing ends, and never an
+	 * empty list: a caller that joins a running listing first hears the rows read so far.
 	 */
 	tickets(payee: Address, onRows?: (rows: readonly ExitRow[]) => void): Promise<ExitRow[]>
-	/** One ticket's status: larger amounts and first reads start sooner, and status reads take turns with a listing's reads. */
+	/** One ticket's status: larger amounts start sooner, every read in time, and status reads take turns with a listing's. */
 	status(t: ExitTicket): Promise<ExitStatus>
 	/**
 	 * Sends from `from.sender`, through the local demo's dev account only when `from.demo` names the
