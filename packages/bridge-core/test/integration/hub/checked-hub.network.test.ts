@@ -5,9 +5,9 @@
  */
 import { InboxAbi } from "@aztec-foundation/l1-artifacts/InboxAbi"
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
+import { toSendOptions } from "@aztec-labs/aztec.js/contracts"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { BlockNumber } from "@aztec-labs/foundation/branded-types"
-import { ExecutionPayload } from "@aztec-labs/stdlib/tx"
 import {
 	type LinkCore,
 	linkHashV1,
@@ -132,10 +132,11 @@ describe("a checked hub on a local network", () => {
 			registrationLeafIndex: index,
 			signature: await sign({ hash: validityDigestV1(body), privateKey: signerKey, to: "hex" }),
 		}
-		const { capsules } = await withS1(ExecutionPayload.empty(), world.token, s1, anchor)
-		await claimCall(holder, world, vouched, vouchedSent.index)
-			.with({ capsules: [outputSeedCapsule(world.token, seed), ...capsules] })
-			.send(holder.opts as never)
+		// One transaction: the fee, the claim, then the token's `emit_validity`, which publishes the S1.
+		const claimed = await claimCall(holder, world, vouched, vouchedSent.index)
+			.with({ capsules: [outputSeedCapsule(world.token, seed)] })
+			.request(holder.opts as never)
+		await holder.wallet.sendTx(await withS1(claimed, world.token, s1, anchor), toSendOptions(holder.opts as never) as never)
 
 		// Restored from the keys alone: its first sync of the token reads the hub's link.
 		const fresh = await newHolder(world, secret, false)
