@@ -479,13 +479,14 @@ describe("the stack's allow list", () => {
 	test("a private send's record check is the worker's: the page posts the text as served, runs none of it, and returns the answer", async () => {
 		const r = rig({ hold: true })
 		r.post(40, Number(TIP), recordOf(7n))
-		const check: RecordCheck = { text: served(), trust: TRUST, tipSec: TIP, label: 2n }
+		const check: RecordCheck = { text: served(), trust: TRUST, tipSec: TIP, labels: [2n] }
 		const runs = recordChecks.runs
-		const answer = r.port.checkRecord({ text: check.text, trust: TRUST, label: 2n })
+		const answer = r.port.checkRecord({ text: check.text, trust: TRUST, labels: [2n] })
 		await vi.waitFor(() => expect(r.w.made[0]?.requests).toEqual([{ kind: "record", check }]))
 		expect(recordChecks.runs).toBe(runs)
 		r.w.made[0]?.release()
-		await expect(answer).resolves.toMatchObject({ result: { ok: true, checked: { path: { index: 1 } } } })
+		const { result } = await answer
+		expect(result.ok && result.checked.paths.get(2n)?.index).toBe(1)
 		expect(recordChecks.runs).toBe(runs + 1)
 	})
 
@@ -499,7 +500,7 @@ describe("the stack's allow list", () => {
 	])("a record check under way: %s", async (_, code, stop) => {
 		const r = rig({ hold: true })
 		r.post(40, Number(TIP), recordOf(7n))
-		const answer = r.port.checkRecord({ text: served(), trust: TRUST, label: 2n })
+		const answer = r.port.checkRecord({ text: served(), trust: TRUST, labels: [2n] })
 		await vi.waitFor(() => expect(r.w.made[0]?.requests.map((q) => q.kind)).toEqual(["record"]))
 		stop(r)
 		await expect(answer).rejects.toMatchObject({ code })
@@ -512,7 +513,7 @@ describe("the stack's allow list", () => {
 		r.post(40, 1_500, recordOf(7n))
 		await loadAll(r.port)
 		const list = r.port.check({ record: recordOf(7n), nowSec: 1_500n }, 11n)
-		const record = r.port.checkRecord({ text: served(), trust: TRUST, label: 2n })
+		const record = r.port.checkRecord({ text: served(), trust: TRUST, labels: [2n] })
 		await vi.waitFor(() => expect(r.w.made[0]?.requests.map((q) => q.kind)).toEqual(["load", "check"]))
 		r.post(41, Number(TIP), recordOf(7n))
 		r.w.made[0]?.release()
@@ -534,7 +535,7 @@ describe("the stack's allow list", () => {
 		})
 		const worker = (): JobWorker => ({ post, onReply() {}, onError() {}, terminate() {} })
 		const port = stackAllowList({ nodeUrl: NODE, registry: REGISTRY, botUrl: BOT, timer: virtualTimer(), worker, fetch: c.fetchFn })
-		await expect(port.checkRecord({ text: served(), trust: TRUST, label: 2n })).rejects.toMatchObject({ code: "LIST_UNAVAILABLE" })
+		await expect(port.checkRecord({ text: served(), trust: TRUST, labels: [2n] })).rejects.toMatchObject({ code: "LIST_UNAVAILABLE" })
 		expect(post).toHaveBeenCalledTimes(tip ? 1 : 0)
 	})
 
@@ -542,7 +543,7 @@ describe("the stack's allow list", () => {
 		const r = rig()
 		r.post(40, Number(TIP), recordOf(7n))
 		r.s.holdNode = true
-		const stopped = r.port.checkRecord({ text: served(), trust: TRUST, label: 2n })
+		const stopped = r.port.checkRecord({ text: served(), trust: TRUST, labels: [2n] })
 		await vi.waitFor(() => expect(r.s.rpc).toHaveLength(1))
 		r.port.cancel()
 		await expect(stopped).rejects.toMatchObject({ code: "LIST_CANCELLED" })
@@ -550,7 +551,7 @@ describe("the stack's allow list", () => {
 		await flush()
 		expect([r.s.rpc.length, r.w.made.length]).toEqual([1, 0])
 		r.s.holdNode = false
-		await expect(r.port.checkRecord({ text: served(), trust: TRUST, label: 2n })).resolves.toMatchObject({ result: { ok: true } })
+		await expect(r.port.checkRecord({ text: served(), trust: TRUST, labels: [2n] })).resolves.toMatchObject({ result: { ok: true } })
 	})
 
 	test("a Cancel ends a record check queued behind a list check before it reads the tip or reaches the worker", async () => {
@@ -560,7 +561,7 @@ describe("the stack's allow list", () => {
 		await loadAll(r.port)
 		const reads = r.s.rpc.length
 		const list = r.port.check({ record: recordOf(7n), nowSec: 1_500n }, 11n)
-		const record = r.port.checkRecord({ text: served(), trust: TRUST, label: 2n })
+		const record = r.port.checkRecord({ text: served(), trust: TRUST, labels: [2n] })
 		await vi.waitFor(() => expect(r.w.made[0]?.requests.map((q) => q.kind)).toEqual(["load", "check"]))
 		expect(r.s.rpc).toHaveLength(reads)
 		r.port.cancel()

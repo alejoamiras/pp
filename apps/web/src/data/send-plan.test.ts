@@ -1,6 +1,7 @@
+import { MAX_SEND_LABELS } from "@pp/bridge-core/wallet-schema"
 import { describe, expect, test } from "vitest"
 import { fitsOneTx, type PartShape, partShape } from "./chunks"
-import { checkedBatch, type LabelFunds, payEvenShares, planSend, sendMax } from "./send-plan"
+import { checkedBatch, type LabelFunds, MAX_SEALED_LABELS, payEvenShares, planSend, sendMax } from "./send-plan"
 
 const LIMITS = { maxTxs: 3 }
 const funded = (label: bigint, notes: bigint[], balance = notes.reduce((a, b) => a + b, 0n)): LabelFunds<string> => ({
@@ -133,6 +134,24 @@ describe("a send's plan", () => {
 		// A last part paying less takes no more notes, so it rides with the four whole labels before it.
 		const less = planSend(six, 370n, { maxTxs: 1 })
 		expect("txs" in less && less.txs.map((tx) => tx.map((p) => p.amount))).toEqual([[75n, 75n, 75n, 75n, 70n]])
+	})
+
+	// Fails if a sealed send packs past what one sealed `transfer_private_labels` takes, or splits labels one takes: the
+	// wallet would refuse the intent, or the recipient would see more transactions than the notes need.
+	test("under the sealed rule, one transaction carries what a send's does, up to 8 labels holding 43 notes", () => {
+		expect(MAX_SEALED_LABELS).toBeLessThanOrEqual(MAX_SEND_LABELS)
+		const SEALED = { maxTxs: 3, rule: "sealed" } as const
+		const labels = (counts: number[]) => counts.map((n, i) => funded(BigInt(i + 1), notesOf(n, 10n)))
+		const shapes = (funds: LabelFunds<string>[]) => {
+			const all = funds.reduce((sum, f) => sum + ("balance" in f ? f.balance : 0n), 0n)
+			const plan = planSend(funds, all, SEALED)
+			expect(plan).toEqual(planSend(funds, all, LIMITS))
+			return "txs" in plan ? plan.txs.map((tx) => tx.length) : plan.refuse
+		}
+		expect(shapes(labels([6, 6, 6, 5, 5, 5, 5, 5]))).toEqual([8])
+		expect(shapes(labels([7, 6, 6, 5, 5, 5, 5, 5]))).toEqual([7, 1])
+		expect(shapes(labels([1, 1, 1, 1, 1, 1, 1, 1, 1]))).toEqual([8, 1])
+		expect(shapes(labels([1, 1]))).toEqual([2])
 	})
 
 	test("the max counts only what maxTxs transactions carry, and capped says a label that could pay was left out", () => {

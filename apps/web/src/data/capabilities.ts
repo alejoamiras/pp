@@ -142,7 +142,10 @@ const SPONSOR = "sponsor_unconditionally"
 const EMIT_S1 = "emit_validity"
 
 /** The sends whose transaction publishes an S1 where claims publish one. */
-const WITH_S1: ReadonlySet<AztecAction> = new Set(["claim", "ragequit", "transferPrivate"])
+const WITH_S1: ReadonlySet<AztecAction> = new Set(["claim", "ragequit", "transferPrivate", "transferLabels"])
+
+/** The private sends a pin lets out only where the wallet seals them, which needs claims that publish an S1. */
+const SEALED_SENDS: ReadonlySet<AztecAction> = new Set(["transferPrivate", "transferLabels"])
 
 /** The token calls `action`'s send adds beside its own: `emit_validity` for one of `WITH_S1` where claims publish an S1. */
 const ridersOf = (action: AztecAction, t: CapabilityTargets): FunctionScope[] =>
@@ -161,7 +164,7 @@ export const buildRefusal = (
 	t: Pick<CapabilityTargets, "pin" | "noExitCosigner" | "claimS1">,
 ): BuildRefusal | undefined =>
 	t.pin?.refused[action] ??
-	(action === "transferPrivate" && t.pin && t.claimS1 !== true ? "UNSIGNED_OUTPUTS" : undefined) ??
+	(SEALED_SENDS.has(action) && t.pin && t.claimS1 !== true ? "UNSIGNED_OUTPUTS" : undefined) ??
 	(t.noExitCosigner && EXITS.has(action) ? "EXITS_UNAVAILABLE" : undefined)
 
 /**
@@ -174,8 +177,8 @@ export const labelSpendsOf = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner
 })
 
 /**
- * Whether the build's private send goes out only through a wallet that builds and seals it (`sealSpendRequest`), one
- * label per transaction: where its claims publish an S1.
+ * Whether the build's private send goes out only through a wallet that builds and seals each of its transactions
+ * (`sealSpendRequest`): where its claims publish an S1.
  */
 export const sendNeedsSpendWallet = (t: Pick<CapabilityTargets, "claimS1" | "pin" | "noExitCosigner">): boolean =>
 	t.claimS1 === true && labelSpendsOf(t).send

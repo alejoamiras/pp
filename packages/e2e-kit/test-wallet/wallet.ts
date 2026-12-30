@@ -144,13 +144,6 @@ export class TestWallet extends EmbeddedWallet {
 		throw unsupported("grantPublicAuthwit")
 	}
 
-	/** The complete address of an account this wallet holds, as `CompleteAddress.toString()` writes it. */
-	async completeAddressOf(address: string): Promise<string> {
-		const found = (await this.pxe.getRegisteredAccounts()).find((a) => a.address.toString() === address)
-		if (!found) throw new Error(`test wallet: no account ${address}`)
-		return found.toString()
-	}
-
 	sealSpendRequest(intent: string, tee: string): Promise<SealSpendResult> {
 		if (this.profile !== "full") throw unsupported("sealSpendRequest")
 		return sealSpend(intent, tee, this.spendDeps(), this.spendSeals)
