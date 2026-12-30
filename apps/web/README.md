@@ -118,8 +118,8 @@ request, with the reason in words, and so is the withdrawal from the public bala
 the connect request leaves them out. A private send, from one label or from several in one transaction, and a
 withdrawal from a label, from one label or two in one transaction, publish an S1, and stay open (below). That leaves nothing on the page that funds a public balance, which is
 what pays a payment request, so Request a payment is closed the same way. Every other build bundles
-`checked-hub.stub.ts`, which closes nothing: its hub is unchecked, so the token stores every protected
-output as a standard note.
+`checked-hub.stub.ts`, which closes nothing: where it sends, its hub is unchecked, so the token stores every
+protected output as a standard note; a build that sends nothing takes a hub of either kind, as above.
 
 The same build's ragequit goes out through the enclave (`#ragequit-s1`). The wallet builds the hub's
 sponsored ragequit for the page's intent (payee, amount, label and an output seed the page draws) and
