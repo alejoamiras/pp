@@ -1,8 +1,9 @@
 //! The token's message discovery. Without a discovery pin, the handler stores each protected output an
 //! `OUTPUT_MSG_TYPE_ID` message names, as a standard note message would. With one, it stores an output only if the S1
-//! its transaction publishes passes every `output_refusal` check against the pin, the checks a later spend of it is held
-//! to, and drops it otherwise. Standard and partial note messages go through the contract's own compute functions,
-//! which store only a `PublicLabelledNote` in `public_notes`.
+//! its transaction publishes passes every `output_refusal` check against the pin, and drops it otherwise. A later spend
+//! is held to the same checks, save that it proves its key's registration with a witness of its own while discovery
+//! needs the S1 to name that registration's index. Standard and partial note messages go through the contract's own
+//! compute functions, which store only a `PublicLabelledNote` in `public_notes`.
 
 use crate::{LabelledToken, note::{LabelledNote, PublicLabelledNote}, outputs::OUTPUT_MSG_TYPE_ID};
 use asp_registry::label_check::SPEND_WINDOW;
@@ -30,8 +31,8 @@ use crate::discovery_pin::{load_discovery_pin, note_unpinned_discovery};
 use aztec::protocol::logging::warn_log_format;
 use pp_hash::{
     validity::{
-        ChainView, DiscoveryPin, OUTPUT_TAKEN, output_refusal, REFUSED_ANCHOR, REFUSED_DA, REFUSED_EXITS,
-        REFUSED_EXPIRED, REFUSED_HELD, REFUSED_LINK, REFUSED_LISTING, REFUSED_NULLIFIERS, REFUSED_REGISTRATION,
+        ChainView, DiscoveryPin, OUTPUT_TAKEN, output_refusal, REFUSED_ANCHOR, REFUSED_DA, REFUSED_EXPIRED,
+        REFUSED_HELD, REFUSED_LINK, REFUSED_LISTING, REFUSED_NULLIFIERS, REFUSED_REGISTRATION,
     },
     validity_da::VALIDITY_DA_TAG_V1,
 };
@@ -181,31 +182,36 @@ pub(crate) unconstrained fn block_time(number: u32, block_hash: Field) -> u64 {
 }
 
 /// `output_refusal` of the output with siloed note hash `siloed_note_hash` in transaction `tx`, against this PXE's
-/// synced header, its L1→L2 tree and its archive. A transaction whose effect the node does not return has no readable
-/// S1.
-unconstrained fn output_verdict(token: AztecAddress, pin: DiscoveryPin, tx: ResolvedTx, siloed_note_hash: Field) -> u8 {
-    let effect = get_tx_effect(tx.tx_hash);
-    if effect.is_none() {
-        REFUSED_DA
-    } else {
-        let header = get_utility_context().block_header();
-        output_refusal(
-            pin,
-            siloed_note_hash,
-            effect.unwrap_unchecked(),
-            compute_siloed_private_log_first_field(token, VALIDITY_DA_TAG_V1),
-            header.chain_id(),
-            header.version(),
-            header.state.l1_to_l2_message_tree.root,
-            |leaf| try_get_l1_to_l2_membership_witness(leaf, Option::none()),
-            ChainView {
-                archived: |block_hash| archived_block(header, block_hash),
-                time_of: block_time,
-                landed: (tx.block_number, tx.block_hash),
-                spend_window: SPEND_WINDOW,
-            },
-        )
-    }
+/// synced header, its L1→L2 tree and its archive. The PXE resolved `tx` at or below that header, from a log or a
+/// receipt, so an effect the node does not return is a read that failed, and fails: a node whose receipts lag its
+/// logs, or a reorg between the two reads, would otherwise drop the output for good once the PXE stops re-reading
+/// its log.
+pub(crate) unconstrained fn output_verdict(
+    token: AztecAddress,
+    pin: DiscoveryPin,
+    tx: ResolvedTx,
+    siloed_note_hash: Field,
+) -> u8 {
+    let effect = get_tx_effect(tx.tx_hash).expect(
+        f"pp discovery: the node returned no effect of a resolved transaction",
+    );
+    let header = get_utility_context().block_header();
+    output_refusal(
+        pin,
+        siloed_note_hash,
+        effect,
+        compute_siloed_private_log_first_field(token, VALIDITY_DA_TAG_V1),
+        header.chain_id(),
+        header.version(),
+        header.state.l1_to_l2_message_tree.root,
+        |leaf| try_get_l1_to_l2_membership_witness(leaf, Option::none()),
+        ChainView {
+            archived: |block_hash| archived_block(header, block_hash),
+            time_of: block_time,
+            landed: (tx.block_number, tx.block_hash),
+            spend_window: SPEND_WINDOW,
+        },
+    )
 }
 
 /// Logs why the output `siloed_note_hash` of transaction `tx_hash` was dropped.
@@ -221,8 +227,6 @@ unconstrained fn warn_dropped(verdict: u8, tx_hash: Field, siloed_note_hash: Fie
         warn_log_format("pp discovery: HELD, tx {0} does not hold output {1} once", at);
     } else if verdict == REFUSED_NULLIFIERS {
         warn_log_format("pp discovery: NULLIFIERS, tx {0} lacks a nullifier its S1 requires; output {1} dropped", at);
-    } else if verdict == REFUSED_EXITS {
-        warn_log_format("pp discovery: EXITS, tx {0} lacks an exit its S1 names; output {1} dropped", at);
     } else if verdict == REFUSED_REGISTRATION {
         warn_log_format("pp discovery: REGISTRATION, the S1 key of tx {0} is not registered; output {1} dropped", at);
     } else if verdict == REFUSED_ANCHOR {
@@ -265,8 +269,8 @@ unconstrained fn names_another_owner(
 }
 
 /// Every check refuses by returning, so one hostile transaction cannot stop a sync. A read of this PXE's own chain
-/// that fails (no header, a witness that does not fold) fails the sync instead, which the next sync retries: taking it
-/// for a refusal would drop a valid output for good.
+/// that fails (no header, no effect of a resolved transaction, a witness that does not fold) fails the sync instead,
+/// which the next sync retries: taking it for a refusal would drop a valid output for good.
 pub unconstrained fn handle_message(
     contract_address: AztecAddress,
     msg_type_id: u64,
