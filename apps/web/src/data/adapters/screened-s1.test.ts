@@ -7,11 +7,19 @@ import { parseStackManifest, sponsoredFpcAddress, withOneOutputSeed } from "@pp/
 import { parseSignedAspLists, verifiedAspRecord } from "@pp/bridge-core/asp-record"
 import { signerAddress } from "@pp/bridge-core/policy-signer"
 import type { TeePinResult } from "@pp/bridge-core/tee-pin"
-import { screenedTransferCalls } from "@pp/bridge-core/transfer-payload"
+import {
+	type LabelPaths,
+	labelPathsIn,
+	labelsOf,
+	type ScreenedIntent,
+	screenedSpendCalls,
+	screenedTransferCalls,
+} from "@pp/bridge-core/transfer-payload"
 import type { ValidityLink } from "@pp/bridge-core/validity-request"
 import { SealSpendResultSchema, SpendIntentV1Schema } from "@pp/bridge-core/wallet-schema"
+import { aspLeaf, buildLeanImt, combineRoots } from "@pp/bridge-spec"
 import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
-import { type LabelState, pathFor } from "@pp/label-paths"
+import { type LabelState, pathFor, SPEND_WINDOW } from "@pp/label-paths"
 import type { Hex } from "viem"
 import { describe, expect, test, vi } from "vitest"
 import { A20, A32, MANIFEST } from "../../build/fixtures/stack-manifest"
@@ -30,8 +38,9 @@ import {
 } from "../../test-utils/asp-record"
 import { virtualTimer } from "../../test-utils/timer"
 import { type CapabilityTargets, stageManifest } from "../capabilities"
-import { AllowListError, codeOf, NothingSent } from "../errors"
+import { AllowListError, codeOf, messageOf, NothingSent } from "../errors"
 import type { AllowListView } from "../ports"
+import type { LabelSend } from "../send-plan"
 import type { AztecAddress } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
 import { parseGrant } from "../wallet/grant"
@@ -52,6 +61,7 @@ const TARGETS = {
 	hub: A32("08") as AztecAddress,
 	token: A32("09") as AztecAddress,
 	sponsoredFpc: (await sponsoredFpcAddress()).toString() as AztecAddress,
+	portal: A20("0c") as Hex,
 	claimS1: true,
 }
 const CORE = {
@@ -102,22 +112,38 @@ function grantOf(targets: CapabilityTargets): Grant {
 	return parseGrant(request, { granted })
 }
 
-/** The test wallet's build for `intent`: the record's path for the label, as `verifiedAspRecord` gives it, in the shared payload. */
-async function honest(intent: string): Promise<unknown> {
+type Tamper = (i: ScreenedIntent, paths: LabelPaths) => [ScreenedIntent, LabelPaths]
+
+/**
+ * The test wallet's build for `intent`: each label's path in the record, as `verifiedAspRecord` gives it, in the shared
+ * payload; `tamper` changes what it builds from.
+ */
+async function honest(intent: string, tamper: Tamper = (i, paths) => [i, paths]): Promise<unknown> {
 	const i = SpendIntentV1Schema.parse(JSON.parse(intent))
-	if (i.kind !== "screened") throw new Error("the private send asked the wallet for another spend")
+	if (i.kind !== "screened" && i.kind !== "screened-labels") throw new Error("the private send asked the wallet for another spend")
 	const { snapshot } = verifiedAspRecord(parseSignedAspLists(JSON.parse(i.record)), TRUST, TIP)
-	const path = pathFor(snapshot, BigInt(i.label))
-	if (path === null) return { ok: false, refusal: "ASP_LABEL_UNLISTED" }
-	const to = SdkAddress.fromStringUnsafe(i.to)
-	const calls = await screenedTransferCalls(TARGETS, { to, amount: i.amount, label: BigInt(i.label), path })
+	const found = labelPathsIn(snapshot, labelsOf(i))
+	if (found === undefined) return { ok: false, refusal: "ASP_LABEL_UNLISTED" }
+	const calls = await screenedSpendCalls(TARGETS, ...tamper(i, found))
 	const tx = withOneOutputSeed(calls, SdkAddress.fromStringUnsafe(TARGETS.token), Fr.fromHexString(i.outputSeed))
 	return { ok: true, payload: `0x${"ab".repeat(80)}`, responseKey: `0x${"cd".repeat(16)}`, anchor: ANCHOR, tx: { ...tx } }
+}
+
+/** A record whose pool list holds exactly `labels`, served as signed, and its root for the posted list. */
+function listing(labels: readonly bigint[]): { text: string; root: bigint } {
+	const pool = labels.map(aspLeaf)
+	const poolRoot = buildLeanImt(pool).root
+	const root = combineRoots(poolRoot, RECORD.birthRoot)
+	return { text: served({ pool, record: { poolRoot, root } }), root }
 }
 
 type RigOptions = {
 	live?: () => boolean
 	notes?: bigint[]
+	/** Each label's notes, in place of `notes`. */
+	notesOf?: (label: bigint) => bigint[]
+	/** The pool labels the served record lists, in place of the fixture's; the posted root follows. */
+	listed?: readonly bigint[]
 	pin?: TeePinResult
 	grant?: Grant
 	/** The bot's answer to the record's background read. */
@@ -152,6 +178,7 @@ type RigOptions = {
 function rig(o: RigOptions = {}) {
 	const events: string[] = []
 	const link = linkWith(o.windowSec ?? WINDOW)
+	const listed = o.listed && listing(o.listed)
 	const log =
 		<A extends unknown[], R>(name: string, f: (...a: A) => R) =>
 		(...a: A): R => {
@@ -186,7 +213,7 @@ function rig(o: RigOptions = {}) {
 		if (nowSec === null || nowSec === undefined) throw new Error("the node did not answer")
 		const record = {
 			l1Block: o.postedL1Block ?? RECORD.l1Block + 1n,
-			root: o.postedRoot ?? RECORD.root,
+			root: o.postedRoot ?? listed?.root ?? RECORD.root,
 			priorRoot: o.postedPrior ?? 0n,
 		}
 		return { record: record as never, nowSec }
@@ -196,7 +223,7 @@ function rig(o: RigOptions = {}) {
 	const gate = new Promise<void>((r) => (release = r))
 	const bot = log("record", async () => {
 		if (o.readUnderWay) await gate
-		return (o.record ?? (() => new Response(served())))()
+		return (o.record ?? (() => new Response(listed?.text ?? served())))()
 	})
 	const feed = recordFeed({ link: async () => link, botUrl: "http://bot", fetch: bot as unknown as typeof fetch, timer: virtualTimer() })
 	const seams: ScreenedSeams = {
@@ -212,7 +239,7 @@ function rig(o: RigOptions = {}) {
 					return { txHash: A32("dd") as Hex, status: "success" as const }
 				},
 	}
-	const { transferPrivate, forget } = screenedS1(
+	const { transferPrivate, transferBatch, forget } = screenedS1(
 		{
 			sealer,
 			aztec: {
@@ -221,7 +248,7 @@ function rig(o: RigOptions = {}) {
 				current: log("epoch", held),
 			},
 			targets: TARGETS,
-			notes: log("notes", async () => o.notes ?? [SEND.amount]),
+			notes: log("notes", async (_from: AztecAddress, label: bigint) => o.notesOf?.(label) ?? o.notes ?? [SEND.amount]),
 			reads: {} as never,
 			allowList: {
 				current,
@@ -252,8 +279,14 @@ function rig(o: RigOptions = {}) {
 		await reading
 		return sending
 	}
+	/** A send of `sends` to `TO` through the batch entry, after the record's background read. */
+	const batch = async (sends: readonly LabelSend[]) => {
+		await feed.read().catch(() => {})
+		events.length = 0
+		return transferBatch(FROM, { to: TO, sends }, { epoch: 3, handoff, live: o.live ?? (() => true) })
+	}
 	const intents = () => wallet.sealSpendRequest.mock.calls.map(([intent]) => JSON.parse(intent) as Record<string, string>)
-	return { run, forget, events, wallet, intents, bot }
+	return { run, batch, forget, events, wallet, intents, bot }
 }
 
 /** The signing request through the front `t`, answered `answer`. */
@@ -412,7 +445,7 @@ describe("the page's private send through the wallet's seal", () => {
 		],
 		["the enclave's bad signature", { sign: refusing("S1_ASP_SIGNATURE") }, { code: "ASP_RECORD_UNTRUSTED" }],
 		["the enclave's malformed record", { sign: refusing("S1_ASP_RECORD") }, { code: "ASP_RECORD_UNTRUSTED" }],
-		["the enclave's limit for these notes", { sign: refusing("CAP_REACHED") }, "SIGNER_CAP_REACHED"],
+		["the enclave's limit for these notes", { sign: refusing("CAP_REACHED") }, "SEND_CAP_REACHED"],
 		["another of the enclave's refusals", { sign: refusing("S1_UNBALANCED") }, "SIGNER_REFUSED"],
 	] as [string, RigOptions, unknown][])("%s", async (_, o, said) => {
 		expect(await refusal(rig(o).run())).toEqual(said)
@@ -612,6 +645,17 @@ describe("the page's private send through the wallet's seal", () => {
 		await expect(rig({ send: async () => unconfirmed }).run()).resolves.toEqual(unconfirmed)
 	})
 
+	// Fails if a send whose deadline the pool never listed holds its account until a reload: the token makes a screened
+	// S1's transaction expire the window after its anchor, so no block past that carries it.
+	test("gives a send the pool listed no deadline for its S1 anchor's time plus the window", async () => {
+		const unconfirmed = { status: "unconfirmed" as const, txHash: A32("dd") as Hex }
+		const anchorSec = TIP - 30n
+		await expect(rig({ anchorSec, send: async () => unconfirmed }).run()).resolves.toEqual({
+			...unconfirmed,
+			expiresAt: anchorSec + SPEND_WINDOW,
+		})
+	})
+
 	// Fails if a send handed to the wallet keeps its seed: the next one of the same transfer would reuse it.
 	test("draws a new seed for the next send once one is handed to the wallet", async () => {
 		const r = rig()
@@ -630,5 +674,141 @@ describe("the page's private send through the wallet's seal", () => {
 		await outcome(r.run())
 		const [first, repeat, after] = r.intents().map((i) => i.outputSeed)
 		expect([repeat === first, after === first]).toEqual([true, false])
+	})
+})
+
+const EIGHT_LABELS = [1n, 2n, 3n, 4n, 5n, 6n, 7n, 8n]
+const partsOf = (labels: readonly bigint[], amount = 5n): LabelSend[] => labels.map((label) => ({ label, amount }))
+const partsAt = (intent: Record<string, string> | undefined) =>
+	(intent?.parts as unknown as { label: string; amount: string }[] | undefined)?.map((p) => [BigInt(p.label), BigInt(p.amount)])
+
+/**
+ * Everything stage 2b asks for but `fn`'s scopes, built past `parseGrant`, which drops every scope of a contract when
+ * the answer leaves one out: only this grant tells which action's scopes the page checks.
+ */
+function grantWithout(fn: string): Grant {
+	const grant = grantOf(TARGETS)
+	return { ...grant, scopes: new Set([...grant.scopes].filter((k) => !k.endsWith(`|${fn}`))) }
+}
+
+describe("the page's send of several labels in one sealed transaction", () => {
+	// Fails if a transaction of several labels goes out as anything but one intent under one record, one seal and one
+	// signing request, or if its parts reach the wallet in another order than the one the token's slots pay, an amount
+	// apart from its label included.
+	test.each([
+		["2 labels", [3n, 1n]],
+		["8 labels", [...EIGHT_LABELS].reverse()],
+	])("sends %s in one transaction, the parts ascending at the wallet", async (_, labels) => {
+		const r = rig({ listed: EIGHT_LABELS })
+		// Amounts fall as labels rise, so no sort of labels alone, or of amounts alone, keeps each part whole.
+		const amountOf = (label: bigint) => 20n - label
+		expect(await outcome(r.batch(labels.map((label) => ({ label, amount: amountOf(label) }))))).toBe("sent")
+		const [intent, ...more] = r.intents()
+		expect(more).toEqual([])
+		expect(intent).toMatchObject({ kind: "screened-labels", from: FROM, to: TO, record: listing(EIGHT_LABELS).text })
+		expect(partsAt(intent)).toEqual([...labels].sort((a, b) => (a < b ? -1 : 1)).map((label) => [label, amountOf(label)]))
+		expect(r.events.filter((e) => e === "notes")).toHaveLength(labels.length)
+		expect(r.events.filter((e) => ["seal", "sign", "send"].includes(e))).toEqual(["seal", "sign", "send"])
+	})
+
+	// Fails if the page takes a payload of the same labels with an amount or a path in another label's slot: the token
+	// would pay a part from another label, or check a label on another label's path.
+	test.each<[string, Tamper]>([
+		[
+			"two parts' amounts swapped",
+			(i, paths) => {
+				if (i.kind !== "screened-labels") throw new Error("a send of two labels")
+				const [a, b] = i.parts as [(typeof i.parts)[number], (typeof i.parts)[number]]
+				return [
+					{
+						...i,
+						parts: [
+							{ ...a, amount: b.amount },
+							{ ...b, amount: a.amount },
+						],
+					},
+					paths,
+				]
+			},
+		],
+		["two labels' paths swapped", (i, paths) => [i, new Map([...paths].map(([label], k, all) => [label, all[1 - k]![1]]))]],
+	])("refuses %s as SPEND_MISMATCH, before the signing request", async (_, tamper) => {
+		const r = rig({ seal: (intent) => honest(intent, tamper) })
+		expect(
+			await outcome(
+				r.batch([
+					{ label: 1n, amount: 5n },
+					{ label: 2n, amount: 7n },
+				]),
+			),
+		).toBe("SPEND_MISMATCH")
+		expect(r.events).not.toContain("sign")
+	})
+
+	// Fails if notes spent since the plan (in another tab) reach the wallet's seal: it would build a transaction the
+	// token refuses, after the user's approval.
+	test.each<[string, RigOptions, LabelSend[], string]>([
+		["a label short of its part", { notesOf: (l) => (l === 2n ? [1n] : [5n]) }, partsOf([1n, 2n]), "OVER_NOTE_CAP"],
+		[
+			"eight labels past the nullifier rule",
+			{ listed: EIGHT_LABELS, notes: Array(6).fill(1n) },
+			partsOf(EIGHT_LABELS, 6n),
+			"OVER_TX_LIMIT",
+		],
+	])("refuses %s before the seal: %s", async (_, o, sends, code) => {
+		const r = rig(o)
+		expect(await outcome(r.batch(sends))).toBe(code)
+		expect(r.wallet.sealSpendRequest).not.toHaveBeenCalled()
+	})
+
+	// Fails if a grant without the multi-label call reaches the wallet, which would refuse it only after its prompt, or if
+	// the page holds a one-label send to that call's scopes.
+	test("a grant without transfer_private_labels alone refuses several labels before the wallet is asked, and sends one", async () => {
+		const r = rig({ grant: grantWithout("transfer_private_labels") })
+		expect(await outcome(r.batch(partsOf([1n, 2n])))).toBe("NOT_GRANTED")
+		expect(r.wallet.sealSpendRequest).not.toHaveBeenCalled()
+		expect(await outcome(r.batch([{ label: 2n, amount: 50n }]))).toBe("sent")
+	})
+
+	// Fails if the wallet's refusal of one label among several reads as the page's own label sentence, or names a label:
+	// the wallet names none.
+	test("the wallet's refusal of a label among several names none", async () => {
+		const r = rig({ seal: async () => ({ ok: false, refusal: "ASP_LABEL_UNLISTED" }) })
+		expect(await refusal(r.batch(partsOf([1n, 2n])))).toEqual({ code: "WALLET_LABEL_REFUSED" })
+		expect(messageOf("WALLET_LABEL_REFUSED")).toMatch(/^Your wallet and this page disagree about one of these labels:/)
+	})
+
+	// Fails if a list the port refuses reaches the wallet from a caller past the port's own check: no row asks for no
+	// label, and a label twice races for its own notes.
+	test.each<[string, LabelSend[]]>([
+		["no row", []],
+		[
+			"a label twice",
+			[
+				{ label: 1n, amount: 5n },
+				{ label: 1n, amount: 5n },
+			],
+		],
+		["nine labels", partsOf([...EIGHT_LABELS, 9n])],
+	])("refuses %s before anything is read or asked", async (_, sends) => {
+		const r = rig()
+		await expect(r.batch(sends)).rejects.toThrow(RangeError)
+		expect(r.events).toEqual([])
+	})
+
+	// Fails if one row asks for the multi-label intent, which the wallet's schema refuses under two parts.
+	test("sends one row as a one-label send", async () => {
+		const r = rig()
+		expect(await outcome(r.batch([{ label: 2n, amount: 50n }]))).toBe("sent")
+		const [intent] = r.intents()
+		expect(intent).toMatchObject({ kind: "screened", amount: "50" })
+		expect(BigInt(intent?.label ?? 0)).toBe(2n)
+	})
+
+	// Fails if a label the record leaves out goes unnamed, or the label named is one it lists.
+	test("names the label the record leaves out past those it lists, and asks the wallet nothing", async () => {
+		const r = rig()
+		expect(await refusal(r.batch(partsOf([1n, 9n])))).toEqual({ code: "ASP_LABEL_UNLISTED", label: "0x0000…0009" })
+		expect(r.wallet.sealSpendRequest).not.toHaveBeenCalled()
 	})
 })

@@ -176,6 +176,19 @@ describe("home", () => {
 		await waitFor(() => expect(isDisabled(screen.getByRole("button", { name: "Shield" }))).toBe(false))
 	})
 
+	// Fails if the panel's Send opens where the build refuses the multi-label send its plan may dispatch: the port would
+	// refuse it only after the user's Confirm.
+	test("where the wallet seals each send, a build refusing the multi-label send alone closes the panel's Send with that refusal", async () => {
+		if (PIN_POLICY === undefined) throw new Error("this build bundles the discovery pin")
+		const pin = { ...PIN_POLICY, refused: { ...PIN_POLICY.refused, transferLabels: "UNSIGNED_OUTPUTS" as const } }
+		const app = renderApp({ build: { pin, claimS1: true } })
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		const send = screen.getByRole("button", { name: "Send" })
+		await waitFor(() => expect(reasonOf(send)).toBe(pageMessageOf("UNSIGNED_OUTPUTS", pageOffers(app.source.deployment))))
+		expect(isDisabled(send)).toBe(true)
+	})
+
 	// Fails if a page whose pin leaves no way into a public balance offers a payment request nothing on it can pay.
 	test("a pinned page closes Request a payment with its reason", async () => {
 		const app = renderApp({ build: { pin: PIN_POLICY } })

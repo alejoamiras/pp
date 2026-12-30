@@ -81,13 +81,21 @@ const PORT_ACTIONS: Record<keyof AztecPort, readonly AztecAction[]> = {
 }
 
 /**
- * `port` behind the dispatch check; `refusal` is read at each call, so a new grant applies at once. A refusal of the
- * build rejects with its own code, any other with `NotGrantedError`.
+ * What a batch runs where the wallet seals it: `transfer_private_labels`, or `transfer_private` for one row; never the
+ * pair, which such a build refuses (`sendNeedsSpendWallet`).
  */
-export function guardAztec(port: AztecPort, refusal: (action: AztecAction) => Refusal | null): AztecPort {
+const SEALED_BATCH: readonly AztecAction[] = ["transferLabels", "transferPrivate", "notes"]
+
+/**
+ * `port` behind the dispatch check; `refusal` is read at each call, so a new grant applies at once. A refusal of the
+ * build rejects with its own code, any other with `NotGrantedError`. `sealedSends` is the build's
+ * `sendNeedsSpendWallet`.
+ */
+export function guardAztec(port: AztecPort, refusal: (action: AztecAction) => Refusal | null, sealedSends = false): AztecPort {
+	const actionsOf = (name: keyof AztecPort) => (sealedSends && name === "transferBatch" ? SEALED_BATCH : PORT_ACTIONS[name])
 	const guard = <K extends keyof AztecPort>(name: K): AztecPort[K] =>
 		((...args: unknown[]) => {
-			for (const a of PORT_ACTIONS[name]) {
+			for (const a of actionsOf(name)) {
 				const why = refusal(a)
 				if (why !== null && isBuildRefusal(why)) return Promise.reject(new BridgeFailure(why))
 				if (why !== null) return Promise.reject(new NotGrantedError(a))

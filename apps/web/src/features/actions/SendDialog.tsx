@@ -46,7 +46,7 @@ function useSendDialog(account: AztecAddress) {
 	const to = useRecipient()
 	// A remainder is planned from reads started after its click, never from what was cached or out before.
 	const [at, setAt] = useState<AnswersAt | null>(null)
-	// Where the wallet seals the send, each transaction is one label's `transfer_private` under its own signed record.
+	// Where the wallet seals the send, the plan keeps to the labels one sealed intent carries.
 	const form = usePlanForm(account, at, "transferPrivate", sendNeedsSpendWallet(source.deployment) ? "sealed" : "send")
 	const attempt = useHeldIntent(source.sendSeed, `${to.to}|${form.amount.text}`)
 	const series = useSendSeries(account)

@@ -121,14 +121,18 @@ const EXPIRED_NOUN: Record<TxAction, string> = {
 	payRequest: "payment",
 }
 
+/** The actions whose transaction spends the label's private notes, which an expired attempt leaves unspent. */
+const SPENDS_NOTES: ReadonlySet<TxAction> = new Set(["transferPrivate", "unshield", "ragequit", "exitPrivate"])
+
 /**
  * The expiry notice's text for `n`, whose amount is shown in `units`. It names its one transaction: a send of
- * several steps can have landed the others.
+ * several steps can have landed the others, and another attempt over the same notes can have spent them.
  */
 export function expiredText(n: ExpiredNotice, units: string): string {
 	const what = n.action === "openRequest" ? "Your payment request" : `Your ${EXPIRED_NOUN[n.action]} of ${units}`
 	const to = n.recipient ? ` to ${shortHex(n.recipient)}` : ""
-	return `${what}${to}, transaction ${shortHex(n.txHash)}, was not included before its deadline, so it can no longer land and moved nothing. This covers that transaction only: check your balances before you send it again.`
+	const notes = SPENDS_NOTES.has(n.action) ? " This attempt did not spend its input notes." : ""
+	return `${what}${to}, transaction ${shortHex(n.txHash)}, was not included before its deadline, so it can no longer land and moved nothing.${notes} This covers that transaction only: check your balances before you send it again.`
 }
 
 /** Each held send from `account` a Refresh found expired, until dismissed or the page reloads. */

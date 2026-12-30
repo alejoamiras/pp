@@ -10,8 +10,8 @@ import { checkRecord } from "./record-check"
 import { AspRecordRefused, latestRecordText, RECORD_LIMITS, recordOutcome, unlistedBy } from "./screened-record"
 
 /** The worker's check and the page's words for it, on this thread. */
-const checkedRecord = (text: string, trust: AspRecordTrust, tipSec: bigint, label: bigint) =>
-	recordOutcome(checkRecord({ text, trust, tipSec, label }), trust, tipSec)
+const checkedRecord = (text: string, trust: AspRecordTrust, tipSec: bigint, ...labels: bigint[]) =>
+	recordOutcome(checkRecord({ text, trust, tipSec, labels }), trust, tipSec)
 
 const PAGE = { exits: false, ragequit: true, send: true, unshield: false, requests: false }
 
@@ -37,8 +37,20 @@ const refusalOf = (f: () => unknown) => {
 describe("the ASP record a private send checks first", () => {
 	test("takes the route's record at the tip and gives the label's path", () => {
 		const checked = checkedRecord(served(), TRUST, TIP, 2n)
-		expect(checked.path.index).toBe(1)
+		expect(checked.paths.get(2n)?.index).toBe(1)
 		expect(checked.liveness).toMatchObject({ record: RECORD, signedAt: SIGNED_AT })
+	})
+
+	// Fails if a spend from several labels is checked for only one of them, or its refusal names another label than the
+	// first the record leaves out: the page would ask the wallet to spend a label the record cannot prove.
+	test("gives every label's path from the one record, and names the first label it leaves out", () => {
+		const checked = checkedRecord(served(), TRUST, TIP, 1n, 3n)
+		expect([...checked.paths.keys()]).toEqual([1n, 3n])
+		for (const label of [1n, 3n]) expect(checked.paths.get(label)).toEqual(checkedRecord(served(), TRUST, TIP, label).paths.get(label))
+		expect(checkRecord({ text: served(), trust: TRUST, tipSec: TIP, labels: [1n, 9n, 8n] })).toMatchObject({
+			refusal: "unlisted",
+			label: 9n,
+		})
 	})
 
 	// Fails if a refusal reads as another row of the page's table: each names what the user can do about it.
@@ -62,9 +74,10 @@ describe("the ASP record a private send checks first", () => {
 	// of ("try again" would not help), or if a record the bot signed before posting a new birth label at the same block
 	// reads as leaving the label out, which would send a listed user to leave to Ethereum.
 	test("refuses a label the record leaves out, and the posted list and both records' Ethereum blocks say which sentence is true", () => {
-		expect(checkRecord({ text: served(), trust: TRUST, tipSec: TIP, label: 9n })).toEqual({
+		expect(checkRecord({ text: served(), trust: TRUST, tipSec: TIP, labels: [9n] })).toEqual({
 			ok: false,
 			refusal: "unlisted",
+			label: 9n,
 			l1Block: RECORD.l1Block,
 		})
 		expect(refusalOf(() => checkedRecord(served(), TRUST, TIP, 9n))).toEqual({ code: "ASP_LABEL_UNLISTED" })
