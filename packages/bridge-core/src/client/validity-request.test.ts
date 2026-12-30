@@ -370,9 +370,9 @@ describe("publishedS1", () => {
 	})
 	const leafOf = (privateKey: Hex, index = 41n) => ({ tee: privateKeyToAccount(privateKey).address, index })
 
-	// Fails if the S1 is published at a leaf another enclave's registration was checked for: the index would locate
-	// another key's registration than the one that signed.
-	it("publishes at the checked leaf, and refuses a signature by another key or by another enclave than the leaf's", async () => {
+	// Fails if the S1 is published at a leaf another enclave's registration was checked for, or at one no L1→L2 tree has:
+	// the index would locate another key's registration than the one that signed, or none.
+	it("publishes at the checked leaf, and refuses a signature by another key, by another enclave than the leaf's, or a leaf outside the tree", async () => {
 		const privateKey = generatePrivateKey()
 		const { signed, request } = await signedBy(privateKey)
 		expect(await publishedS1(leafOf(privateKey), signed, request)).toEqual(published(signed, privateKey, 41n))
@@ -382,6 +382,8 @@ describe("publishedS1", () => {
 		const other = privateKeyToAccount(generatePrivateKey()).address
 		expect(await codeOf(publishedS1(leafOf(privateKey), { ...signed, signer: other }, request))).toBe("S1_INVALID")
 		expect(await codeOf(publishedS1({ tee: other, index: 41n }, signed, request))).toBe("S1_INVALID")
+		for (const index of [-1n, 1n << BigInt(L1_TO_L2_MSG_TREE_HEIGHT)])
+			expect(await codeOf(publishedS1(leafOf(privateKey, index), signed, request))).toBe("S1_INVALID")
 	})
 
 	it("refuses a body out of the wire format's ranges, and checks what it was given at the call", async () => {

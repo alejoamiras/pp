@@ -14,7 +14,7 @@ import type { Address, Hex, PublicClient } from "viem"
 import { labelledTokenArtifact } from "../../artifacts"
 import { callPayload } from "../payload"
 import { fail } from "./errors"
-import { WORD } from "./ranges"
+import { isLeafIndex, WORD } from "./ranges"
 import { type SignerLeaf, signerRegistration } from "./tee-registry"
 
 const isString = (v: unknown): v is string => typeof v === "string"
@@ -78,9 +78,11 @@ const checkedFor = (wire: string): Promise<{ request: ValidityRequestV1; body: V
 		.then(async (request) => ({ request, body: await checkValidity(request) }))
 		.catch(() => undefined)
 
-/** A copy of `leaf`; `undefined` for any other shape. */
+/** A copy of `leaf`; `undefined` for any other shape, or an index outside the L1→L2 tree. */
 const leafOf = (leaf: SignerLeaf): SignerLeaf | undefined =>
-	typeof leaf?.tee === "string" && typeof leaf.index === "bigint" ? { tee: leaf.tee, index: leaf.index } : undefined
+	typeof leaf?.tee === "string" && typeof leaf.index === "bigint" && isLeafIndex(leaf.index)
+		? { tee: leaf.tee, index: leaf.index }
+		: undefined
 
 /** `s1`, signed by `signer`, at `leaf`'s index, once `signer` is the enclave `leaf` was read for. */
 function withLeaf(s1: ValidityV1, signer: Address, leaf: SignerLeaf): ValidityV1 {

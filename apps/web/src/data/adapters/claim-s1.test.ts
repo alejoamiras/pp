@@ -187,16 +187,15 @@ describe("the page's claims S1", () => {
 		expect(r.sealer.watch.verdict()).toEqual({ kind: "unreachable", code: "SIGNER_CHECK_TIMED_OUT" })
 	})
 
-	// Fails if a seal whose signing step finds the signer gone, or its key no longer registered, leaves the page's verdict
-	// clear: the claim's own Claim again would then be offered against a signer that refuses every claim.
-	test("a signing step that finds the signer unreachable or unregistered writes the verdict, as a key read would", async () => {
-		const r = sealerRig({ answers: [new SignerUnreachable(), new ValidityRequestError("SIGNER_UNREGISTERED")] })
+	// Fails if a seal whose signing step finds the signer gone leaves the page's verdict clear, so the claim's own Claim
+	// again would be offered against a signer that refuses every claim, or if an S1 by another signer, which refuses this
+	// claim alone, moves it.
+	test("a signing step that finds the signer unreachable writes the verdict, as a key read would, and another signer's S1 writes none", async () => {
+		const r = sealerRig({ answers: [new SignerUnreachable(), new ValidityRequestError("S1_INVALID")] })
 		expect(await codeOf(r.sealer.seal(r.claim([R1])))).toBe("SIGNER_UNREACHABLE")
 		expect(r.sealer.watch.verdict()).toEqual({ kind: "unreachable", code: "SIGNER_UNREACHABLE" })
-		expect(await codeOf(r.sealer.seal(r.claim([R1])))).toBe("SIGNER_UNPINNED")
-		expect(r.sealer.watch.verdict()).toEqual({ kind: "unpinned", code: "SIGNER_UNPINNED" })
-		// Only a key read that passes clears it.
-		expect(await codeOf(r.sealer.ready())).toBe("sealed")
+		// The next seal's key read passes, which clears it, and the refusal after it writes nothing.
+		expect(await codeOf(r.sealer.seal(r.claim([R1])))).toBe("SIGNER_REFUSED")
 		expect(r.sealer.watch.verdict()).toBeNull()
 	})
 
@@ -355,7 +354,11 @@ describe("the page's claims S1", () => {
 			["an enclave build the pin does not trust", { pin: { ok: false, refusal: "PCR0_REFUSED" } }, "SIGNER_UNTRUSTED"],
 			["an encryption key the pin does not trust", { pin: { ok: false, refusal: "ENC_KEY_INVALID" } }, "SIGNER_UNTRUSTED"],
 			["an S1 for another request", { answers: [new ValidityRequestError("S1_INVALID")] }, "SIGNER_REFUSED"],
-			["an S1 by an unregistered key", { answers: [new ValidityRequestError("SIGNER_UNREGISTERED")] }, "SIGNER_UNPINNED"],
+			[
+				"a request sealed to an enclave the registry does not hold",
+				{ answers: [new ValidityRequestError("SIGNER_UNREGISTERED")] },
+				"SIGNER_UNPINNED",
+			],
 			["a hub the node does not derive", { answers: [new ValidityRequestError("INSTANCE_MISMATCH")] }, "DEPLOYMENT_MISMATCH"],
 			["a witness at another leaf", { answers: [new ValidityRequestError("NODE_INCONSISTENT")] }, "RPC_INCONSISTENT"],
 			["a bridge read's coded failure", { answers: [new BridgeFailure("RPC_FAILED")] }, "RPC_FAILED"],

@@ -13,7 +13,7 @@ import { SealSpendResultSchema, SPEND_WALLET_REFUSALS, SpendIntentV1Schema } fro
 import { ragequitContentV1 } from "@pp/bridge-spec"
 import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
 import { l2ToL1MessageHash } from "@pp/bridge-spec/cosign"
-import type { Address, Hex } from "viem"
+import type { Address, Hex, PublicClient } from "viem"
 import { describe, expect, onTestFinished, test, vi } from "vitest"
 import { A20, A32, MANIFEST } from "../../build/fixtures/stack-manifest"
 import type { StackManifestJson } from "../../build/target"
@@ -109,6 +109,8 @@ type RigOptions = {
 	blockData?: () => Promise<unknown>
 	/** The next leaf of the anchor's L1→L2 tree; past the enclave's registration by default. */
 	treeNext?: bigint
+	/** The L1 reads of the enclave's registration; a registry holding it at `REGISTRATION_LEAF` by default. */
+	reads?: Pick<PublicClient, "readContract">
 	kind?: WalletKind
 	/** What the wallet's `sendTx` throws: the real send runs; without it, a seam does. */
 	sendTx?: unknown
@@ -205,7 +207,7 @@ function rig(o: RigOptions = {}) {
 			},
 			targets: TARGETS,
 			notes: log("notes", async () => o.notes ?? [EXIT.amount]),
-			reads: registryReads(PIN.teeRegistry, TEE),
+			reads: o.reads ?? registryReads(PIN.teeRegistry, TEE),
 		},
 		seams,
 	)
@@ -549,9 +551,9 @@ describe("the page's ragequit through the wallet's seal", () => {
 		expect(r.events).toEqual(STEPS.slice(0, 10))
 	})
 
-	// Fails if a drop while the enclave is asked, or while its S1 is checked, keeps the failure from the page's verdict on
-	// the signer, or if the failure outranks the drop: the page would keep a signer it found gone or unregistered, or say
-	// why a ragequit it already dropped did not go.
+	// Fails if a drop while the enclave is asked keeps a signer gone from the page's verdict on it, if a drop while its S1
+	// is checked lets the refusal move the verdict, or if either failure outranks the drop: the page would keep a signer it
+	// found gone, or say why a ragequit it already dropped did not go.
 	test.each([
 		[
 			"the request finds the signer gone",
@@ -566,17 +568,17 @@ describe("the page's ragequit through the wallet's seal", () => {
 			}),
 		],
 		[
-			"the S1's check finds its key unregistered",
-			"unpinned",
+			"the S1's check finds another signer",
+			null,
 			"check",
 			(drop: () => void): RigOptions => ({
 				publish: async () => {
 					drop()
-					throw new ValidityRequestError("SIGNER_UNREGISTERED")
+					throw new ValidityRequestError("S1_INVALID")
 				},
 			}),
 		],
-	] as [string, string, string, (drop: () => void) => RigOptions][])(
+	] as [string, string | null, string, (drop: () => void) => RigOptions][])(
 		"a drop while %s reads as dropped, with the verdict %s",
 		async (_, verdict, at, options) => {
 			let forget = () => {}
@@ -657,22 +659,37 @@ describe("the page's ragequit through the wallet's seal", () => {
 		expect(r.events).toEqual(STEPS.slice(0, 8))
 	})
 
-	// Fails if a read of the anchor that failed on the way to the page's node drops the seed, which proves nothing about the
-	// chain: the retry would make the wallet build and seal again, and could spend another of the enclave's signatures.
-	test("keeps the seed across a failed read of the anchor", async () => {
-		let fail = true
-		const r = rig({
-			blockData: async () =>
-				fail
-					? Promise.reject(new Error("socket hang up"))
-					: {
-							header: {
-								getBlockNumber: () => ANCHOR.number,
-								hash: async () => Fr.fromHexString(ANCHOR.hash),
-								state: treeState(),
+	// Fails if a read of the anchor, or of the enclave's registration, that failed on its way drops the seed, which proves
+	// nothing about the chain: the retry would make the wallet build and seal again, and could spend another of the
+	// enclave's signatures.
+	test.each([
+		[
+			"the anchor",
+			(failing: () => boolean): RigOptions => ({
+				blockData: async () =>
+					failing()
+						? Promise.reject(new Error("socket hang up"))
+						: {
+								header: {
+									getBlockNumber: () => ANCHOR.number,
+									hash: async () => Fr.fromHexString(ANCHOR.hash),
+									state: treeState(),
+								},
 							},
-						},
-		})
+			}),
+		],
+		[
+			"the enclave's registration",
+			(failing: () => boolean): RigOptions => {
+				const registry = registryReads(PIN.teeRegistry, TEE)
+				const readContract = (async (call: Parameters<PublicClient["readContract"]>[0]) =>
+					failing() ? Promise.reject(new Error("socket hang up")) : registry.readContract(call)) as never
+				return { reads: { readContract } }
+			},
+		],
+	] as [string, (failing: () => boolean) => RigOptions][])("keeps the seed across a failed read of %s", async (_, options) => {
+		let fail = true
+		const r = rig(options(() => fail))
 		expect(await outcome(r.run())).toBe("RPC_FAILED")
 		fail = false
 		expect(await outcome(r.run())).toBe("sent")
@@ -680,21 +697,15 @@ describe("the page's ragequit through the wallet's seal", () => {
 		expect(second).toBe(first)
 	})
 
-	// Fails if a signing step that finds the signer gone, or an S1 by a key the registry does not hold, leaves the page's
-	// verdict clear, or if a refusal of this ragequit alone moves it; the enclave's limit for these notes is said in a
-	// ragequit's words.
+	// Fails if a signing step that finds the signer gone leaves the page's verdict clear, or if a refusal of this ragequit
+	// alone, an S1 by another signer among them, moves it; the enclave's limit for these notes is said in a ragequit's
+	// words.
 	test.each([
 		[
 			"a signer gone",
 			"SIGNER_UNREACHABLE",
 			"unreachable",
 			{ sign: (t) => t("{}").then(() => Promise.reject(new SignerUnreachable())) },
-		],
-		[
-			"an unregistered key",
-			"SIGNER_UNPINNED",
-			"unpinned",
-			{ publish: () => Promise.reject(new ValidityRequestError("SIGNER_UNREGISTERED")) },
 		],
 		["an S1 for another request", "SIGNER_REFUSED", null, { publish: () => Promise.reject(new ValidityRequestError("S1_INVALID")) }],
 		[
