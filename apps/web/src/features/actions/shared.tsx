@@ -466,10 +466,23 @@ export const SPEND_WINDOW_LINE = windowLine("sends")
 /** The window line of a sealed withdrawal. */
 export const EXIT_WINDOW_LINE = windowLine("withdraws")
 
-/** The window line, on a build whose private send the wallet seals; nothing elsewhere. */
+/**
+ * The page keeps no record of a send past a reload, and a repeat may pick other notes than the first, as a note that
+ * arrived since: both can land. No wait is named, since none shows the first can no longer land.
+ */
+export const REPEAT_SEND_LINE =
+	"Check any earlier send in your wallet before you send again: another send from other notes can pay the recipient twice."
+
+/** The window line and the repeat line, on a build whose private send the wallet seals; nothing elsewhere. */
 export function SpendWindowNote() {
 	const { source } = useApp()
-	return sendNeedsSpendWallet(source.deployment) ? <p className="text-xs text-ink-3">{SPEND_WINDOW_LINE}</p> : null
+	if (!sendNeedsSpendWallet(source.deployment)) return null
+	return (
+		<>
+			<p className="text-xs text-ink-3">{SPEND_WINDOW_LINE}</p>
+			<p className="text-xs text-ink-3">{REPEAT_SEND_LINE}</p>
+		</>
+	)
 }
 
 /** What a failed send says, with its hash when it has one and its revert reason when listed. */

@@ -26,7 +26,7 @@ import { signerReason } from "../bridge/SignerStop"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 import { exitDone } from "./ExitDialogs"
 import type { HomeAction } from "../balances/AztecPanel"
-import { heldNames, PAYEE_HINT, SPEND_WINDOW_LINE, UNREAD, unshieldDone } from "./shared"
+import { heldNames, PAYEE_HINT, REPEAT_SEND_LINE, SPEND_WINDOW_LINE, UNREAD, unshieldDone } from "./shared"
 
 afterEach(cleanup)
 
@@ -570,8 +570,8 @@ describe("the action dialogs", () => {
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
 		const dialog = await openDialog(app, LABELS.active, "Send from this label")
-		// No S1 dates this build's send out.
-		expect(dialog.queryByText(SPEND_WINDOW_LINE)).toBeNull()
+		// No S1 dates this build's send out, and no seal leaves the repeat to the wallet's record.
+		expect([dialog.queryByText(SPEND_WINDOW_LINE), dialog.queryByText(REPEAT_SEND_LINE)]).toEqual([null, null])
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		const to = dialog.getByLabelText("Recipient on Aztec")
 		for (const bad of [0n, 3n]) {
@@ -626,6 +626,7 @@ describe("the action dialogs", () => {
 		await screen.findAllByTestId("label-row")
 		const dialog = await openDialog(app, LABELS.active, "Send from this label")
 		dialog.getByText(SPEND_WINDOW_LINE)
+		dialog.getByText(REPEAT_SEND_LINE)
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))
