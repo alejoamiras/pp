@@ -1,6 +1,6 @@
 import { bridgeKeysTypedData, deriveClaimKey } from "@pp/bridge-spec"
 import { openPoolClient, PoolClientError, secretDerivationTypedData } from "@pp/pool-client"
-import { type Hex, parseSignature, serializeCompactSignature, signatureToCompactSignature, toHex } from "viem"
+import { type Hex, parseSignature, serializeCompactSignature, signatureToCompactSignature, toHex, zeroAddress } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { describe, expect, it, vi } from "vitest"
 import {
@@ -17,7 +17,7 @@ import {
 	randomRecipient,
 } from "../test/client-fakes"
 import { BridgeClientError } from "./errors"
-import { BridgeSession, openBridgeSession, useSession } from "./session"
+import { BridgeSession, checkBridgeSignature, checkPoolSignature, openBridgeSession, useSession } from "./session"
 import { submit } from "./submit"
 
 vi.mock("@pp/pool-client", async (actual) => ({ ...(await actual<typeof import("@pp/pool-client")>()), openPoolClient: vi.fn() }))
@@ -130,6 +130,11 @@ describe("BridgeSession", () => {
 		for (const [edit, code] of refusals)
 			await expect(openBridgeSession({ ...options(), ...edit }), code).rejects.toMatchObject({ code })
 		expect(openPoolClient).not.toHaveBeenCalled()
+		// Each check alone: an address no key controls is refused under the check's own code.
+		await expect(checkPoolSignature(zeroAddress, SIGNATURE)).rejects.toMatchObject({ code: "POOL_SIGNATURE_INVALID" })
+		await expect(checkBridgeSignature(options().manifest, zeroAddress, BRIDGE_SIGNATURE)).rejects.toMatchObject({
+			code: "BRIDGE_SIGNATURE_INVALID",
+		})
 		const [pool, bridge] = [otherForms(SIGNATURE), otherForms(BRIDGE_SIGNATURE)]
 		for (const i of [0, 1]) {
 			vi.mocked(openPoolClient).mockResolvedValueOnce(fakePool() as never)

@@ -71,11 +71,12 @@ export async function resolvePost(c: Pick<Keyless, "node" | "postHash">): Promis
 async function openSession(c: CanaryContext): Promise<BridgeSession> {
 	const owner = privateKeyToAccount(c.ownerKey)
 	const manifest = toStackManifest(c.d)
+	// Each signature's r roots keys on its own, so each is redacted, in full and alone, as soon as it exists.
 	const signature = await owner.signTypedData(secretDerivationTypedData(c.payee))
+	remember([signature, signature.slice(0, 66)])
 	const keys = bridgeKeysTypedData({ l1Address: c.payee, chainId: manifest.chainId, portal: c.d.bridge.portal })
 	const bridgeSignature = await owner.signTypedData(keys)
-	// Each signature's r roots keys on its own, so it is redacted wherever it shows, in full or alone.
-	remember([signature, bridgeSignature, signature.slice(0, 66), bridgeSignature.slice(0, 66)])
+	remember([bridgeSignature, bridgeSignature.slice(0, 66)])
 	return openBridgeSession({
 		manifest,
 		l1Address: c.payee,

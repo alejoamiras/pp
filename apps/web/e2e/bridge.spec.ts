@@ -40,7 +40,7 @@ const storageText = (page: Page) =>
 
 // Fails if the page's proof, the injected wallet's send, the claim through the Aztec wallet or the
 // label's balance breaks in the browser; if a wallet's no reads as anything but a rejection; or if the
-// stored record holds a nullifier, a claim salt or the sign-in signature in the clear.
+// stored record holds a nullifier, a claim salt or either sign-in signature in the clear.
 test("bridges a pool note, claims it on Aztec and shows the balance under its label; the stored record holds no secret", async ({
 	page,
 	run,

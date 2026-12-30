@@ -18,7 +18,7 @@ export const SECRET_DERIVATION_PURPOSE =
 	"This signature is used to deterministically derive application-specific secrets from your master seed. It is not a transaction and will not cost any gas."
 
 /**
- * The EIP-712 payload whose signature roots the user's pool keys and claim key. The SDK leaves it to the
+ * The EIP-712 payload whose signature roots the user's pool keys, and no other key. The SDK leaves it to the
  * integrator; this one equals the pinned upstream sample app's, so a wallet signing either derives the same keys.
  */
 export function secretDerivationTypedData(l1Address: Address) {

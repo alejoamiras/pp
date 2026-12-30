@@ -139,7 +139,7 @@ describe("connect", () => {
 		await screen.findByText("Notes by label")
 	})
 
-	test("a refused second prompt is the wallet's no, after 1 of 2 signed, and signing in again asks for both", async () => {
+	test("a refused second prompt is the wallet's no, after 1 of 2 answered, and signing in again asks for both", async () => {
 		let calls = 0
 		const app = renderApp({
 			patch: (s) => ({
@@ -158,6 +158,7 @@ describe("connect", () => {
 		const callout = await screen.findByRole("alert")
 		within(callout).getByText(messageOf("WALLET_REJECTED"))
 		within(callout).getByText(SIGNED_NOT_OPENED[1])
+		expect(SIGNED_NOT_OPENED[1]).toMatch(/^Your wallet answered 1 of 2 sign-in requests, and the page sent nothing\./)
 		await clickSignIn(app.user, "Sign in again")
 		await screen.findByText("Notes by label")
 		expect(calls).toBe(4)
@@ -558,8 +559,8 @@ describe("the shell", () => {
 	})
 
 	// Fails if a sign-in's words name a wait other than the one under way: the wallet's account prompt, the pool code,
-	// the signature, then the session's reads after the wallet signed.
-	test("a sign-in says what it waits on: the account, the pool code, the signature, then the session's reads", async () => {
+	// each signature, then the session's reads once the wallet answered both.
+	test("a sign-in says what it waits on: the account, the pool code, each signature, then the session's reads", async () => {
 		const gate = () => {
 			let open = () => {}
 			return { held: new Promise<void>((r) => (open = r)), open: () => open() }
@@ -626,11 +627,12 @@ describe("the shell", () => {
 		expect(signTypedData).toHaveBeenCalledTimes(2)
 		await act(async () => answer(FAKE_SIGNATURE))
 		await shown("Opening your pool session")
+		screen.getByText("Your wallet answered both. The page checks both answers and connects to the pool; this sends nothing.")
 		await act(async () => reads.open())
 		await screen.findByText("Notes by label")
 	})
 
-	test("a sign-in replaced by Forget this device before its signature is asked for never reaches the wallet", async () => {
+	test("a sign-in replaced by Forget this device before its first signature is asked for never reaches the wallet", async () => {
 		let resume = () => {}
 		const held = new Promise<void>((r) => (resume = r))
 		const signTypedData = vi.fn(async () => FAKE_SIGNATURE)

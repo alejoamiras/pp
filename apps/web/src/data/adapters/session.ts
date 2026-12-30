@@ -1,8 +1,9 @@
 /**
  * The owner's session for a stack build, loaded on first sign-in: it carries the pool client, the
  * bridge client and snarkjs, which a page that never signs in does not download. The two sign-in
- * signatures go straight into `openBridgeSession` and are never kept; the bridge session holds the
- * keys derived from them.
+ * signatures go straight into `openBridgeSession` and are never stored. Until sign-out closes the
+ * session or the page unloads, the pool client holds the pool's signature in memory to derive its
+ * spend keys, and the bridge session the keys derived from the bridge-keys one, never that signature.
  *
  * Each proof is kept with the frozen attempt it was made under and spent once, only under that
  * attempt. A spend goes out through the guarded Ethereum client pinned to its attempt, and a claim
@@ -676,7 +677,7 @@ export function stackSessions(deps: SessionDeps): SessionPort {
 				sealer,
 			})
 		},
-		// A mined bridge stays recoverable from the signature and the chain; an unmined record goes with the journal, and
+		// A mined bridge stays recoverable from the bridge-keys signature and the chain; an unmined record goes with the journal, and
 		// every kept seed and anchor with them.
 		forget: async () => {
 			sealer?.forget()

@@ -330,7 +330,7 @@ describe("each refusal sends nothing", () => {
 		expect(h.session.submit).not.toHaveBeenCalled()
 	})
 
-	test("a wallet on another chain is never asked for the derivation signature", async () => {
+	test("a wallet on another chain is never asked for either sign-in signature", async () => {
 		const signTypedData = vi.fn(async () => "0x00" as const)
 		const l1 = { accounts: async () => [OWNER], chainId: async () => 1, signTypedData } as unknown as L1Port
 		const open = vi.fn()

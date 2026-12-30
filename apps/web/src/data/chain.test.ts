@@ -49,7 +49,7 @@ test("a sign-in replaced while its wallet moved to another chain refuses as the 
 	await expect(opened).resolves.toEqual({ ok: false, code: "CHAIN_MISMATCH" })
 })
 
-test("a sign-in that fails once the wallet signed says so, keeping the failure's code; one that fails before the signature is thrown", async () => {
+test("a sign-in that fails once the wallet answered says so, keeping the failure's code; one that fails before the first answer is thrown", async () => {
 	const failsAfter = (err: unknown) =>
 		({
 			open: async (o: { sign: (td: never, step: string) => Promise<unknown> }) => {
@@ -87,18 +87,22 @@ test("a sign-in that fails once the wallet signed says so, keeping the failure's
 
 /**
  * A sign-in through both prompts, whose wallet reads `accounts` and `chains` in turn (one entry per read, the last one
- * kept), answers prompt 1 and then `second`.
+ * kept), answers prompt 1 and then `second`. At the page's `moveAt`-th read of its selection, a switch away from the
+ * owner becomes ready as a microtask; `askedWith` is the selection as each prompt was asked.
  */
-async function twoPrompts(o: { accounts?: Address[][]; chains?: number[]; second?: () => Promise<Hex> }) {
+async function twoPrompts(o: { accounts?: Address[][]; chains?: number[]; second?: () => Promise<Hex>; moveAt?: number }) {
 	const accounts = o.accounts ?? [[OWNER]]
 	const chains = o.chains ?? [31337]
 	const read = <T>(list: T[]): T => (list.length > 1 ? (list.shift() as T) : (list[0] as T))
 	const prompts: string[] = []
 	const waits: string[] = []
+	const selection = { account: OWNER as Address | null, reads: 0 }
+	const askedWith: (Address | null)[] = []
 	const l1 = {
 		accounts: async () => read(accounts),
 		chainId: async () => read(chains),
 		signTypedData: async (_owner: Address, td: { step: string }) => {
+			askedWith.push(selection.account)
 			prompts.push(td.step)
 			return td.step === "pool" ? "0x01" : (o.second ?? (async () => "0x02"))()
 		},
@@ -114,11 +118,14 @@ async function twoPrompts(o: { accounts?: Address[][]; chains?: number[]; second
 		l1,
 		sessions,
 		chainId: 31337,
-		selected: () => ({ account: OWNER, chainId: 31337 }),
+		selected: () => {
+			if (++selection.reads === o.moveAt) queueMicrotask(() => (selection.account = null))
+			return { account: selection.account, chainId: 31337 }
+		},
 		current: () => true,
 		waiting: (on) => waits.push(on),
 	})
-	return { result, prompts, waits }
+	return { result, prompts, waits, askedWith }
 }
 
 test("both prompts in order, opening shown only once both are signed", async () => {
@@ -141,4 +148,12 @@ test("a failure after a signature carries how many prompts the wallet answered, 
 	expect([during.result, during.waits]).toEqual([{ ok: false, code: "CONTEXT_CHANGED", signed: 2 }, ["signing-pool", "signing-bridge"]])
 	const chainDuring = await twoPrompts({ chains: [31337, 31337, 31337, 1] })
 	expect(chainDuring.result).toEqual({ ok: false, code: "CHAIN_MISMATCH", signed: 2 })
+})
+
+test("no prompt is asked once the selected account has moved: nothing is awaited between the last check and the request", async () => {
+	// A switch that becomes ready while the page checks lands after that prompt's request, and the next check refuses.
+	const first = await twoPrompts({ moveAt: 1 })
+	expect([first.askedWith, first.result]).toEqual([[OWNER], { ok: false, code: "CONTEXT_CHANGED", signed: 1 }])
+	const second = await twoPrompts({ moveAt: 2 })
+	expect([second.askedWith, second.result]).toEqual([[OWNER, OWNER], { ok: false, code: "CONTEXT_CHANGED", signed: 2 }])
 })

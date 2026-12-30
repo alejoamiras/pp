@@ -125,7 +125,7 @@ export interface SessionPort {
 	open(a: { owner: Address; sign(td: TypedDataDefinition, step: SignStep): Promise<Hex> }): Promise<Session>
 	/**
 	 * Deletes every bridge record this device keeps, and the seed and anchor kept for each claim that did not land. A
-	 * bridge already mined stays recoverable from the signature and the chain (`recover`); an unmined one is forgotten,
+	 * bridge already mined stays recoverable from the bridge-keys signature and the chain (`recover`); an unmined one is forgotten,
 	 * so its note bridges again with no override.
 	 */
 	forget(): Promise<void>

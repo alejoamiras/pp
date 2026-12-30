@@ -11,9 +11,9 @@ import { WrongNetwork } from "./SwitchNetwork"
 /** Why Sign in waits while the wallet has not told the page its network: the signature would be refused. */
 export const NETWORK_UNKNOWN = "Your wallet has not said which network it is on yet. Unlock it, or reload the page."
 
-/** Beside a sign-in failure that came once the wallet signed, by how many of the two prompts it answered. */
+/** Beside a sign-in failure that came once the wallet answered, by how many of the two prompts it answered. */
 export const SIGNED_NOT_OPENED: Record<Signed, string> = {
-	1: "Your wallet signed 1 of 2, and the page sent nothing. The page keeps no signature: signing in again asks for both.",
+	1: "Your wallet answered 1 of 2 sign-in requests, and the page sent nothing. The page keeps no signature: signing in again asks for both.",
 	2: "Your wallet answered both sign-in requests, and the page sent no transaction. Signing in again asks your wallet to sign both again.",
 }
 
@@ -46,7 +46,7 @@ const WAITS: Record<Exclude<SignInWait, "signing-pool" | "signing-bridge">, { ti
 	},
 	opening: {
 		title: "Opening your pool session",
-		body: "Your wallet has signed both. The page checks the signatures and connects to the pool; this sends nothing.",
+		body: "Your wallet answered both. The page checks both answers and connects to the pool; this sends nothing.",
 	},
 }
 

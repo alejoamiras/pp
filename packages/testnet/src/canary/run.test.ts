@@ -2,7 +2,7 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import { deriveNuloAccountKeys } from "@nulo-sh/wallet-crypto"
 import { bridgeKeysTypedData } from "@pp/bridge-spec"
 import { secretDerivationTypedData } from "@pp/pool-client"
-import type { Address, Hex } from "viem"
+import { type Address, type Hex, zeroAddress } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { describe, expect, it, onTestFinished, vi } from "vitest"
 import { BridgeClientError } from "@pp/bridge-core"
@@ -212,6 +212,21 @@ describe("the canary's attach and account steps", () => {
 			secretKey.toString(),
 		]
 		expect(redact(secrets.join(" "))).toBe(Array(secrets.length).fill("[redacted]").join(" "))
+	})
+
+	it("scrubs the pool's sign-in signature and its r as soon as it is made, before the second signature exists", async () => {
+		const quiet = vi.spyOn(process.stdout, "write").mockReturnValue(true)
+		onTestFinished(() => quiet.mockRestore())
+		const ownerKey = `0x${"33".repeat(32)}` as Hex
+		const payee = privateKeyToAccount(ownerKey).address
+		const c = context(vi.fn(async () => {}))
+		m.openBridgeSession.mockClear()
+		// The bridge-keys payload refuses a zero portal, so the run stops between the two signatures.
+		const d = { ...c.d, bridge: { ...c.d.bridge, portal: zeroAddress } }
+		await expect(runCanary({ ...c, d, ownerKey, payee, post: { block: 9, blockHash: h(90) } } as never)).rejects.toThrow()
+		expect(m.openBridgeSession).not.toHaveBeenCalled()
+		const signature = await privateKeyToAccount(ownerKey).signTypedData(secretDerivationTypedData(payee))
+		expect(redact(`${signature} ${signature.slice(2, 66)}`)).toBe("[redacted] [redacted]")
 	})
 
 	it("sends no bridge when the time left before --until could not take it to both burns, and stops the device", async () => {

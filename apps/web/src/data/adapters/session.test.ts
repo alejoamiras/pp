@@ -14,10 +14,11 @@ import type { StackManifestJson } from "../../build/target"
 import { virtualTimer } from "../../test-utils/timer"
 import { createBridgeDriver, createOutstanding, type LiveContext } from "../bridge-driver"
 import type { BridgeEvent } from "../bridge-machine"
+import { openOwnerSession } from "../chain"
 import { createSendLock } from "../send-lock"
 import { stageManifest } from "../capabilities"
 import { BridgeFailure, codeOf, isUserRejection, isWalletRefusal, messageOf, ProviderError, type UiCode } from "../errors"
-import type { Attempt, Proved, SubmitHooks } from "../ports"
+import type { Attempt, L1Port, Proved, SubmitHooks } from "../ports"
 import { registerOwner } from "../register"
 import type { AztecAddress, BridgeRecordView } from "../stack-types"
 import { readPool } from "../reconcile"
@@ -310,6 +311,32 @@ describe("the stack session", () => {
 		await expect(session.notes()).resolves.toBe(notes)
 		session.cancelProve()
 		expect(prover.cancel).toHaveBeenCalledOnce()
+	})
+
+	test("a pool sign-in that is not the owner's own stops before the second prompt, and the page gets POOL_SIGNATURE_INVALID", async () => {
+		const open = vi.fn()
+		// As bridge-core's `checkPoolSignature` refuses a signature that is not the owner's.
+		const checkPool = vi.fn(async () => {
+			throw new BridgeFailure("POOL_SIGNATURE_INVALID")
+		})
+		const r = rig({ open: open as typeof openBridgeSession, checkPool })
+		const prompts: string[] = []
+		const l1 = {
+			accounts: async () => [OWNER],
+			chainId: async () => 31337,
+			signTypedData: async (_owner: Address, td: { primaryType: string }) => {
+				prompts.push(td.primaryType)
+				return `0x${"11".repeat(65)}`
+			},
+		} as unknown as L1Port
+		const selected = () => ({ account: OWNER, chainId: 31337 })
+		const opened = await openOwnerSession({ l1, sessions: r.sessions(), chainId: 31337, selected, current: () => true })
+		expect(opened).toEqual({ ok: false, code: "POOL_SIGNATURE_INVALID", signed: 1 })
+		expect([prompts, checkPool.mock.calls, open.mock.calls.length]).toEqual([
+			[secretDerivationTypedData(OWNER).primaryType],
+			[[OWNER, `0x${"11".repeat(65)}`]],
+			0,
+		])
 	})
 
 	test("a hash is mined or reverted by its receipt, pending with only a transaction, unknown with neither; an RPC failure is no answer", async () => {

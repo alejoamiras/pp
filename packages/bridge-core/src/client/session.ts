@@ -147,9 +147,13 @@ export function checkPoolSignature(l1Address: Address, signature: Hex): Promise<
  */
 export function checkBridgeSignature(m: StackManifest, l1Address: Address, signature: Hex): Promise<void> {
 	return guarded(async () => {
-		const payload = bridgeKeysTypedData({ l1Address, chainId: m.chainId, portal: bridgeOf(m).portal })
+		const { portal } = bridgeOf(m)
+		// A malformed or zero address, like a malformed signature, is a signature that cannot be this account's.
 		const valid = await Promise.resolve()
-			.then(() => verifyTypedData({ address: l1Address, signature: normaliseSignature(signature), ...payload }))
+			.then(() => {
+				const payload = bridgeKeysTypedData({ l1Address, chainId: m.chainId, portal })
+				return verifyTypedData({ address: l1Address, signature: normaliseSignature(signature), ...payload })
+			})
 			.catch(() => false)
 		if (!valid) throw new BridgeClientError("BRIDGE_SIGNATURE_INVALID")
 	})

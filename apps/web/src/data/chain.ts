@@ -26,8 +26,8 @@ function moved(owner: Address, account: Address | null | undefined, chainId: num
  * to sign. The session may read other things before a prompt, so the wallet is read again before each; and since a
  * switch can land between those reads, `selected` (the wallet's events, read synchronously) and `current` are
  * checked with nothing awaited between them and the request. They are checked once more after the last prompt,
- * since the wallet can switch while it is open. A failure once the wallet signed is returned with `signed`, the
- * number of prompts it answered, as the user has seen it sign; one before is thrown.
+ * since the wallet can switch while it is open. A failure once the wallet answered a prompt is returned with `signed`,
+ * the number of prompts it answered, as the user has seen it answer; one before is thrown.
  */
 export async function openOwnerSession(a: {
 	l1: L1Port
@@ -47,20 +47,21 @@ export async function openOwnerSession(a: {
 	if ((await a.l1.chainId()) !== a.chainId) return { ok: false, code: "CHAIN_MISMATCH" }
 	const refused: { code: Moved } = { code: null }
 	let signed: 0 | Signed = 0
-	const check = async () => {
-		const [[account], chainId] = await Promise.all([a.l1.accounts(), a.l1.chainId()])
+	const wallet = () => Promise.all([a.l1.accounts(), a.l1.chainId()])
+	// Synchronous, so that what it reads still holds when its caller asks the wallet in the same continuation.
+	const check = ([[account], chainId]: Awaited<ReturnType<typeof wallet>>) => {
 		const now = a.selected()
 		refused.code = moved(owner, account, chainId, a.chainId) ?? moved(owner, now.account, now.chainId, a.chainId)
 		if (refused.code === null && !a.current()) refused.code = "CONTEXT_CHANGED"
 		if (refused.code !== null) throw new BridgeFailure(refused.code)
 	}
 	const sign = async (td: TypedDataDefinition, step: SignStep): Promise<Hex> => {
-		await check()
+		check(await wallet())
 		a.waiting?.(step === "pool" ? "signing-pool" : "signing-bridge")
 		const signature = await a.l1.signTypedData(owner, td)
 		signed = signed === 0 ? 1 : 2
 		if (step === "bridge") {
-			await check()
+			check(await wallet())
 			a.waiting?.("opening")
 		}
 		return signature

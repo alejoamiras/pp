@@ -7,7 +7,7 @@ import type { LiveStore } from "./live"
 
 /**
  * What a sign-in waits on: the pool code (`loading`, the wallet's own quick reads included), the wallet's account
- * prompt (only while it is open), each of the wallet's two signatures, then the session's opening once both are in.
+ * prompt (only while it is open), each of the two signature prompts, then the session's opening once both are answered.
  */
 export type SignInWait = "sharing" | "loading" | OpenWait
 
