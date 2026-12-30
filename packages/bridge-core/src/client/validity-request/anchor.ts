@@ -20,6 +20,10 @@ export function s1AnchorNumber(tip: number, margin: number): number {
 
 export type AnchorNode = Pick<AztecNode, "getBlockNumber" | "getBlockData">
 
+/** Whether `header`'s L1→L2 tree holds leaf `index`: the rollup appends messages in order, so it holds every leaf below its next one. */
+export const holdsLeaf = (header: Pick<BlockHeader, "state">, index: bigint): boolean =>
+	BigInt(header.state.l1ToL2MessageTree.nextAvailableLeafIndex) > index
+
 /**
  * The header to anchor an S1 at: `margin` blocks behind the node's tip, or the first later block whose L1→L2 tree holds
  * every leaf of `leaves` (the messages the request proves), whichever comes later. A wallet must be at or past that
@@ -29,12 +33,11 @@ export type AnchorNode = Pick<AztecNode, "getBlockNumber" | "getBlockData">
  */
 export async function s1Anchor(node: AnchorNode, margin = S1_ANCHOR_MARGIN, leaves: readonly bigint[] = []): Promise<BlockHeader> {
 	const tip = await node.getBlockNumber()
-	const size = leaves.reduce((s, leaf) => (leaf >= s ? leaf + 1n : s), 0n)
 	for (let n = s1AnchorNumber(tip, margin); n <= tip; n++) {
 		const number = BlockNumber(n)
 		const header = (await node.getBlockData({ number }))?.header
 		if (header?.getBlockNumber() !== number) throw new Error(`the node holds no header at block ${number}`)
-		if (BigInt(header.state.l1ToL2MessageTree.nextAvailableLeafIndex) >= size) return header
+		if (leaves.every((leaf) => holdsLeaf(header, leaf))) return header
 	}
 	return fail("MESSAGE_NOT_IN_ANCHOR")
 }

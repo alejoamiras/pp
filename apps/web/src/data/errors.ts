@@ -92,6 +92,7 @@ export type ClaimS1Code =
 	| "SIGNER_REFUSED"
 	| "SIGNER_UNPINNED"
 	| "SIGNER_UNTRUSTED"
+	| "SIGNER_KEY_PENDING"
 
 /**
  * Why a spend the wallet builds and seals (`sealSpendRequest`) stopped with nothing sent: the wallet's refusal, each
@@ -313,6 +314,7 @@ const MESSAGES: Record<UiCode, string> = {
 	SIGNER_REFUSED: "The bridge's enclave signer refused, or answered another request, so nothing was sent. Try again later.",
 	SIGNER_UNPINNED: "The bridge's enclave signer was not the one this app's deployment pins, so nothing was sent.",
 	SIGNER_UNTRUSTED: "The bridge's enclave signer answered with code, a build or a key this app did not trust, so nothing was sent.",
+	SIGNER_KEY_PENDING: "The enclave's key is still reaching Aztec. Try again in a few minutes.",
 	...SPEND_REFUSED,
 	WALLET_DEPLOYMENT_MISMATCH,
 	SPEND_SEAL_MISSING:

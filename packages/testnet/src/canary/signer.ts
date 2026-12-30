@@ -11,7 +11,7 @@ import { type SignerTransport, signerAddress } from "@pp/bridge-core/policy-sign
 import { parseStackManifest, type StackManifest } from "@pp/bridge-core/stack-manifest"
 import { readTeePin, type TeeKey, type TeePin, teePinInputOf, teePinOf } from "@pp/bridge-core/tee-pin"
 import { rollupEndpointsOf } from "@pp/bridge-core/generation-bindings"
-import { registrationMessageOf, S1_ANCHOR_MARGIN } from "@pp/bridge-core/validity-request"
+import { holdsLeaf, registrationMessageOf, S1_ANCHOR_MARGIN } from "@pp/bridge-core/validity-request"
 import { readFileSync } from "node:fs"
 import { type Address, type Hex, isAddressEqual, type PublicClient } from "viem"
 import { GuardError, type Mode, teeRegistryFor } from "../guards"
@@ -92,7 +92,7 @@ async function registrationInTree(p: Preflight, index: bigint): Promise<void> {
 		const tip = await p.node.getBlockNumber()
 		const at = Math.max(1, tip - S1_ANCHOR_MARGIN - 1)
 		const header = (await p.node.getBlockData({ number: BlockNumber(at) }))?.header
-		if (header && BigInt(header.state.l1ToL2MessageTree.nextAvailableLeafIndex) > index) return
+		if (header && holdsLeaf(header, index)) return
 		if (Date.now() >= end)
 			throw new GuardError("enclave", `the signer's registration (L1→L2 leaf ${index}) is not in the L2 tree at block ${at} in time`)
 		if (!logged) p.log(`waiting for the signer's registration (L1→L2 leaf ${index}) to reach the L2 tree`)
