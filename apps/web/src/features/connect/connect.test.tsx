@@ -413,11 +413,12 @@ describe("the shell", () => {
 			b: { pin: PIN_POLICY },
 			refused: ["Send privately", "Send from several labels", "Unshield", "Withdraw to Ethereum", "Request a payment"],
 		},
-		// A send from several labels goes out sealed here, though the pair it never uses stays refused.
+		// A send from several labels and a label's withdrawal go out sealed here, though the pair send it never uses and
+		// the public balance's withdrawal stay refused.
 		{
 			build: "a pin, with claims that publish an S1",
 			b: { pin: PIN_POLICY, claimS1: true as const },
-			refused: ["Unshield", "Withdraw to Ethereum", "Request a payment"],
+			refused: ["Unshield", "Request a payment"],
 		},
 	])("Details on a page with $build lists the build's refusals apart from what the wallet allows", async ({ b, refused }) => {
 		const app = renderApp({ build: b })

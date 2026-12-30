@@ -108,50 +108,72 @@ describe("the page's sentences", () => {
 		const typed = (held: UiCode) => messageOf(held)
 		expect([typeof literal, typeof typed]).toEqual(["function", "function"])
 		expect(anyPageMessageOf("WAIT_FINALITY")).toBe(
-			pageMessageOf("WAIT_FINALITY", { exits: false, ragequit: false, send: false, unshield: false, requests: false }),
+			pageMessageOf("WAIT_FINALITY", {
+				exits: false,
+				privateExits: false,
+				ragequit: false,
+				send: false,
+				unshield: false,
+				requests: false,
+			}),
 		)
 	})
 
-	// Fails if a page that offers exits loses the withdrawal from these sentences, or one that offers none gains it.
+	// Fails if a page that offers a label's private exit loses the withdrawal from these sentences, or one that offers
+	// none gains it, or if a page that offers it without Unshield, as where the wallet seals it, says Unshield waits.
 	test.each([
-		{ exits: true, names: true },
-		{ exits: false, names: false },
-	])("a page that offers exits: $exits; its waits and the unshield's revert name Withdraw from a label: $names", ({ exits, names }) => {
-		const page = { exits, ragequit: exits, send: true, unshield: true, requests: true }
-		for (const code of ["UNSHIELD_REVERTED", "WAIT_FINALITY", "WAIT_REVERTED"] as const)
-			expect(pageMessageOf(code, page).includes("Withdraw from a label"), code).toBe(names)
-		expect(pageMessageOf("WAIT_REVERTED", page)).toMatch(exits ? /They open by themselves/ : /^Unshield waits .* It opens by itself/)
-		expect(pageMessageOf("NOT_GRANTED", page)).toBe(messageOf("NOT_GRANTED"))
-	})
+		{ privateExits: true, unshield: true, reverted: /^Unshield and Withdraw from a label wait .* They open by themselves/ },
+		{ privateExits: false, unshield: true, reverted: /^Unshield waits .* It opens by itself/ },
+		{ privateExits: true, unshield: false, reverted: /^Withdraw from a label waits .* It opens by itself/ },
+	])(
+		"a page that offers the private exit: $privateExits, Unshield: $unshield; its waits name Withdraw from a label as offered",
+		({ privateExits, unshield, reverted }) => {
+			const page = { exits: privateExits && unshield, privateExits, ragequit: true, send: true, unshield, requests: true }
+			for (const code of ["UNSHIELD_REVERTED", "WAIT_FINALITY", "WAIT_REVERTED"] as const)
+				expect(pageMessageOf(code, page).includes("Withdraw from a label"), code).toBe(privateExits)
+			expect(pageMessageOf("WAIT_REVERTED", page)).toMatch(reverted)
+			expect(pageMessageOf("NOT_GRANTED", page)).toBe(messageOf("NOT_GRANTED"))
+		},
+	)
 
 	// Fails if a held account's sentences leave out leaving to Ethereum where the page offers a way back (an exit or the
 	// ragequit), both of which the hold closes, or name it where the page offers none.
 	test.each([
-		{ exits: true, ragequit: false, names: true },
-		{ exits: false, ragequit: true, names: true },
-		{ exits: false, ragequit: false, names: false },
-	])("exits: $exits, ragequit: $ragequit; a held account's sentences name leaving to Ethereum: $names", ({ names, ...offers }) => {
-		const page = { ...offers, send: true, unshield: true, requests: true }
-		for (const code of ["TX_DROPPED", "TX_UNCONFIRMED", "TX_UNSETTLED_NO_HASH"] as const)
-			expect(pageMessageOf(code, page).includes("leaving to Ethereum"), code).toBe(names)
-		expect(pageMessageOf("TX_UNSETTLED_NO_HASH", page)).toMatch(
-			names ? / Sending, claiming and leaving to Ethereum stay closed / : / Sending and claiming stay closed /,
-		)
-	})
+		{ exits: true, privateExits: true, ragequit: false, names: true },
+		{ exits: false, privateExits: true, ragequit: false, names: true },
+		{ exits: false, privateExits: false, ragequit: true, names: true },
+		{ exits: false, privateExits: false, ragequit: false, names: false },
+	])(
+		"exits: $exits, private: $privateExits, ragequit: $ragequit; a held account's sentences name leaving to Ethereum: $names",
+		({ names, ...offers }) => {
+			const page = { ...offers, send: true, unshield: true, requests: true }
+			for (const code of ["TX_DROPPED", "TX_UNCONFIRMED", "TX_UNSETTLED_NO_HASH"] as const)
+				expect(pageMessageOf(code, page).includes("leaving to Ethereum"), code).toBe(names)
+			expect(pageMessageOf("TX_UNSETTLED_NO_HASH", page)).toMatch(
+				names ? / Sending, claiming and leaving to Ethereum stay closed / : / Sending and claiming stay closed /,
+			)
+		},
+	)
 
 	// Fails if a sentence names an action the page refuses as one that waits or still works: Send, Unshield and Request
 	// a payment on a pinned page, Unshield where the wallet seals Send, Withdraw from a label on a page without exits.
 	test.each([
 		{
-			page: { exits: true, ragequit: true, send: true, unshield: true, requests: true },
+			page: { exits: true, privateExits: true, ragequit: true, send: true, unshield: true, requests: true },
 			waits: "Send, Shield, Unshield, Withdraw from a label, Request a payment and Claim",
 		},
 		{
-			page: { exits: false, ragequit: false, send: true, unshield: true, requests: true },
+			page: { exits: false, privateExits: false, ragequit: false, send: true, unshield: true, requests: true },
 			waits: "Send, Shield, Unshield, Request a payment and Claim",
 		},
-		{ page: { exits: false, ragequit: true, send: false, unshield: false, requests: false }, waits: "Shield and Claim" },
-		{ page: { exits: false, ragequit: true, send: true, unshield: false, requests: false }, waits: "Send, Shield and Claim" },
+		{
+			page: { exits: false, privateExits: false, ragequit: true, send: false, unshield: false, requests: false },
+			waits: "Shield and Claim",
+		},
+		{
+			page: { exits: false, privateExits: true, ragequit: true, send: true, unshield: false, requests: false },
+			waits: "Send, Shield, Withdraw from a label and Claim",
+		},
 	])("on a page offering $page, the wait after a reverted shield names $waits", ({ page, waits }) => {
 		expect(pageMessageOf("WAIT_FINALITY", page).startsWith(`${waits} wait until the reverted transaction's block is finalized;`)).toBe(
 			true,
@@ -207,13 +229,17 @@ describe("the page's sentences", () => {
 		expect(messageOf("COSIGNER_MISSING")).toMatch(/nothing was sent/)
 	})
 
-	// Fails if a page that offers the ragequit says it refuses one, or that nothing there moves funds back to Ethereum.
-	test("the withdrawal refusal names ragequit as refused only where the page does not offer it", () => {
-		const page = { exits: false, send: false, unshield: false, requests: false }
+	// Fails if a page that offers the ragequit or a label's private exit says it refuses one, or that nothing there moves
+	// funds back to Ethereum.
+	test("the withdrawal refusal names as refused only what the page does not offer", () => {
+		const page = { exits: false, privateExits: false, send: false, unshield: false, requests: false }
 		expect(pageMessageOf("EXITS_UNAVAILABLE", { ...page, ragequit: false })).toMatch(/ragequit included/)
 		const offered = pageMessageOf("EXITS_UNAVAILABLE", { ...page, ragequit: true })
 		expect(offered).not.toMatch(/ragequit included|can't move them back/)
 		expect(offered).toMatch(/go back to Ethereum by ragequit/)
+		const sealed = pageMessageOf("EXITS_UNAVAILABLE", { ...page, privateExits: true, ragequit: true })
+		expect(sealed).toMatch(/^Withdrawing a public balance to Ethereum isn't available/)
+		expect(sealed).toMatch(/go back to Ethereum from their label's Withdraw or by ragequit; a public balance has no way back/)
 	})
 
 	// Fails if a refusal met before any claim exists, at the check before the Ethereum spend, speaks of a claim.

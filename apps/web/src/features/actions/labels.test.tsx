@@ -52,7 +52,7 @@ function batches(step: (n: number, send: Batch, on: AztecSendHooks) => Promise<S
 				parts.push(a.sends.map((x) => [x.label, x.amount]))
 				return through(
 					a.sends.map((x) => x.label),
-					(o) => s.aztec.exitPrivateBatch(from, a, o),
+					(o) => s.aztec.exitPrivateBatch(from, a, { live: on.live, ...o }),
 					on,
 				)
 			},

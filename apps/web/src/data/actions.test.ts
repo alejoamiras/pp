@@ -37,8 +37,8 @@ const PINNED_AS: Record<AztecAction, Refusal | null> = {
 	unshield: "UNSIGNED_OUTPUTS",
 	unshieldPair: "UNSIGNED_OUTPUTS",
 	exitPublic: "EXITS_UNAVAILABLE",
-	exitPrivate: "EXITS_UNAVAILABLE",
-	exitPrivatePair: "EXITS_UNAVAILABLE",
+	exitPrivate: null,
+	exitPrivatePair: null,
 	shield: null,
 	openRequest: "REQUESTS_UNPAYABLE",
 	payRequest: null,
@@ -182,10 +182,12 @@ describe("dispatch", () => {
 		expect(requiredScopes("claim", s1).filter((k) => !plain.has(k))).toHaveLength(2)
 	})
 
-	// Fails if a pinned build lets a withdrawal, a send whose notes no S1 covers, or a payment request nothing on it can
-	// pay reach the wallet, refuses anything else (the ragequit, which publishes an S1, included), or dispatches a token
-	// action under a grant without the pin's calls; or if an unpinned build refuses for the pin.
-	test("a pinned deployment refuses its withdrawals and the sends that publish no S1 before the grant and the port", async () => {
+	// Fails if a pinned build lets the public withdrawal, a send whose notes no S1 covers, or a payment request nothing on
+	// it can pay reach the wallet, refuses anything else (the ragequit and the sealed sends and private withdrawals, which
+	// publish an S1, included), or dispatches a token action under a grant without the pin's calls; if an unpinned build
+	// refuses for the pin; or if a pinned build whose claims publish no S1 lets out a private send or withdrawal, which
+	// nothing there seals.
+	test("a pinned deployment refuses its public withdrawal and the sends that publish no S1 before the grant and the port", async () => {
 		const pinned = { ...T, claimS1: true, pin: PIN_POLICY }
 		const scopes = new Set([...ALL.flatMap((a) => requiredScopes(a, pinned)), ...pinScopes(pinned)])
 		const full: Grant = { accounts: [], contracts: [T.hub, T.token], scopes, privateEvents: [T.token] }
@@ -200,7 +202,7 @@ describe("dispatch", () => {
 		const refusal = (a: AztecAction) => dispatchRefusal(full, a, "2e", pinned)
 		const members: [keyof AztecPort, Refusal | null][] = [
 			["ragequit", null],
-			["exitPrivateBatch", "EXITS_UNAVAILABLE"],
+			["exitPrivateBatch", null],
 			// Its wallet seals a send from several labels, never the pair, which stays refused.
 			["transferBatch", null],
 			["unshieldBatch", "UNSIGNED_OUTPUTS"],
@@ -217,6 +219,14 @@ describe("dispatch", () => {
 			else await expect(sent, member).rejects.toMatchObject({ name: "BridgeFailure", code: why })
 			expect(inner, member).toHaveBeenCalledTimes(why === null ? 1 : 0)
 		}
+		const unsealed = { ...T, pin: PIN_POLICY }
+		const sealedSpends = ["transferPrivate", "transferLabels", "exitPrivate", "exitPrivatePair"] as const
+		expect(sealedSpends.map((a) => dispatchRefusal(full, a, "2e", unsealed))).toEqual([
+			"UNSIGNED_OUTPUTS",
+			"UNSIGNED_OUTPUTS",
+			"EXITS_UNAVAILABLE",
+			"EXITS_UNAVAILABLE",
+		])
 	})
 
 	// Fails if a build with no exit co-signer lets an exit reach the wallet, whose burn would land with nothing to settle

@@ -142,10 +142,26 @@ const SPONSOR = "sponsor_unconditionally"
 const EMIT_S1 = "emit_validity"
 
 /** The sends whose transaction publishes an S1 where claims publish one. */
-const WITH_S1: ReadonlySet<AztecAction> = new Set(["claim", "ragequit", "transferPrivate", "transferLabels"])
+const WITH_S1: ReadonlySet<AztecAction> = new Set([
+	"claim",
+	"ragequit",
+	"transferPrivate",
+	"transferLabels",
+	"exitPrivate",
+	"exitPrivatePair",
+])
 
-/** The private sends a pin lets out only where the wallet seals them, which needs claims that publish an S1. */
-const SEALED_SENDS: ReadonlySet<AztecAction> = new Set(["transferPrivate", "transferLabels"])
+/**
+ * The spends a pin lets out only where the wallet seals them, which needs claims that publish an S1, each with the
+ * refusal it reads as elsewhere: a private send's outputs would never show, and a private exit would find no
+ * co-signature at its collect.
+ */
+const SEALED_SPENDS: ReadonlyMap<AztecAction, BuildRefusal> = new Map([
+	["transferPrivate", "UNSIGNED_OUTPUTS"],
+	["transferLabels", "UNSIGNED_OUTPUTS"],
+	["exitPrivate", "EXITS_UNAVAILABLE"],
+	["exitPrivatePair", "EXITS_UNAVAILABLE"],
+])
 
 /** The token calls `action`'s send adds beside its own: `emit_validity` for one of `WITH_S1` where claims publish an S1. */
 const ridersOf = (action: AztecAction, t: CapabilityTargets): FunctionScope[] =>
@@ -157,14 +173,14 @@ const EXITS: ReadonlySet<AztecAction> = new Set(["ragequit", "exitPublic", "exit
 
 /**
  * Why the build refuses `action` outright, whatever the wallet grants; `undefined` when it does not. A pin lets a
- * private send out only where the wallet seals it, which needs claims that publish an S1.
+ * private send or a private exit out only where the wallet seals it, which needs claims that publish an S1.
  */
 export const buildRefusal = (
 	action: AztecAction,
 	t: Pick<CapabilityTargets, "pin" | "noExitCosigner" | "claimS1">,
 ): BuildRefusal | undefined =>
 	t.pin?.refused[action] ??
-	(SEALED_SENDS.has(action) && t.pin && t.claimS1 !== true ? "UNSIGNED_OUTPUTS" : undefined) ??
+	(t.pin && t.claimS1 !== true ? SEALED_SPENDS.get(action) : undefined) ??
 	(t.noExitCosigner && EXITS.has(action) ? "EXITS_UNAVAILABLE" : undefined)
 
 /**
@@ -186,6 +202,7 @@ export const sendNeedsSpendWallet = (t: Pick<CapabilityTargets, "claimS1" | "pin
 /** What the build's page offers of the actions its sentences name (`pageMessageOf`). */
 export const pageOffers = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner" | "claimS1">): PageOffers => ({
 	exits: offersExits(t),
+	privateExits: offersPrivateExits(t),
 	ragequit: offersRagequit(t),
 	...labelSpendsOf(t),
 	requests: buildRefusal("openRequest", t) === undefined,
@@ -199,8 +216,9 @@ export const grantNeeds = (action: AztecAction): readonly AztecAction[] =>
 	action === "openRequest" ? ["openRequest", "requestCodes"] : [action]
 
 /**
- * Whether the build offers the withdrawals, public and private: refused together, by its pin or for want of an exit
- * co-signer, never one by one. The ragequit is `offersRagequit`'s.
+ * Whether the build offers the withdrawal from a public balance, and with it, where no pin stands, the private ones:
+ * without an exit co-signer it refuses every exit, and a pin refuses this one alone (`offersPrivateExits`). The
+ * ragequit is `offersRagequit`'s.
  */
 export const offersExits = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): boolean => buildRefusal("exitPublic", t) === undefined
 
@@ -229,7 +247,8 @@ export const ragequitNeedsSpendWallet = (t: Pick<CapabilityTargets, "claimS1" | 
 	t.claimS1 === true && offersRagequit(t)
 
 /** Whether the build collects exits on Ethereum: wherever it offers one, since every exit it offers settles there. */
-export const offersCollect = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): boolean => offersExits(t) || offersRagequit(t)
+export const offersCollect = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner" | "claimS1">): boolean =>
+	offersExits(t) || offersPrivateExits(t) || offersRagequit(t)
 
 /**
  * Whether the build's collects wait until Ethereum has finalized each exit's proof: where its claims publish an S1, its

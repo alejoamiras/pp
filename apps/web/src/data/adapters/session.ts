@@ -78,6 +78,7 @@ import { type DelegatingProver, delegatingProver, spawnWorker } from "./prover"
 export { claimSealerFor } from "#claim-s1"
 export { ragequitS1For } from "#ragequit-s1"
 export { screenedS1For } from "#screened-s1"
+export { screenedExitS1For } from "#screened-exit-s1"
 export { exitClient, stackExits } from "./exits"
 export { stackWithdraw } from "./withdraw"
 

@@ -60,6 +60,8 @@ const sendCalls: string[] = []
 let sealedDeps: Record<string, unknown> | null = null
 /** What the session chunk's `ragequitS1For` was handed. */
 let ragequitDeps: Record<string, unknown> | null = null
+/** What the session chunk's `screenedExitS1For` was handed. */
+let exitDeps: Record<string, unknown> | null = null
 /** What the ASP record's background read was built with. */
 let feedDeps: Record<string, unknown> | null = null
 /** Each record feed built, as the calls made of it, in order. */
@@ -121,7 +123,10 @@ const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> 
 				forget: () => exitCalls.push("forget"),
 				ragequit: async () => exitCalls.push("ragequit") && { status: "success" },
 			}),
-			stackWithdraw: () => ({}),
+			stackWithdraw: () => ({
+				exitPrivate: async () => exitCalls.push("withdraw") && { status: "success" },
+				exitPrivateBatch: async () => exitCalls.push("withdraw batch") && { status: "success" },
+			}),
 			claimSealerFor: () => claimsSealer,
 			ragequitS1For: (_manifest: unknown, d: Record<string, unknown>) => {
 				ragequitDeps = d
@@ -136,6 +141,14 @@ const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> 
 					transferPrivate: async () => sendCalls.push("sealed") && { status: "success" },
 					transferBatch: async () => sendCalls.push("sealed batch") && { status: "success" },
 					forget: () => sendCalls.push("forget"),
+				}
+			},
+			screenedExitS1For: (_manifest: unknown, d: Record<string, unknown>) => {
+				exitDeps = d
+				return {
+					exitPrivate: async () => exitCalls.push("sealed exit") && { status: "success" },
+					exitPrivateBatch: async () => exitCalls.push("sealed exit batch") && { status: "success" },
+					forget: () => exitCalls.push("forget sealed exit"),
 				}
 			},
 		},
@@ -192,6 +205,7 @@ beforeEach(() => {
 	sendCalls.length = 0
 	sealedDeps = null
 	ragequitDeps = null
+	exitDeps = null
 	feedDeps = null
 	feeds.length = 0
 	vi.resetModules()
@@ -360,7 +374,7 @@ test.each([
 
 // Fails if a drop of a sealed send's intent before its chunk loads ends nothing: an attempt a Confirm began before it, as
 // one waiting on that load, would go on once the chunk arrives.
-test.each(["ragequitSeed", "sendSeed"] as const)(
+test.each(["ragequitSeed", "sendSeed", "exitSeed"] as const)(
 	"a drop of the intent before its chunk loads ends the attempts begun before it, and only those (%s)",
 	async (hold) => {
 		mocked.claimsPublishS1 = true
@@ -406,6 +420,27 @@ test.each([
 		await expect(record()).resolves.toBe("the last record read")
 		expect(feeds).toEqual([["read", "lastRead"]])
 	} else expect([sealedDeps, source.aspRecord]).toEqual([null, undefined])
+})
+
+// Fails if a build whose claims publish an S1 withdraws privately through the exits, whose transaction publishes no S1
+// for the collect's co-signer to find, or another build through the wallet's seal; if a sealed batch takes more labels
+// than one pair call; or if a drop of the seed after the sealed withdrawal loads does not reach it.
+test.each([
+	{ s1: true, calls: ["sealed exit", "sealed exit batch", "forget sealed exit"], over: 3 },
+	{ s1: false, calls: ["withdraw", "withdraw batch"], over: 5 },
+])("a build whose claims publish an S1: $s1; its private withdrawals and drops reach $calls", async ({ s1, calls, over }) => {
+	mocked.claimsPublishS1 = s1
+	const source = await (await import("./index")).loadSource()
+	const on = { epoch: 1, handoff: () => {}, live: () => true }
+	const payee = `0x${"99".repeat(20)}` as const
+	await expect(source.aztec.exitPrivate(OWNER, { payee, amount: 1n, label: 1n }, on)).resolves.toMatchObject({ status: "success" })
+	const rows = (n: number) => Array.from({ length: n }, (_, i) => ({ label: BigInt(i + 1), amount: 1n }))
+	await expect(source.aztec.exitPrivateBatch(OWNER, { payee, sends: rows(2) }, on)).resolves.toMatchObject({ status: "success" })
+	await expect(source.aztec.exitPrivateBatch(OWNER, { payee, sends: rows(over) }, on)).rejects.toBeInstanceOf(RangeError)
+	source.exitSeed?.forget()
+	expect(exitCalls).toEqual(calls)
+	if (s1) expect(exitDeps).toMatchObject({ sealer: claimsSealer, allowList: source.allowList, record: expect.any(Function) })
+	else expect(exitDeps).toBeNull()
 })
 
 // Fails if a build whose claims publish an S1 sends its ragequit through the exits, seals it with another sealer than the

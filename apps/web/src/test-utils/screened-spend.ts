@@ -28,7 +28,7 @@ import type { ScreenedDeps } from "../data/adapters/screened-steps"
 import type { EnclaveSealer } from "../data/adapters/claim-s1"
 import type { SendSeams } from "../data/adapters/spend-s1"
 import { AllowListError, codeOf, NothingSent } from "../data/errors"
-import type { AllowListView, IntentHooks } from "../data/ports"
+import type { AllowListView, IntentHooks, Stage } from "../data/ports"
 import type { AztecAddress } from "../data/stack-types"
 import type { HeldWallet } from "../data/wallet/connector"
 import { parseGrant } from "../data/wallet/grant"
@@ -90,18 +90,19 @@ export const S1 = { kind: "screened" } as never
 /** What a label holds unless a rig says otherwise. */
 const NOTES = [50n]
 
-export function grantOf(targets: CapabilityTargets): Grant {
-	const request = stageManifest("2b", targets)
+/** Everything stage `stage` asks for, as a wallet grants it. */
+export function grantOf(targets: CapabilityTargets, stage: Stage = "2b"): Grant {
+	const request = stageManifest(stage, targets)
 	const granted = request.capabilities.map((c) => (c.type === "accounts" ? { ...c, accounts: [{ item: FROM }] } : c))
 	return parseGrant(request, { granted })
 }
 
 /**
- * Everything stage 2b asks for but `fn`'s scopes, built past `parseGrant`, which drops every scope of a contract when
- * the answer leaves one out: only this grant tells which action's scopes the page checks.
+ * Everything `stage` asks for but `fn`'s scopes, built past `parseGrant`, which drops every scope of a contract when the
+ * answer leaves one out: only this grant tells which action's scopes the page checks.
  */
-export function grantWithout(fn: string): Grant {
-	const grant = grantOf(TARGETS)
+export function grantWithout(fn: string, stage: Stage = "2b"): Grant {
+	const grant = grantOf(TARGETS, stage)
 	return { ...grant, scopes: new Set([...grant.scopes].filter((k) => !k.endsWith(`|${fn}`))) }
 }
 

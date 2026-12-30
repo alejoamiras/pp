@@ -204,8 +204,11 @@ export type SendSeams = SpendSeams & {
 	send?: typeof sendThroughWallet
 }
 
+/** What the enclave's hourly limit for a spend's notes reads as, by the kind of spend. */
+export type CapCode = "RAGEQUIT_CAP_REACHED" | "SEND_CAP_REACHED" | "EXIT_CAP_REACHED"
+
 /** The enclave's hourly limit for these notes, which every kind of spend shares, as `code`; any other failure as it is. */
-export const cappedAs = (err: unknown, code: "RAGEQUIT_CAP_REACHED" | "SEND_CAP_REACHED"): unknown =>
+export const cappedAs = (err: unknown, code: CapCode): unknown =>
 	err instanceof PolicySignerRefused && err.code === "CAP_REACHED" ? new BridgeFailure(code) : err
 
 /**

@@ -25,6 +25,7 @@ import {
 	PublicWithdrawWarning,
 	unshieldDone,
 	useFactsOf,
+	useHeldIntent,
 	usePayee,
 } from "./shared"
 import { type Series, type SeriesAction, useSendSeries } from "./useSendSeries"
@@ -268,9 +269,11 @@ function ExitLabelsReview(p: { r: ExitReviewed; closed: string | undefined; onBa
 
 /** One private exit from as many of the account's labels as it takes, in even shares (the planner's "exit" rule). */
 export function ExitLabelsDialog({ account, onClose }: { account: AztecAddress; onClose(): void }) {
-	const { aztec, live, addPayee } = useApp()
+	const { source, aztec, live, addPayee } = useApp()
 	const s = useLabelsSpend(account, "exitPrivate")
 	const payee = usePayee()
+	// One hold for the whole series: a form edit drops the seed, a step's failure does not.
+	const attempt = useHeldIntent(source.exitSeed, `${s.form.amount.text}|${payee.text}`)
 	const [review, setReview] = useState<ExitReviewed | null>(null)
 	const facts = useFactsOf()
 	const toReview = () => {
@@ -286,6 +289,8 @@ export function ExitLabelsDialog({ account, onClose }: { account: AztecAddress; 
 			{ key: "tickets", term: "Tickets", value: String(ticketsIn(r.steps)) },
 		]
 		const series: Series = { steps: r.steps, summary }
+		// Taken before anything awaits, as the send's.
+		const current = attempt()
 		const on = bound(live, account, { fail: (code) => s.series.fail(series, code) })
 		setReview(null)
 		if (on)
@@ -293,7 +298,7 @@ export function ExitLabelsDialog({ account, onClose }: { account: AztecAddress; 
 				aztec.exitPrivateBatch(
 					account,
 					{ payee: r.payee, sends: step.sends },
-					listedAt(guard, on, () => addPayee(r.payee)),
+					listedAt(guard, { ...on, live: current }, () => addPayee(r.payee)),
 				),
 			)
 	}

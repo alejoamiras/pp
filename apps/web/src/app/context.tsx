@@ -149,13 +149,14 @@ function useAztecSide(source: DataSource, live: LiveStore) {
 			),
 		[source, stage],
 	)
-	const { ragequitSeed, sendSeed } = source
+	const { ragequitSeed, sendSeed, exitSeed } = source
 	const epoch = connection?.epoch ?? null
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a kept seed belongs to the account and connection it was drawn under.
 	useEffect(() => {
 		ragequitSeed?.forget()
 		sendSeed?.forget()
-	}, [ragequitSeed, sendSeed, aztecAccount, epoch])
+		exitSeed?.forget()
+	}, [ragequitSeed, sendSeed, exitSeed, aztecAccount, epoch])
 	return { connect, connection, aztecAccount, selectAztecAccount, refusal, aztec }
 }
 

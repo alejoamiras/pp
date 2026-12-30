@@ -315,7 +315,10 @@ export function LabelExitDialog({ account, balance, onClose }: LabelProps) {
 	const act = useAction(account)
 	const exitFacts = useExitFacts()
 	const closed = useSendClosed(account)("exitPrivate")
+	const attempt = useHeldIntent(source.exitSeed, `${amount.text}|${payee.text}`)
 	const confirm = async (r: Reviewed) => {
+		// Taken before anything awaits, as the ragequit's.
+		const current = attempt()
 		const a = { payee: r.payee, amount: r.amount, label: balance.label }
 		const on = bound(live, account, act)
 		if (!on) return
@@ -329,7 +332,7 @@ export function LabelExitDialog({ account, balance, onClose }: LabelProps) {
 			aztec.exitPrivate(
 				account,
 				a,
-				listedAt(guard, on, () => addPayee(r.payee)),
+				listedAt(guard, { ...on, live: current }, () => addPayee(r.payee)),
 			),
 		)
 	}

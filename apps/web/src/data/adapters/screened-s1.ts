@@ -1,41 +1,16 @@
-/**
- * The private send of a build whose manifest names the enclave signer; every other build bundles `screened-s1.stub.ts`,
- * and its send goes out through the token sends. Here the wallet builds the sponsored transfer under the ASP's signed
- * record, its validity request and their seal (`sealSpendRequest`). The page first takes the last record its
- * background read took (`record-feed.ts`) and checks it, so it can say why a record will not do before any wallet
- * request, and the send itself reads nothing from the bot; then, as for a ragequit, it checks the payload against
- * its intent and the anchor against its own node, and sends it with the enclave's S1 (`sendSealed`). Nothing before
- * that send sends anything.
- */
-import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import type { Fr } from "@aztec-labs/aztec.js/fields"
-import { ascendingParts, type ScreenedIntent } from "@pp/bridge-core/transfer-payload"
-import type { SpendS1Expectation, ValidityLink } from "@pp/bridge-core/validity-request"
-import { SpendIntentV1Schema } from "@pp/bridge-core/wallet-schema"
-import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
-import type { Address, Hex } from "viem"
+import { ascendingParts } from "@pp/bridge-core/transfer-payload"
 import type { StackManifestJson } from "../../build/target"
-import { type AztecAction, registeredBy } from "../capabilities"
+import type { AztecAction } from "../capabilities"
 import { assertOneTx, assertSpendable } from "../chunks"
 import { BridgeFailure } from "../errors"
 import { isAztecPoint } from "../parse"
 import type { AztecPort, IntentHooks, Sent } from "../ports"
 import { checkedBatch, MAX_SEALED_LABELS } from "../send-plan"
 import type { AztecAddress } from "../stack-types"
-import { asSealFailure, type EnclaveSealer } from "./claim-s1"
-import { admitted, enclaveRefusal, intended, recordFor, registered, type ScreenedDeps, walletRefusal } from "./screened-steps"
-import {
-	AnchorStale,
-	anchorHeader,
-	cappedAs,
-	type SealedReady,
-	type SendSeams,
-	type SpendAttempt,
-	sealedSpend,
-	seedKeeper,
-	sendSealed,
-	word,
-} from "./spend-s1"
+import type { EnclaveSealer } from "./claim-s1"
+import { type ScreenedDeps, sealedScreened } from "./screened-steps"
+import { type SendSeams, type SpendAttempt, seedKeeper, word } from "./spend-s1"
 
 export type { ScreenedDeps } from "./screened-steps"
 
@@ -79,8 +54,6 @@ const actionOf = (ask: Ask): AztecAction => (ask.parts.length === 1 ? "transferP
 const keyOf = (epoch: number, from: AztecAddress, ask: Ask): string =>
 	[epoch, from, ask.to, ...ask.parts.flatMap((p) => [p.label, p.amount])].join(":")
 
-const labelsOf = (ask: Ask): bigint[] => ask.parts.map((p) => p.label)
-
 /**
  * The intent `SpendIntentV1Schema` reads, with the seed the page keeps for it and the record as served: `screened` for
  * one part, `screened-labels` for several.
@@ -95,15 +68,6 @@ function intentOf(from: AztecAddress, ask: Ask, seed: Fr, record: string): strin
 	return JSON.stringify({ ...head, kind: "screened-labels", parts, ...tail })
 }
 
-/** What the page asks of the S1: the enclave it sealed to, the link and the wallet's anchor; a transfer makes no exit. */
-const expectation = (link: ValidityLink, tee: Address, anchorHash: Hex): SpendS1Expectation => ({
-	kind: "screened",
-	tee,
-	linkHash: linkHashV1(link.core),
-	anchorHash,
-	exitMessageHashes: [],
-})
-
 /**
  * The page's private send through the wallet's seal and the enclave signer. A repeat of the same transfer from the same
  * account, through the same connection, keeps its output seed until a send of it is handed to the wallet, so the wallet
@@ -117,53 +81,9 @@ const expectation = (link: ValidityLink, tee: Address, anchorHash: Hex): SpendS1
  *   not hold; any other as `asSealFailure`. Past it, as `sendSealed`
  */
 export function screenedS1(d: ScreenedDeps & { sealer: Pick<EnclaveSealer, "enclave"> }, o: ScreenedSeams = {}): SealedSend {
-	const { enclave } = d.sealer
 	const seeds = seedKeeper()
-	const token = SdkAddress.fromStringUnsafe(d.targets.token)
 
-	async function prepared(from: AztecAddress, ask: Ask, epoch: number, attempt: SpendAttempt) {
-		// The token refuses a recipient off the curve only inside the wallet's simulation.
-		const recipient = () => {
-			if (!isAztecPoint(ask.to)) throw new BridgeFailure("RECIPIENT_INVALID")
-		}
-		const action = actionOf(ask)
-		const { tee, link, trust } = await admitted(d, enclave, from, epoch, action, recipient)
-		const labels = labelsOf(ask)
-		// A drop while the record was read outranks the record's refusal, which would explain a send already dropped.
-		const { text, checked } = await recordFor(d, trust, labels, attempt).catch((err: unknown) => {
-			attempt.check()
-			throw err
-		})
-		// The record's read can be long: an intent dropped meanwhile asks the wallet nothing, its registrations included,
-		// and one dropped during them is not asked for its notes.
-		attempt.check()
-		await registered(d, epoch, action)
-		attempt.check()
-		// Read after the record's wait, so notes spent meanwhile (from another tab) refuse here, not in the wallet.
-		await spendable(from, ask, attempt)
-		// No await between this and the wallet's seal, so an attempt `forget` ended meanwhile asks the wallet nothing.
-		const seed = attempt.seed()
-		const json = intentOf(from, ask, seed, text)
-		const sealed = await sealedSpend(d.aztec, epoch, json, tee, attempt).catch(async (err: unknown) =>
-			Promise.reject(await walletRefusal(err, d, checked, trust, labels)),
-		)
-		// The same JSON the wallet parsed, so the page builds its payload from what the wallet read.
-		const intent = SpendIntentV1Schema.parse(JSON.parse(json)) as ScreenedIntent
-		const built = await intended(sealed.tx, d.targets, intent, checked, seed)
-		const header = await anchorHeader(enclave.node, sealed.anchor).catch((err: unknown) => {
-			if (err instanceof AnchorStale) attempt.drop()
-			throw err
-		})
-		const anchorSec = header.globalVariables.timestamp
-		const ready: SealedReady = { sealed, built, header, link, expect: expectation(link, tee, sealed.anchor.hash) }
-		const refused = (err: unknown) => asSealFailure(cappedAs(enclaveRefusal(err, checked, trust, anchorSec), "SEND_CAP_REACHED"))
-		return { ready, refused }
-	}
-
-	/**
-	 * One label's notes as one spend pays its part, or several labels' as one transaction pays theirs; an attempt dropped
-	 * meanwhile reads no further label.
-	 */
+	/** One label's notes as one spend pays its part, or several labels' as one transaction pays theirs. */
 	async function spendable(from: AztecAddress, ask: Ask, attempt: SpendAttempt): Promise<void> {
 		const [one, ...more] = ask.parts
 		if (one !== undefined && more.length === 0) return assertSpendable(await d.notes(from, one.label), one.amount)
@@ -175,12 +95,27 @@ export function screenedS1(d: ScreenedDeps & { sealer: Pick<EnclaveSealer, "encl
 		assertOneTx(parts)
 	}
 
-	async function send(from: AztecAddress, ask: Ask, on: IntentHooks): Promise<Sent> {
-		const attempt = seeds.attempt(keyOf(on.epoch, from, ask), on.live)
-		const { ready, refused } = await prepared(from, ask, on.epoch, attempt).catch((err: unknown) => Promise.reject(asSealFailure(err)))
-		const to = { epoch: on.epoch, from, contracts: registeredBy(actionOf(ask)), token, on, refused }
-		return sendSealed(d, enclave, ready, to, attempt, o)
-	}
+	const send = (from: AztecAddress, ask: Ask, on: IntentHooks): Promise<Sent> =>
+		sealedScreened(
+			d,
+			from,
+			{
+				action: actionOf(ask),
+				labels: ask.parts.map((p) => p.label),
+				// The token refuses a recipient off the curve only inside the wallet's simulation.
+				first: () => {
+					if (!isAztecPoint(ask.to)) throw new BridgeFailure("RECIPIENT_INVALID")
+				},
+				spendable: (attempt) => spendable(from, ask, attempt),
+				intent: (seed, record) => intentOf(from, ask, seed, record),
+				// A transfer makes no exit.
+				exits: () => [],
+				cap: "SEND_CAP_REACHED",
+			},
+			on,
+			seeds.attempt(keyOf(on.epoch, from, ask), on.live),
+			o,
+		)
 
 	const transferPrivate: Send = (from, a, on) => send(from, { to: a.to, parts: [{ label: a.label, amount: a.amount }] }, on)
 	// Checked here too, so a caller past the port's own check sends no empty, repeated or oversized list to the seal.

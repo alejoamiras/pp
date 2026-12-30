@@ -106,6 +106,7 @@ export type SpendCode =
 	| "SPEND_SEAL_FAILED"
 	| "RAGEQUIT_CAP_REACHED"
 	| "SEND_CAP_REACHED"
+	| "EXIT_CAP_REACHED"
 	| "SPEND_SEND_REFUSED"
 	| "SPEND_EXIT_UNSUPPORTED"
 	| "SPEND_WALLET_STUCK"
@@ -323,6 +324,8 @@ const MESSAGES: Record<UiCode, string> = {
 		"The signing service reported a limit for this ragequit's notes, so nothing was sent by this attempt. Try again in an hour.",
 	SEND_CAP_REACHED:
 		"The signing service has signed as many new requests for these notes as it allows in an hour, ragequits included, so nothing was sent by this attempt. Try again in an hour.",
+	EXIT_CAP_REACHED:
+		"The signing service has signed as many new requests for these notes as it allows in an hour, ragequits included, so this attempt withdrew nothing. Try again in an hour.",
 	SPEND_SEND_REFUSED:
 		"Your wallet refused this transaction before sending it, so nothing was sent. Try again; a new attempt may use one of the enclave's limited signatures for these notes.",
 	SPEND_EXIT_UNSUPPORTED:
@@ -477,11 +480,13 @@ export const UI_CODES = Object.keys(MESSAGES) as readonly UiCode[]
 const KNOWN_CODES: ReadonlySet<string> = new Set(UI_CODES)
 
 /**
- * What a page offers that some sentences name: exits (`offersExits`), the ragequit (`offersRagequit`), Send and
- * Unshield from a label (`labelSpendsOf`), and opening a payment request.
+ * What a page offers that some sentences name: the public balance's exit (`offersExits`), a label's private exit
+ * (`offersPrivateExits`), the ragequit (`offersRagequit`), Send and Unshield from a label (`labelSpendsOf`), and opening
+ * a payment request.
  */
 export interface PageOffers {
 	readonly exits: boolean
+	readonly privateExits: boolean
 	readonly ragequit: boolean
 	readonly send: boolean
 	readonly unshield: boolean
@@ -489,14 +494,14 @@ export interface PageOffers {
 }
 
 /** A page that offers none of them: a sentence for it is true on any page. */
-const BARE: PageOffers = { exits: false, ragequit: false, send: false, unshield: false, requests: false }
+const BARE: PageOffers = { exits: false, privateExits: false, ragequit: false, send: false, unshield: false, requests: false }
 
 /** `names` as a sentence lists them: "A, B and C". */
 export const listed = (names: readonly string[]): string =>
 	names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`
 
 /** Whether the page offers a way back to Ethereum (an exit or the ragequit), which an account hold also closes. */
-const leaves = (p: PageOffers): boolean => p.exits || p.ragequit
+const leaves = (p: PageOffers): boolean => p.exits || p.privateExits || p.ragequit
 
 /** The codes whose sentence names an action some page refuses, each built from what the page offers. */
 const PAGE_SENTENCES = {
@@ -506,12 +511,15 @@ const PAGE_SENTENCES = {
 		`Your wallet sent the transaction, but the page could not read whether it landed. The page will not send it again, and ${leaves(p) ? "sending, claiming or leaving to Ethereum" : "sending or claiming"} with this account waits until Refresh reads it included, or reads that its deadline passed without it. ${SWITCHING}`,
 	TX_UNSETTLED_NO_HASH: (p: PageOffers) =>
 		`Your last send from this account may have gone out, and the page has no transaction to check. ${leaves(p) ? "Sending, claiming and leaving to Ethereum" : "Sending and claiming"} stay closed until you reload; check your wallet's activity first, or the same funds can go out twice. ${SWITCHING}`,
-	EXITS_UNAVAILABLE: (p: PageOffers) =>
-		p.ragequit
+	EXITS_UNAVAILABLE: (p: PageOffers) => {
+		if (p.privateExits)
+			return `Withdrawing a public balance to Ethereum isn't available on this page, and nothing was sent. Your protected notes go back to Ethereum from their label's Withdraw${p.ragequit ? " or by ragequit" : ""}; a public balance has no way back here.`
+		return p.ragequit
 			? "Withdrawing to Ethereum isn't available on this page, and nothing was sent. Your protected notes go back to Ethereum by ragequit; a public balance has no way back here."
-			: MESSAGES.EXITS_UNAVAILABLE,
+			: MESSAGES.EXITS_UNAVAILABLE
+	},
 	UNSHIELD_REVERTED: (p: PageOffers) =>
-		p.exits
+		p.privateExits
 			? MESSAGES.UNSHIELD_REVERTED
 			: "The unshield reverted, which can happen when the allow list changes before it lands. The fee was sponsored. Until its block is final or its deadline has passed, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. Unshield waits until then; try again after that if your balances do not show it.",
 	WAIT_FINALITY: (p: PageOffers) => {
@@ -519,16 +527,16 @@ const PAGE_SENTENCES = {
 			...(p.send ? ["Send"] : []),
 			"Shield",
 			...(p.unshield ? ["Unshield"] : []),
-			...(p.exits ? ["Withdraw from a label"] : []),
+			...(p.privateExits ? ["Withdraw from a label"] : []),
 			...(p.requests ? ["Request a payment"] : []),
 			"Claim",
 		]
 		return `${listed(waiting)} wait until the reverted transaction's block is finalized; the page then reads that transaction again and opens them by itself. If they stay closed, the network may no longer know it: check your wallet's activity first, then reload.`
 	},
 	WAIT_REVERTED: (p: PageOffers) =>
-		p.exits
+		p.privateExits && p.unshield
 			? MESSAGES.WAIT_REVERTED
-			: "Unshield waits until the reverted transaction can no longer land: until its block is finalized, or until its deadline on the chain, about 10 minutes after it reverted, has passed and the network no longer lists it as pending. It opens by itself. If it stays closed, check your wallet's activity first, then reload.",
+			: `${p.privateExits ? "Withdraw from a label" : "Unshield"} waits until the reverted transaction can no longer land: until its block is finalized, or until its deadline on the chain, about 10 minutes after it reverted, has passed and the network no longer lists it as pending. It opens by itself. If it stays closed, check your wallet's activity first, then reload.`,
 	EVENTS_UNREADABLE: (p: PageOffers) =>
 		p.requests
 			? MESSAGES.EVENTS_UNREADABLE
