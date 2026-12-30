@@ -107,9 +107,10 @@ The same build's hub is checked (`#checked-hub`): the token's discovery reads a 
 recipient from the hub, and under a hub that holds them a wallet keeps a protected note only under an S1
 of the link they name, and only one a later spend can use: its transaction holds it once, the S1's anchor
 is a block of the PXE's own chain, and a screened S1's transaction landed within its window. Every build
-reads that pair from the hub through the node before the wallet first learns the token, and refuses a hub
-whose pair is not the one the build expects, the manifest's `teeRegistry` and `teeL2Recipient` here and
-zero on every other build, as a deployment mismatch with nothing registered. The token is registered at
+that sends reads that pair from the hub through the node before the wallet first learns the token, and
+refuses a hub whose pair is not the one the build expects, the manifest's `teeRegistry` and `teeL2Recipient`
+here and zero on every other build, as a deployment mismatch with nothing registered. A build without an exit
+co-signer sends nothing, so it takes a hub of either kind and shows what the wallet keeps under it. The token is registered at
 the bridge's preflight, after its own checks, and again at the spend, so a build facing a hub of the
 other kind spends nothing on Ethereum. A spend whose notes no S1 covers (an
 unshield) would leave notes the wallet never shows, so it is closed before any wallet
