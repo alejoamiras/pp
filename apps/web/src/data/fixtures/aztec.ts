@@ -123,6 +123,8 @@ export function fixtureReceipts(w: World): ReceiptPort {
 				final: paid.block === undefined || paid.block <= (await w.clock.aztecFinalized()),
 			}
 		},
+		// Each status reads the world as it is now: nothing is kept to forget.
+		forgetRequestStatuses() {},
 	}
 }
 

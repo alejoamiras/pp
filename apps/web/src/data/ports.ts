@@ -118,9 +118,9 @@ export interface SessionPort {
 	/** Asks `sign` for the secret-derivation signature, which stays inside the session. */
 	open(a: { owner: Address; sign(td: TypedDataDefinition): Promise<Hex> }): Promise<Session>
 	/**
-	 * Deletes every bridge record this device keeps. A bridge already mined stays recoverable from the
-	 * signature and the chain (`recover`); an unmined one is forgotten, so its note bridges again with no
-	 * override.
+	 * Deletes every bridge record this device keeps, and the seed and anchor kept for each claim that did not land. A
+	 * bridge already mined stays recoverable from the signature and the chain (`recover`); an unmined one is forgotten,
+	 * so its note bridges again with no override.
 	 */
 	forget(): Promise<void>
 }
@@ -741,6 +741,11 @@ export interface ReceiptPort {
 	 * @throws on a failed read, an inconclusive one, or a commitment no listing holds
 	 */
 	requestStatus(commitment: bigint): Promise<RequestStatus>
+	/**
+	 * Drops every listing and scan `requestStatus` keeps, as Forget this device does. A listing or scan under way, or
+	 * asked for before and started after, keeps nothing; a status asked for afterwards needs a listing again.
+	 */
+	forgetRequestStatuses(): void
 }
 
 /** Waits that are not chain time (the prove deadline, the preflight's age), injected so tests run them virtually. */

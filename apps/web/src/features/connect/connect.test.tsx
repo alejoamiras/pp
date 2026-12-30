@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import type { Address, Hex } from "viem"
-import { afterEach, describe, expect, test, vi } from "vitest"
+import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { RECOVERY_PLAIN, RECOVERY_PRECISE, RECOVERY_PRECISE_NO_EXITS } from "../../app/copy"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 import { BridgeFailure, messageOf } from "../../data/errors"
@@ -489,6 +489,20 @@ describe("the shell", () => {
 		await waitFor(() => expect(app.source.exits.forget).toHaveBeenCalledOnce())
 		await app.user.keyboard("{Escape}")
 		await screen.findByRole("button", { name: "Sign in with Ethereum" })
+	})
+
+	test("a Forget this device that fails says so and keeps its question open, and a retry that succeeds closes it", async () => {
+		const forget = vi.fn().mockRejectedValueOnce(new BridgeFailure("PAGE_LOAD_FAILED")).mockResolvedValue(undefined)
+		const quiet = vi.spyOn(console, "error").mockImplementation(() => {})
+		onTestFinished(() => quiet.mockRestore())
+		const app = renderApp({ patch: (s) => ({ ...s, sessions: { ...s.sessions, forget } }) })
+		await app.user.click(button("Details"))
+		await app.user.click(button("Forget this device"))
+		await app.user.click(button("Forget"))
+		expect((await screen.findByRole("alert")).textContent).toContain("Forget this device did not finish")
+		await app.user.click(button("Forget"))
+		await waitFor(() => expect(screen.queryByRole("button", { name: "Forget" })).toBeNull())
+		expect([forget.mock.calls.length, screen.queryByRole("alert")]).toEqual([2, null])
 	})
 
 	// Fails if a sign-in's words name a wait other than the one under way: the wallet's account prompt, the pool code,
