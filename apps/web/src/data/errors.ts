@@ -91,7 +91,6 @@ export type SpendCode =
 	| "SEND_CAP_REACHED"
 	| "EXIT_CAP_REACHED"
 	| "SPEND_SEND_REFUSED"
-	| "SPEND_EXIT_UNSUPPORTED"
 	| "SPEND_WALLET_STUCK"
 
 /**
@@ -314,8 +313,6 @@ const MESSAGES: Record<UiCode, string> = {
 		"The signing service has signed as many new requests for these notes as it allows in an hour, counting sends, withdrawals and ragequits alike, so this attempt withdrew nothing. Try again in an hour.",
 	SPEND_SEND_REFUSED:
 		"Your wallet refused this transaction before sending it, so nothing was sent. Try again; a new attempt may use one of the enclave's limited signatures for these notes.",
-	SPEND_EXIT_UNSUPPORTED:
-		"This wallet doesn't send that exit on this deployment, so nothing was sent. Your protected notes go back to Ethereum by ragequit.",
 	SPEND_WALLET_STUCK:
 		"Your wallet is still held by an earlier send that never finished, so this one was not sent. Reload the wallet, then try again. The earlier send may still have reached the network.",
 	COLLECT_REFUSED:

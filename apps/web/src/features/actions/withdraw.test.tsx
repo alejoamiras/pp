@@ -141,10 +141,16 @@ describe("the label's withdrawal to Ethereum", () => {
 				...s,
 				aztec: {
 					...s.aztec,
+					// Elsewhere the label drops to 1, in its notes and its balance alike.
 					notesByLabel: async (owner, label) => {
 						if (!low || label !== LABELS.active) return s.aztec.notesByLabel(owner, label)
 						lowReads++
 						return [usdc(1)]
+					},
+					balancesByLabel: async (owner, range) => {
+						const read = await s.aztec.balancesByLabel(owner, range)
+						if (!low) return read
+						return { ...read, rows: read.rows.map((r) => (r.label === LABELS.active ? { ...r, balance: usdc(1) } : r)) }
 					},
 					exitPrivate: (_from, _a, on) => {
 						on.handoff()
@@ -161,8 +167,11 @@ describe("the label's withdrawal to Ethereum", () => {
 		expect(dialog.queryByTestId("exit-review")).toBeNull()
 		low = true
 		await act(() => vi.advanceTimersByTimeAsync(6_000))
-		await waitFor(() => expect(lowReads).toBeGreaterThan(0))
-		await act(async () => {})
+		// The lowered notes were read, and the row behind the dialog shows the balance read beside them: that refetch has rendered.
+		await waitFor(() => {
+			expect(lowReads).toBeGreaterThan(0)
+			labelRow(LABELS.active).getByText("1")
+		})
 		dialog.getByText("5 USDC")
 		expect(dialog.queryByLabelText(/Amount/)).toBeNull()
 	})

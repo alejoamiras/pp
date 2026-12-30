@@ -74,8 +74,6 @@ export const SPEND_SEND_MESSAGES = [
 	"SPEND_SEND_REFUSED",
 	/** A protected send failed once the node was called, or while its receipt was awaited: it may have been sent. */
 	"SPEND_SEND_UNCERTAIN",
-	/** The send makes a hub exit the wallet does not send on this deployment. */
-	"SPEND_EXIT_UNSUPPORTED",
 	/** An earlier send still holds the wallet past its deadline; the wallet must be reloaded. */
 	"SPEND_WALLET_STUCK",
 ] as const
