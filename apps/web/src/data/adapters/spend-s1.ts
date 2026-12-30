@@ -160,7 +160,7 @@ export async function anchorHeader(node: AnchorNode, anchor: SealedSpend["anchor
  * its key's registration (`signerInAnchor`); until then the attempt drops the intent's seed, so a retry is sealed again
  * at a new anchor, and a failed read of the registry is `RPC_FAILED`, as a failed read of the anchor is. A signer gone
  * at the signing step reaches the page's verdict as a claim's does, and a verdict another step wrote since the spend's
- * own check asks the enclave nothing (`stopForVerdict`).
+ * own check stops the request as it leaves (`SealerEnclave.signing`), so the enclave is asked nothing.
  */
 export async function signedS1(
 	e: SealerEnclave,
@@ -179,10 +179,8 @@ export async function signedS1(
 		if (err.code === "SIGNER_NOT_IN_ANCHOR") attempt.drop()
 		throw err
 	})
-	// The checks between the seal and here await; a drop of the intent meanwhile must not cost one of these signatures,
-	// nor may a verdict another step wrote on the signer meanwhile.
+	// The checks between the seal and here await; a drop of the intent meanwhile must not cost one of these signatures.
 	attempt.check()
-	stopForVerdict(e)
 	const step = e.signing()
 	try {
 		const request = { payload: hexToBytes(sealed.payload as Hex), responseKey: hexToBytes(sealed.responseKey as Hex) }

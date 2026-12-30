@@ -12,6 +12,7 @@ import { REGISTRATION_LEAF, registryReads } from "../../test-utils/enclave-regis
 import { signerGoneElsewhere } from "../../test-utils/signer"
 import {
 	ANCHOR,
+	ATTESTED,
 	FROM,
 	grantOf,
 	grantWithout,
@@ -445,12 +446,17 @@ describe("the page's private send through the wallet's seal", () => {
 		expect(next).not.toBe(first)
 	})
 
-	// Fails if a verdict on the signer that another step wrote after this send's own check lets the send reach the enclave
-	// or the wallet, while the page says it sends nothing more through the signer; or if that refusal drops the seed, which
-	// the page's other refusals before the handoff keep.
-	test("a verdict written while the wallet seals stops the send before the enclave, and keeps its seed", async () => {
+	// Fails if a verdict on the signer that another step wrote after this send's own check lets the send's signing request
+	// reach the enclave, or the send reach the wallet, while the page says it sends nothing more through the signer; or if
+	// that refusal drops the seed, which the page's other refusals before the handoff keep.
+	test("a verdict written while the wallet seals stops the send's signing request, and keeps its seed", async () => {
 		let elsewhere = async () => {}
+		const requests: string[] = []
 		const r = rig({
+			front: async (payload) => {
+				requests.push(payload)
+				return ATTESTED
+			},
 			seal: async (intent) => {
 				await elsewhere()
 				return honest(intent)
@@ -458,7 +464,9 @@ describe("the page's private send through the wallet's seal", () => {
 		})
 		elsewhere = () => signerGoneElsewhere(r.sealer.enclave)
 		expect(await outcome(r.run())).toBe("SIGNER_UNREACHABLE")
-		expect(r.events).toEqual(STEPS.slice(0, 12))
+		expect(r.events).toEqual(STEPS.slice(0, 13))
+		// The other step's own request alone: the send's left nothing.
+		expect(requests.filter((p) => p === "{}")).toHaveLength(1)
 		elsewhere = async () => {}
 		await r.sealer.watch.check()
 		expect(await outcome(r.run())).toBe("sent")

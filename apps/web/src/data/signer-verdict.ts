@@ -36,9 +36,9 @@ export interface SignerWatch {
 }
 
 /**
- * Throws the page's verdict on the signer while it stands, as that verdict's code. A step past its own check calls it
- * before it asks the signer and as it hands a transaction to the wallet: a verdict another step wrote meanwhile stops
- * it there, since the page then says it sends nothing more through the signer.
+ * Throws the page's verdict on the signer while it stands, as that verdict's code. A step past its own check meets it
+ * as its signing request leaves and as it hands a transaction to the wallet: a verdict another step wrote meanwhile
+ * stops it there, since the page then says it sends nothing more through the signer.
  * @throws BridgeFailure with the verdict's code
  */
 export function stopForVerdict(watch: Pick<SignerWatch, "verdict">): void {

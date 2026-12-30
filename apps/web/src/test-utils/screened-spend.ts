@@ -76,7 +76,7 @@ const NODE_INFO = {
 	rollupVersion: 7,
 	l1ContractAddresses: { rollupAddress: A20("61"), inboxAddress: A20("62"), outboxAddress: A20("63") },
 }
-const ATTESTED = JSON.stringify({ ok: true, result: { userData: { publicKeyX: A32("4a"), publicKeyY: A32("4b") } } })
+export const ATTESTED = JSON.stringify({ ok: true, result: { userData: { publicKeyX: A32("4a"), publicKeyY: A32("4b") } } })
 export const TEE = await signerAddress(async () => ATTESTED)
 export const KEY: TeePinResult = {
 	ok: true,
@@ -134,6 +134,8 @@ export function listing(labels: readonly bigint[]): { text: string; root: bigint
 
 export type RigOptions = {
 	live?: () => boolean
+	/** The enclave signer's front, which the check's key read and each signing request reach; it answers the attestation. */
+	front?: (payload: string) => Promise<string>
 	notes?: bigint[]
 	/** Each label's notes, in place of `notes`. */
 	notesOf?: (label: bigint) => bigint[]
@@ -192,7 +194,7 @@ export function spendRig(o: RigOptions = {}) {
 	}
 	const sealer = claimSealer(SEALING, {} as never, {
 		node: { getNodeInfo: async () => NODE_INFO, getBlockData: log("anchor", async () => ({ header })) } as never,
-		signer: async () => ATTESTED,
+		signer: o.front ?? (async () => ATTESTED),
 		readPin: log("signer", async () => o.pin ?? KEY),
 		link: log("link", async () => link),
 	})

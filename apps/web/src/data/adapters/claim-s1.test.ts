@@ -226,18 +226,28 @@ describe("the page's claims S1", () => {
 
 	// Fails if a repeat of a claim the enclave already signed, or may have, asks it for another body: each claim has few
 	// signing attempts, and only the same request at the same anchor and seed is answered from memory without counting.
-	// Fails if a verdict on the signer that another step writes while a seal reads its claims lets the seal ask the signer,
-	// while the page says it claims nothing more through it.
-	test("a verdict written while a seal reads its claims asks the signer nothing", async () => {
-		const r = sealerRig()
-		const claimInput: ClaimToSeal["client"]["claimInput"] = async (_s, x) => {
-			// Joins the seal's own check, so the step's failure is written after its answer.
-			await r.sealer.watch.check()
-			await signerGoneElsewhere(r.sealer.enclave)
-			return { leafIndex: x.leafIndex } as never
-		}
-		expect(await codeOf(r.sealer.seal(r.claim([R1], claimInput)))).toBe("SIGNER_UNREACHABLE")
-		expect(r.publish).not.toHaveBeenCalled()
+	// Fails if a verdict on the signer that another step writes while a seal builds its request, after the seal's own
+	// check, lets the request reach the signer, while the page says it claims nothing more through it.
+	test("a verdict written while a seal builds its request asks the signer nothing", async () => {
+		let release = () => {}
+		const building = new Promise<void>((r) => {
+			release = r
+		})
+		const requests: string[] = []
+		const r = sealerRig({
+			building,
+			signer: async (payload) => {
+				requests.push(payload)
+				return ATTESTED
+			},
+		})
+		const sealing = handled(r.sealer.seal(r.claim([R1])))
+		await vi.waitFor(() => expect(r.publish).toHaveBeenCalledOnce())
+		await signerGoneElsewhere(r.sealer.enclave)
+		release()
+		expect(await codeOf(sealing)).toBe("SIGNER_UNREACHABLE")
+		// The other step's own request alone: the seal's left nothing.
+		expect(requests.filter((p) => p === "{}")).toHaveLength(1)
 	})
 
 	test("keeps one seed and anchor for a claim until it lands or the sealer forgets them, and a seed is the transaction's output seed", async () => {

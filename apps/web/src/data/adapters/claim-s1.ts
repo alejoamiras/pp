@@ -120,8 +120,9 @@ export interface SealerEnclave {
 	 */
 	link(): Promise<ValidityLink>
 	/**
-	 * One signing step: the signer's front, whose request takes the verdict writer as it reaches the signer, and
-	 * `failed`, which hands that writer the step's failure, as a seal's signing step does.
+	 * One signing step: the signer's front, whose request takes the verdict writer as it reaches the signer and is
+	 * stopped there by a verdict then standing (`stopForVerdict`), and `failed`, which hands that writer the step's
+	 * failure, as a seal's signing step does.
 	 */
 	signing(): { signer: SignerTransport; failed(err: unknown): void }
 	/** The node the claims' anchors are read from. */
@@ -213,11 +214,18 @@ type Prepared = { seed: Fr; anchor: Anchor }
 
 /**
  * One signing step over `signer`: the verdict writer is taken as its request reaches the signer, not while it is built,
- * since a check that passes meanwhile is older than it; `failed` hands that writer the step's failure.
+ * since a check that passes meanwhile is older than it; `failed` hands that writer the step's failure. The request is
+ * where every claim, sealed spend and co-signature meets the verdict before the enclave: whatever awaited since the
+ * step's own check, a verdict standing as it leaves stops it.
  */
-function signingStep(signer: SignerTransport, observer: () => (err: unknown) => void): ReturnType<SealerEnclave["signing"]> {
+function signingStep(
+	signer: SignerTransport,
+	observer: () => (err: unknown) => void,
+	watch: Pick<SignerWatch, "verdict">,
+): ReturnType<SealerEnclave["signing"]> {
 	let observe: ((err: unknown) => void) | undefined
-	const step: SignerTransport = (payload) => {
+	const step: SignerTransport = async (payload) => {
+		stopForVerdict(watch)
 		observe = observer()
 		return signer(payload)
 	}
@@ -293,9 +301,7 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 		])
 		const claims = withOneOutputSeed(c.claims, token, seed)
 		const recipient = SdkAddress.fromStringUnsafe(c.recipient)
-		// The reads above await: a verdict another step wrote since this seal's own check asks the signer nothing.
-		stopForVerdict(watch)
-		const step = signingStep(signer, observer)
+		const step = signingStep(signer, observer, watch)
 		try {
 			return await publish({
 				node,
@@ -333,7 +339,7 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 		enclave: {
 			tee: () => asSealing(checked()).then((k) => k.tee),
 			link: pinLink,
-			signing: () => signingStep(signer, observer),
+			signing: () => signingStep(signer, observer, watch),
 			node,
 			verdict: () => watch.verdict(),
 		},
