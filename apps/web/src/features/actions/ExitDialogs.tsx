@@ -20,7 +20,8 @@ import {
 	OwnerWarning,
 	PayeeField,
 	PublicWithdrawWarning,
-	SPEND_WINDOW_LINE,
+	EXIT_WINDOW_LINE,
+	SPEND_WINDOW_MIN,
 	SpendCapNote,
 	useAction,
 	useAmount,
@@ -49,11 +50,19 @@ export const PRIVATE_PUBLIC =
 export const exitDone = (d: Parameters<typeof collectsAfterFinality>[0]): string => (collectsAfterFinality(d) ? COLLECT_FINAL : COLLECT)
 
 /**
- * A second withdrawal while the first may still land pays the payee again when it spends other notes, and the page keeps
- * no record of either past a reload: only the payee's tickets on Exits show it.
+ * How long after its approval in the wallet a withdrawal's ticket may take to show on Exits: its window, which starts
+ * at the wallet's anchor, before the approval that sends it, plus a margin for the listing's read. The Confirm is no
+ * bound, since the wallet's consent to the seal can come any time after it; that consent precedes the anchor only by the
+ * wallet's simulation, which the margin also covers.
  */
-export const REPEAT_EXIT_LINE =
-	"If an earlier withdrawal may still be on its way, look up its payee on Exits before you withdraw again: a second withdrawal from other notes pays again."
+const REPEAT_WAIT_MIN = SPEND_WINDOW_MIN + 5
+
+/**
+ * A second withdrawal while the first may still land pays the payee again when it spends other notes, and the page keeps
+ * no record of either past a reload. Exits lists a ticket only once its transaction is in a block, so it can show none
+ * for an exit still on its way; past its window that exit can no longer land.
+ */
+export const REPEAT_EXIT_LINE = `If an earlier withdrawal may still be on its way, wait until ${REPEAT_WAIT_MIN} minutes after you approved it in your Aztec wallet, then look up its payee on Exits: with no ticket there by then, it can no longer land. A second withdrawal from other notes before that can pay the payee twice.`
 
 /**
  * What a withdrawal the wallet seals says before its Confirm: its window, the repeat line, and when its ticket, or each
@@ -66,7 +75,7 @@ export function SealedExitNotes({ tickets = 1 }: { tickets?: number }) {
 	const collect = tickets === 1 ? "collect its ticket" : "collect each ticket"
 	return (
 		<div className="grid gap-1 text-xs text-ink-3" data-testid="exit-sealed-notes">
-			<p>{SPEND_WINDOW_LINE}</p>
+			<p>{EXIT_WINDOW_LINE}</p>
 			<p>{REPEAT_EXIT_LINE}</p>
 			<p>{`Once it is on Aztec, ${collect} on Ethereum from Exits after its epoch is proven and Ethereum has finalized that proof.`}</p>
 		</div>

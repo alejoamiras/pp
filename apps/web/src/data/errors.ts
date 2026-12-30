@@ -218,28 +218,31 @@ export const WALLET_REFUSAL_MESSAGES: Record<WalletRefusal, string> = {
 		"This account was not added to your wallet for the bridge, so its key stays in the wallet. Use an account added for the bridge.",
 }
 
-/** What the page knows when an `AspRecordCode` is said: the record's age and the oldest a private send takes, and the label. */
+/**
+ * What the page knows when an `AspRecordCode` is said: the record's age and the oldest a private send or withdrawal
+ * takes, and the label.
+ */
 export type AspRecordFacts = { ageMin?: number; limitMin?: number; label?: string }
 
 const labelOr = (f: AspRecordFacts, named: (label: string) => string, unnamed: string) => (f.label === undefined ? unnamed : named(f.label))
 
 const ASP_RECORD_SENTENCES: Record<AspRecordCode, (f: AspRecordFacts) => string> = {
 	ASP_RECORD_MISSING: () =>
-		"No signed allow list could be read, so the enclave cannot check this send. Nothing was sent. Try again in a few minutes. Leave to Ethereum still works without it.",
+		"No signed allow list could be read, so the enclave cannot check this transaction. Nothing was sent. Try again in a few minutes. Leave to Ethereum (ragequit) still works without it.",
 	ASP_RECORD_STALE: (f) =>
-		`${f.ageMin === undefined || f.limitMin === undefined ? "The signed allow list the server sent is older than a private send takes." : `The signed allow list the server sent is ${f.ageMin} min old, and a private send takes one up to ${f.limitMin} min old.`} Nothing was sent. A new one is signed about every 5 minutes; try again then.`,
+		`${f.ageMin === undefined || f.limitMin === undefined ? "The signed allow list the server sent is older than a private send or withdrawal takes." : `The signed allow list the server sent is ${f.ageMin} min old, and a private send or withdrawal takes one up to ${f.limitMin} min old.`} Nothing was sent. A new one is signed about every 5 minutes; try again then.`,
 	ASP_RECORD_UNFIT: () =>
 		"The signed allow list the server sent does not fit the chain right now, so it was not used. Nothing was sent. Try again in a few minutes.",
 	ASP_RECORD_UNTRUSTED: () =>
 		"The signed allow list the server sent did not pass the checks for this bridge, so it was not used. Nothing was sent. Report this to the bridge's operators.",
 	ASP_LABEL_UNLISTED: (f) =>
-		`${labelOr(f, (l) => `Label ${l} is`, "This label is")} not on the allow list, so the enclave will not approve a private send from it. Nothing was sent, and your notes stay as they are. You can still leave to Ethereum with this label's notes.`,
+		`${labelOr(f, (l) => `Label ${l} is`, "This label is")} not on the allow list, so the enclave will not approve a private send or withdrawal from it. Nothing was sent, and your notes stay as they are. You can still leave to Ethereum by ragequit with this label's notes.`,
 	ASP_LABEL_BEHIND: (f) =>
 		`The signed allow list the server sent is older than the posted one and does not include ${labelOr(f, (l) => `label ${l}`, "this label")} yet. Nothing was sent. Try again in a few minutes.`,
 	ASP_LABEL_UNCHECKED: (f) =>
 		`The signed allow list the server sent does not include ${labelOr(f, (l) => `label ${l}`, "this label")}, and the posted allow list could not be read to tell whether it should. Nothing was sent. Try again in a few minutes.`,
 	WALLET_LABEL_REFUSED: (f) =>
-		`Your wallet and this page disagree about ${labelOr(f, (l) => `label ${l}`, "one of these labels")}: the page found it on the signed allow list, your wallet did not. Nothing was sent. Try again in a few minutes; Leave to Ethereum still works.`,
+		`Your wallet and this page disagree about ${labelOr(f, (l) => `label ${l}`, "one of these labels")}: the page found it on the signed allow list, your wallet did not. Nothing was sent. Try again in a few minutes; Leave to Ethereum (ragequit) still works.`,
 }
 
 /** An `AspRecordCode`'s sentence with what the page knows of the record and the label; without facts, as `messageOf`. */
@@ -263,6 +266,34 @@ const { DEPLOYMENT_MISMATCH: WALLET_DEPLOYMENT_MISMATCH, ...SPEND_REFUSED } = SP
 
 /** Said wherever an account waits on a send that may still land: another account's payment is not held by it. */
 const SWITCHING = "Switching to another account does not show that it failed: a payment from there could go out beside it."
+
+/** `names` as a sentence lists them: "A, B and C". */
+export const listed = (names: readonly string[]): string =>
+	names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`
+
+/** A private withdrawal's revert, naming the withdrawals the page offers that wait on it. */
+const withdrawReverted = (p: Pick<PageOffers, "unshield" | "exits">): string => {
+	const waiting = [
+		...(p.unshield ? ["Unshield"] : []),
+		"Withdraw from a label",
+		...(p.exits ? ["Withdraw to Ethereum from your public balance"] : []),
+	]
+	return `The withdrawal reverted, which can happen when the allow list changes before it lands. The fee was sponsored. Until its block is final or its deadline has passed, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. ${listed(waiting)} ${waiting.length > 1 ? "wait" : "waits"} until then; try again after that if your balances do not show it.`
+}
+
+/** A wallet without the seal, naming the spends the page offers that need it. */
+const sealMissing = (p: Pick<PageOffers, "ragequit" | "send" | "privateExits">): string => {
+	const sealed = [
+		...(p.ragequit ? ["leaving to Ethereum by ragequit"] : []),
+		...(p.send ? ["sending privately"] : []),
+		...(p.privateExits ? ["withdrawing from a label"] : []),
+	]
+	const need =
+		sealed.length === 0
+			? ""
+			: ` On this page, ${listed(sealed)} ${sealed.length > 1 ? "need" : "needs"} a wallet that builds spend requests.`
+	return `Your Aztec wallet can't build requests for the enclave, so nothing was sent and your notes stay in your wallet.${need}`
+}
 
 const MESSAGES: Record<UiCode, string> = {
 	FORGED_SESSION: "This sign-in is no longer valid. Sign in with Ethereum again.",
@@ -318,16 +349,15 @@ const MESSAGES: Record<UiCode, string> = {
 	SIGNER_KEY_PENDING: "The enclave's key is still reaching Aztec. Try again in a few minutes.",
 	...SPEND_REFUSED,
 	WALLET_DEPLOYMENT_MISMATCH,
-	SPEND_SEAL_MISSING:
-		"Your Aztec wallet can't build requests for the enclave, so nothing was sent and your notes stay in your wallet. On this page, leaving to Ethereum by ragequit and sending privately need a wallet that builds spend requests.",
+	SPEND_SEAL_MISSING: sealMissing({ ragequit: true, send: true, privateExits: true }),
 	SPEND_SEAL_FAILED:
 		"Your Aztec wallet could not answer the request for the enclave, so nothing was sent and your notes stay in your wallet. Try again.",
 	RAGEQUIT_CAP_REACHED:
 		"The signing service reported a limit for this ragequit's notes, so nothing was sent by this attempt. Try again in an hour.",
 	SEND_CAP_REACHED:
-		"The signing service has signed as many new requests for these notes as it allows in an hour, ragequits included, so nothing was sent by this attempt. Try again in an hour.",
+		"The signing service has signed as many new requests for these notes as it allows in an hour, counting sends, withdrawals and ragequits alike, so nothing was sent by this attempt. Try again in an hour.",
 	EXIT_CAP_REACHED:
-		"The signing service has signed as many new requests for these notes as it allows in an hour, ragequits included, so this attempt withdrew nothing. Try again in an hour.",
+		"The signing service has signed as many new requests for these notes as it allows in an hour, counting sends, withdrawals and ragequits alike, so this attempt withdrew nothing. Try again in an hour.",
 	SPEND_SEND_REFUSED:
 		"Your wallet refused this transaction before sending it, so nothing was sent. Try again; a new attempt may use one of the enclave's limited signatures for these notes.",
 	SPEND_EXIT_UNSUPPORTED:
@@ -371,8 +401,7 @@ const MESSAGES: Record<UiCode, string> = {
 		"The unshield reverted, which can happen when the allow list changes before it lands. The fee was sponsored. Until its block is final or its deadline has passed, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. Unshield and Withdraw from a label wait until then; try again after that if your balances do not show it.",
 	UNSHIELD_PUBLIC_NOTES_REVERTED:
 		"The unshield of your public notes reverted. The fee was sponsored. Refresh your balances: if they do not show it, try again.",
-	WITHDRAW_REVERTED:
-		"The withdrawal reverted, which can happen when the allow list changes before it lands. The fee was sponsored. Until its block is final or its deadline has passed, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. Unshield, Withdraw from a label and Withdraw to Ethereum from your public balance wait until then; try again after that if your balances do not show it.",
+	WITHDRAW_REVERTED: withdrawReverted({ unshield: true, exits: true }),
 	PUBLIC_WITHDRAW_REVERTED:
 		"The withdrawal reverted, which can happen when your public balance fell below the amount before it landed, for example after a send from another tab or device. The fee was sponsored. Until its block is final, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. So that a second withdrawal from this public balance cannot pay the payee again, Withdraw to Ethereum from it waits until the page reads that transaction reverted in a finalized block, then opens by itself. If it stays closed, the network may no longer know the transaction: check your wallet's activity first, then reload.",
 	PAYMENT_REVERTED:
@@ -498,10 +527,6 @@ export interface PageOffers {
 /** A page that offers none of them: a sentence for it is true on any page. */
 const BARE: PageOffers = { exits: false, privateExits: false, ragequit: false, send: false, unshield: false, requests: false }
 
-/** `names` as a sentence lists them: "A, B and C". */
-export const listed = (names: readonly string[]): string =>
-	names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`
-
 /** Whether the page offers a way back to Ethereum (an exit or the ragequit), which an account hold also closes. */
 const leaves = (p: PageOffers): boolean => p.exits || p.privateExits || p.ragequit
 
@@ -539,6 +564,8 @@ const PAGE_SENTENCES = {
 		p.privateExits && p.unshield
 			? MESSAGES.WAIT_REVERTED
 			: `${p.privateExits ? "Withdraw from a label" : "Unshield"} waits until the reverted transaction can no longer land: until its block is finalized, or until its deadline on the chain, about 10 minutes after it reverted, has passed and the network no longer lists it as pending. It opens by itself. If it stays closed, check your wallet's activity first, then reload.`,
+	WITHDRAW_REVERTED: withdrawReverted,
+	SPEND_SEAL_MISSING: sealMissing,
 	EVENTS_UNREADABLE: (p: PageOffers) =>
 		p.requests
 			? MESSAGES.EVENTS_UNREADABLE

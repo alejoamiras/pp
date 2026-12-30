@@ -181,8 +181,15 @@ describe("one amount from as many labels as it takes", () => {
 			},
 		})
 		const dialog = await open(app, "Withdraw to Ethereum")
-		const r = await review(app, dialog, "60")
-		expect(exitSeed.forget).toHaveBeenCalled()
+		const forgets = () => exitSeed.forget.mock.calls.length
+		const mounted = forgets()
+		await app.user.type(await dialog.findByLabelText(/Amount/), "60")
+		expect(forgets()).toBe(mounted + 2)
+		await app.user.click(dialog.getByLabelText("Payee on Ethereum"))
+		await app.user.paste(PAYEE)
+		expect(forgets()).toBe(mounted + 3)
+		await app.user.click(await dialog.findByRole("button", { name: "Review" }))
+		const r = within(await dialog.findByTestId("exit-review"))
 		// Three labels pay 60, which one unsealed transaction would take whole.
 		expect(previewLabels(r).map((tx: bigint[]) => tx.length)).toEqual([2, 1])
 		expect(r.getByTestId("exit-sealed-notes").textContent).toMatch(/collect each ticket on Ethereum .* finalized that proof\.$/)

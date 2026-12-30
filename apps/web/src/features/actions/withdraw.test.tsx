@@ -8,7 +8,7 @@ import type { AztecPort } from "../../data/ports"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 import { connectAztec, FIXTURE_PAGE, labelRow, receiptsReading, renderApp, signIn } from "../../test-utils/app"
 import { REPEAT_EXIT_LINE } from "./ExitDialogs"
-import { SPEND_WINDOW_LINE } from "./shared"
+import { EXIT_WINDOW_LINE } from "./shared"
 
 afterEach(cleanup)
 
@@ -65,10 +65,17 @@ describe("the label's withdrawal where the wallet seals it", () => {
 		await signIn(app.user)
 		await connectAztec(app.user)
 		const dialog = await openWithdraw(app)
-		const confirm = await review(app, dialog, "1")
-		expect(exitSeed.forget).toHaveBeenCalled()
+		const forgets = () => exitSeed.forget.mock.calls.length
+		const mounted = forgets()
+		await app.user.type(dialog.getByLabelText(/Amount/), "1")
+		expect(forgets()).toBe(mounted + 1)
+		await app.user.click(dialog.getByLabelText("Payee on Ethereum"))
+		await app.user.paste(ACCOUNTS.sender)
+		expect(forgets()).toBe(mounted + 2)
+		await app.user.click(await dialog.findByRole("button", { name: "Review" }))
+		const confirm = within(await dialog.findByTestId("exit-review"))
 		expect([...confirm.getByTestId("exit-sealed-notes").children].map((p) => p.textContent)).toEqual([
-			SPEND_WINDOW_LINE,
+			EXIT_WINDOW_LINE,
 			REPEAT_EXIT_LINE,
 			"Once it is on Aztec, collect its ticket on Ethereum from Exits after its epoch is proven and Ethereum has finalized that proof.",
 		])
@@ -219,7 +226,7 @@ describe("the label's withdrawal to Ethereum", () => {
 		const dialog = await openWithdraw(app)
 		const confirm = await review(app, dialog, "5")
 		await app.user.click(confirm.getByRole("button", { name: WITHDRAW }))
-		await dialog.findByText(messageOf("WITHDRAW_REVERTED"))
+		await dialog.findByText(pageMessageOf("WITHDRAW_REVERTED", FIXTURE_PAGE))
 		// The failed dialog shows its review again, whose confirm goes through the send gate itself, not the row's reason.
 		const sent = app.control.state().sent.aztec
 		await app.user.click(within(dialog.getByTestId("exit-review")).getByRole("button", { name: WITHDRAW }))
@@ -257,7 +264,7 @@ describe("the label's withdrawal to Ethereum", () => {
 		const dialog = await openWithdraw(app)
 		const confirm = await review(app, dialog, "5")
 		await app.user.click(confirm.getByRole("button", { name: WITHDRAW }))
-		await dialog.findByText(messageOf("WITHDRAW_REVERTED"))
+		await dialog.findByText(pageMessageOf("WITHDRAW_REVERTED", FIXTURE_PAGE))
 		await app.user.click(within(dialog.getByTestId("exit-review")).getByRole("button", { name: "Back" }))
 		await waitFor(() => expect(dialog.queryByTestId("exit-review")).toBeNull())
 		included = true
@@ -309,7 +316,7 @@ describe("the label's withdrawal to Ethereum", () => {
 			await app.user.click(from.getByRole("button", { name: WITHDRAW }))
 			const dialog = within(await screen.findByTestId("action-dialog"))
 			await app.user.click((await review(app, dialog, "5")).getByRole("button", { name: WITHDRAW }))
-			await dialog.findByText(messageOf(reverted))
+			await dialog.findByText(pageMessageOf(reverted, FIXTURE_PAGE))
 			await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
 			await waitFor(() => expect(screen.queryByTestId("action-dialog")).toBeNull())
 			await app.user.click(labelRow(LABELS.active).getByRole("button", { name: /Leave to Ethereum/ }))

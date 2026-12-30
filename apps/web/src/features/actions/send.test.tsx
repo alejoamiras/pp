@@ -613,7 +613,7 @@ describe("the Send dialog where the wallet seals each transaction", () => {
 		const alert = within(dialog.getByRole("alert"))
 		alert.getByText("90 USDC of 100 USDC went out in 1 of 2 transactions. The rest was not sent.")
 		alert.getByText(
-			/^Transaction 2: The signed allow list the server sent is 16 min old, and a private send takes one up to 15 min old\./,
+			/^Transaction 2: The signed allow list the server sent is 16 min old, and a private send or withdrawal takes one up to 15 min old\./,
 		)
 		within(dialog.getByTestId("sent-tx")).getByText(shortHex(b.hashes[0] as string))
 		dialog.getByRole("button", { name: "Send the remaining 10 USDC" })

@@ -24,7 +24,7 @@ import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
 import { s1Signer } from "@pp/tee-policy/s1"
 import { DEV_ENCLAVE_KEY } from "@pp/tee-signer"
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
-import { messageOf, pageMessageOf } from "../../src/data/errors"
+import { pageMessageOf } from "../../src/data/errors"
 import { formatAmount, plainAmount } from "../../src/ui/format"
 import { approvedNote, seededStack } from "../stack"
 import { amountOf, connectWallet, inWallet, openForm, signInToPool, submitted, watchPage } from "../support"
@@ -148,7 +148,7 @@ test("claims a bridged note with an S1 the page sealed to the stack's enclave si
 		.getByRole("button", { name: /^Leave to Ethereum/ })
 		.click()
 	await expect(dialog).toHaveAttribute("data-state", "failed")
-	await expect(dialog.getByText(messageOf("SPEND_SEAL_MISSING"))).toBeVisible()
+	await expect(dialog.getByText(pageMessageOf("SPEND_SEAL_MISSING", offers))).toBeVisible()
 	expect(await sealRequests(), "the wallet received one request to seal the ragequit").toBe(1)
 	expect(posts.slice(beforeRagequit).filter((p) => p.method !== "getAttestation" || p.keys.join() !== "method")).toEqual([])
 	expect(await submitted(frame)).toHaveLength(1)

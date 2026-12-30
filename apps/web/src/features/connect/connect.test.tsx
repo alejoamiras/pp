@@ -399,26 +399,29 @@ describe("connect", () => {
 })
 
 describe("the shell", () => {
+	const PUBLIC_EXIT = "Withdraw to Ethereum from your public balance"
+	const LABEL_EXIT = "Withdraw from a label"
 	// Fails if Details lists an action the build refuses as one the wallet did not allow, which no reconnect changes, or
-	// gives a page without the ragequit the recovery sentence that promises leaving, or one with it the sentence without.
+	// leaves out a label's withdrawal the build offers, or hides the public one's refusal behind it; or if it gives a
+	// page without the ragequit the recovery sentence that promises leaving, or one with it the sentence without.
 	test.each([
 		{ build: "exits", b: {}, refused: [] as string[] },
 		{
 			build: "no exit co-signer",
 			b: { noExitCosigner: true as const },
-			refused: ["Leave to Ethereum (ragequit)", "Withdraw to Ethereum"],
+			refused: ["Leave to Ethereum (ragequit)", PUBLIC_EXIT, LABEL_EXIT],
 		},
 		{
 			build: "a pin, with claims that publish no S1",
 			b: { pin: PIN_POLICY },
-			refused: ["Send privately", "Send from several labels", "Unshield", "Withdraw to Ethereum", "Request a payment"],
+			refused: ["Send privately", "Send from several labels", "Unshield", PUBLIC_EXIT, LABEL_EXIT, "Request a payment"],
 		},
 		// A send from several labels and a label's withdrawal go out sealed here, though the pair send it never uses and
 		// the public balance's withdrawal stay refused.
 		{
 			build: "a pin, with claims that publish an S1",
 			b: { pin: PIN_POLICY, claimS1: true as const },
-			refused: ["Unshield", "Request a payment"],
+			refused: ["Unshield", PUBLIC_EXIT, "Request a payment"],
 		},
 	])("Details on a page with $build lists the build's refusals apart from what the wallet allows", async ({ b, refused }) => {
 		const app = renderApp({ build: b })
@@ -430,6 +433,7 @@ describe("the shell", () => {
 			.map((li) => li.textContent)
 		expect(allowed).toContain("Read balances: allowed")
 		expect(allowed.includes("Request a payment: allowed")).toBe(!refused.includes("Request a payment"))
+		expect(allowed.includes(`${LABEL_EXIT}: allowed`)).toBe(!refused.includes(LABEL_EXIT))
 		for (const name of refused)
 			expect(
 				allowed.some((line) => line?.startsWith(`${name}:`)),

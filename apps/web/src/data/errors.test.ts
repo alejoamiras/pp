@@ -155,6 +155,30 @@ describe("the page's sentences", () => {
 		},
 	)
 
+	// Fails if a private withdrawal's revert names Unshield or the public withdrawal as waiting on a page that offers
+	// neither, or if a missing seal leaves out a spend the page seals or names one it refuses.
+	test.each([
+		{
+			offers: { exits: true, privateExits: true, ragequit: true, send: true, unshield: true },
+			waits: "Unshield, Withdraw from a label and Withdraw to Ethereum from your public balance wait until then;",
+			sealed: "On this page, leaving to Ethereum by ragequit, sending privately and withdrawing from a label need a wallet",
+		},
+		{
+			offers: { exits: false, privateExits: true, ragequit: true, send: true, unshield: false },
+			waits: "open. Withdraw from a label waits until then;",
+			sealed: "On this page, leaving to Ethereum by ragequit, sending privately and withdrawing from a label need a wallet",
+		},
+		{
+			offers: { exits: false, privateExits: true, ragequit: false, send: false, unshield: false },
+			waits: "open. Withdraw from a label waits until then;",
+			sealed: "On this page, withdrawing from a label needs a wallet",
+		},
+	])("$offers: a reverted withdrawal and a missing seal name what the page offers", ({ offers, waits, sealed }) => {
+		const page = { ...offers, requests: false }
+		expect(pageMessageOf("WITHDRAW_REVERTED", page)).toContain(waits)
+		expect(pageMessageOf("SPEND_SEAL_MISSING", page)).toContain(sealed)
+	})
+
 	// Fails if a sentence names an action the page refuses as one that waits or still works: Send, Unshield and Request
 	// a payment on a pinned page, Unshield where the wallet seals Send, Withdraw from a label on a page without exits.
 	test.each([
