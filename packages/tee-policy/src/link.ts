@@ -101,6 +101,23 @@ const tokenArgs = (m: LinkProof["metadata"], hub: AztecAddress, registry: Fr): F
 ]
 
 /**
+ * Checks that `hubPreimage` derives `core.hub` and that the hub holds `core`'s TEE registry and recipient: a token's
+ * discovery takes outputs under the link these two name, so an S1 for another link is one it never shows.
+ * @throws ValidityRefusedError `S1_LINK_HUB`
+ */
+export async function checkLinkHub(
+	core: Pick<LinkCore, "hub" | "teeRegistry" | "teeL2Recipient">,
+	hubPreimage: InstancePreimage,
+): Promise<void> {
+	const [, factory, , teeRegistry, teeL2Recipient] = hubPreimage.constructorArgs as [Fr, Fr, Fr, Fr, Fr]
+	if (factory.toBigInt() >= L1_ADDRESS_LIMIT) refuse("S1_LINK_HUB")
+	const hub = AztecAddress.fromStringUnsafe(core.hub)
+	if (!(await addressOf(HUB_CONSTRUCTOR, hubPreimage, hubPreimage.constructorArgs)).equals(hub)) refuse("S1_LINK_HUB")
+	if (!(teeRegistry.toBigInt() === BigInt(core.teeRegistry) && teeL2Recipient.toBigInt() === BigInt(core.teeL2Recipient)))
+		refuse("S1_LINK_HUB")
+}
+
+/**
  * Checks that `proof` makes `core` one deployment of our hub and token, anchored at `anchor`.
  * @throws ValidityRefusedError with the code of the first check that fails, in `LINK_REFUSALS`' order
  */
@@ -112,13 +129,9 @@ export async function checkLink(core: LinkCore, proof: LinkProof, anchor: BlockH
 	} catch {
 		return refuse("S1_LINK_MALFORMED")
 	}
+	await checkLinkHub(core, proof.hubPreimage)
 	const hub = AztecAddress.fromStringUnsafe(core.hub)
-	const [tokenClassId, factory, registry, teeRegistry, teeL2Recipient] = proof.hubPreimage.constructorArgs as [Fr, Fr, Fr, Fr, Fr]
-	if (factory.toBigInt() >= L1_ADDRESS_LIMIT) refuse("S1_LINK_HUB")
-	if (!(await addressOf(HUB_CONSTRUCTOR, proof.hubPreimage, proof.hubPreimage.constructorArgs)).equals(hub)) refuse("S1_LINK_HUB")
-	// A token's discovery takes outputs under the link these two name, so an S1 for another link is one it never shows.
-	if (!(teeRegistry.toBigInt() === BigInt(core.teeRegistry) && teeL2Recipient.toBigInt() === BigInt(core.teeL2Recipient)))
-		refuse("S1_LINK_HUB")
+	const [tokenClassId, factory, registry] = proof.hubPreimage.constructorArgs as [Fr, Fr, Fr]
 	const named = await registryOf(proof.aspRegistryPreimage, registry)
 
 	const chainId = Number(core.chainId)

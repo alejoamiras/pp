@@ -371,19 +371,19 @@ test("the tee rehearsal counts the outcome lines of its one `rehearsed` line, un
 	// `@pp/run-isolation` owned group, which ends with the rehearsal however it stops.
 	expect(suite?.prepare?.at(-1)).toEqual(["forge", "build", "--root", "contracts/bridge/evm", "--skip", "test", "script"])
 	expect(suite?.list).toBeUndefined()
-	expect(suite?.expected).toBe(41)
+	expect(suite?.expected).toBe(43)
 	expect(JOBS.find((j) => j.suites.includes("testnet-tee-rehearsal"))?.name).toBe("short-suites")
 	const count = rehearsedSteps("tee", "outcome")
 	const line = (part: string, n: number, field = "outcome") =>
 		`${JSON.stringify({ event: "rehearsed", part, [field]: Array.from({ length: n }, (_, i) => `case ${i}`) })}\n`
-	expect(count(`[tee] l1Rpc served the commands only the guards' calls\n${line("tee", 41)}`)).toBe(41)
-	expect(count(line("tee", 41, "steps")), "another part's field is not its").toBe(0)
+	expect(count(`[tee] l1Rpc served the commands only the guards' calls\n${line("tee", 43)}`)).toBe(43)
+	expect(count(line("tee", 43, "steps")), "another part's field is not its").toBe(0)
 	expect(count(line("pause", 7))).toBe(0)
 	expect(count("[tee] failed; its logs and files stay in /x\n")).toBe(0)
 	// A run whose `rehearsed` line is missing, or lists no outcome, fails as one that passed no test.
 	if (suite === undefined) throw new Error("no tee suite")
-	expect(verdict(suite, 0, line("tee", 41))).toBeUndefined()
-	expect(verdict(suite, 0, line("tee", 40))).toBe("testnet-tee-rehearsal: 40 tests passed, expected 41")
+	expect(verdict(suite, 0, line("tee", 43))).toBeUndefined()
+	expect(verdict(suite, 0, line("tee", 42))).toBe("testnet-tee-rehearsal: 42 tests passed, expected 43")
 	expect(verdict(suite, 0, "[tee] l1Rpc served the commands only the guards' calls\n")).toBe("testnet-tee-rehearsal: matched no test")
 	expect(verdict(suite, 0, line("tee", 0))).toBe("testnet-tee-rehearsal: matched no test")
 })
