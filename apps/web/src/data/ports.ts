@@ -555,9 +555,10 @@ export interface ExitPort {
 	/**
 	 * Every exit paying `payee`, oldest first; one transaction that cannot be read leaves only its own rows without a
 	 * ticket. `onRows` hears each transaction's rows once, as they are read, before the listing ends, and never an
-	 * empty list: a caller that joins a running listing first hears the rows read so far.
+	 * empty list: a caller that joins a running listing first hears the rows read so far. `kept` marks a final
+	 * transaction's rows that an earlier listing of this session read, which it does not read again.
 	 */
-	tickets(payee: Address, onRows?: (rows: readonly ExitRow[]) => void): Promise<ExitRow[]>
+	tickets(payee: Address, onRows?: (rows: readonly ExitRow[], kept: boolean) => void): Promise<ExitRow[]>
 	/** One ticket's status: larger amounts start sooner, every read in time, and status reads take turns with a listing's. */
 	status(t: ExitTicket): Promise<ExitStatus>
 	/**
