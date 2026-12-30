@@ -24,8 +24,6 @@ const COPIES: { path: string; pattern: RegExp; limit: Limit }[] = [
 	{ path: "apps/web/src/data/paging.ts", pattern: /^export const NOTES_PAGE = (\d+)$/m, limit: "VALUES_PER_PAGE" },
 	// The spend dialogs' own sentence about the cap.
 	{ path: "apps/web/src/features/actions/shared.tsx", pattern: /at most this label's (\d+) largest notes/, limit: "MAX_NOTES" },
-	{ path: "packages/testnet/src/token.ts", pattern: /^const LABELS_PER_PAGE = (\d+)$/m, limit: "LABELS_PER_PAGE" },
-	{ path: "packages/testnet/src/token.ts", pattern: /^const VALUES_PER_PAGE = (\d+)$/m, limit: "VALUES_PER_PAGE" },
 ]
 
 /** The value a pattern's one capture holds in `text`, or `undefined` when it does not match. */

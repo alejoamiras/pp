@@ -153,26 +153,26 @@ test("the enclave suite passes only on the build's own match line, at all three 
 
 test("the real-wallet suite counts only its reporter's one line, at the reporter's total", () => {
 	const suite = SUITES.find((s) => s.name === "real-wallet")
-	expect(suite).toMatchObject({ cwd: "packages/e2e-kit", command: ["bun", "run", "test:real-wallet"], expected: 8 })
+	expect(suite).toMatchObject({ cwd: "packages/e2e-kit", command: ["bun", "run", "test:real-wallet"], expected: 7 })
 	expect(suite?.expected, "the suite and the kit's reporter agree on the total").toBe(REAL_WALLET_TESTS)
 	// It starts detached process groups, which a bounded suite's kill would orphan.
 	expect(suite?.command[0]).not.toBe("bash")
 	expect(suite?.prepare?.at(-1)).toEqual(["forge", "build", "--root", "contracts/bridge/evm", "--skip", "test", "script"])
-	const count = expectedPassed("real-wallet", 8)
-	const ran = "  8 passed (2.1m)\nreal-wallet: 8/8 passed as expected\n[real-wallet] state in s; nothing of the run survives\n"
-	expect(count(ran)).toBe(8)
-	expect(count("\u001b[2mreal-wallet: 8/8 passed as expected\u001b[22m\n")).toBe(8)
+	const count = expectedPassed("real-wallet", 7)
+	const ran = "  7 passed (2.1m)\nreal-wallet: 7/7 passed as expected\n[real-wallet] state in s; nothing of the run survives\n"
+	expect(count(ran)).toBe(7)
+	expect(count("\u001b[2mreal-wallet: 7/7 passed as expected\u001b[22m\n")).toBe(7)
 	if (suite) {
 		expect(verdict(suite, 0, ran)).toBeUndefined()
-		expect(verdict(suite, 0, "  1 skipped\n  7 passed (2.1m)\nreal-wallet: 7 passed, expected 8\n")).toBe(
-			"real-wallet: 7 tests passed, expected 8",
+		expect(verdict(suite, 0, "  1 skipped\n  6 passed (2.1m)\nreal-wallet: 6 passed, expected 7\n")).toBe(
+			"real-wallet: 6 tests passed, expected 7",
 		)
-		expect(verdict(suite, 0, "  9 passed (2.1m)\nreal-wallet: 9 passed, expected 8\n")).toBe("real-wallet: 9 tests passed, expected 8")
+		expect(verdict(suite, 0, "  8 passed (2.1m)\nreal-wallet: 8 passed, expected 7\n")).toBe("real-wallet: 8 tests passed, expected 7")
 	}
-	expect(count("  8 passed (2.1m)\n")).toBe(0)
-	expect(count("real-wallet: 8/8 passed as expected\nreal-wallet: 8/8 passed as expected\n")).toBe(0)
-	expect(count("real-wallet: 8/9 passed as expected\n")).toBe(0)
-	expect(count("real-wallet: 8 passed, expected 9\n")).toBe(0)
+	expect(count("  7 passed (2.1m)\n")).toBe(0)
+	expect(count("real-wallet: 7/7 passed as expected\nreal-wallet: 7/7 passed as expected\n")).toBe(0)
+	expect(count("real-wallet: 7/8 passed as expected\n")).toBe(0)
+	expect(count("real-wallet: 7 passed, expected 8\n")).toBe(0)
 	expect(count("other: 8/8 passed as expected\n")).toBe(0)
 })
 

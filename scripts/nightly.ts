@@ -192,7 +192,7 @@ const L1_LIBS: string[][] = [
 const L1_BUILD: string[][] = [...L1_LIBS, ["forge", "build", "--root", "contracts/bridge/evm", "--skip", "test", "script"]]
 
 /** `real-wallet/count-reporter.ts`'s total; `nightly.test.ts` holds the two equal. */
-const REAL_WALLET_TESTS = 8
+const REAL_WALLET_TESTS = 7
 
 /** Reads the PCR count the enclave build's `--check` matched against enclave/measurements.json. */
 export const enclavePcrsMatched = (output: string): number =>
@@ -330,16 +330,16 @@ export const SUITES: Suite[] = [
 		expected: 24,
 		env: { FC_RUNS_SCALE: "10" },
 	}),
-	// The ASP answer guard, the incremental birth scan, web's ASP proxy and allowance, and the testnet deployment file, at ten times
+	// The ASP answer guard, web's ASP proxy and allowance, and the testnet deployment file, at ten times
 	// their pull-request runs. Each bound is three times the local time plus at least 2 minutes, under the
 	// tests' summed time limits at that scale: a property that slows toward its limit ends at the bound,
 	// which prints the seed again.
 	boundedSuite({
 		name: "asp-bot-properties",
 		cwd: "packages/asp-bot",
-		argv: ["bun", "run", "test", "src/asp.property.test.ts", "src/births/incremental.property.test.ts"],
-		minutes: 11,
-		expected: 11,
+		argv: ["bun", "run", "test", "src/asp.property.test.ts"],
+		minutes: 3,
+		expected: 2,
 		env: { FC_RUNS_SCALE: "10" },
 	}),
 	boundedSuite({
@@ -447,14 +447,13 @@ export const SUITES: Suite[] = [
 		expected: REAL_WALLET_TESTS,
 	},
 	// packages/testnet owns the part `stack`: deploy, verify, the bot and its restart, open, a canary with real proofs,
-	// pause, sender-pays from an L2 deployer at 0, a Fee Juice top-up of the L2 deployer and its rerun, births on a stub
-	// token read back by the watch; on a stack that bridge-core's with-stack boots, stops and checks for residue. Sandbox
-	// keys only. Not bounded here: the stack is a set of detached groups. The stack deploys the bridge from its L1 build,
-	// which the workflow does not make.
+	// pause, sender-pays from an L2 deployer at 0, a Fee Juice top-up of the L2 deployer and its rerun; on a stack that
+	// bridge-core's with-stack boots, stops and checks for residue. Sandbox keys only. Not bounded here: the stack is a
+	// set of detached groups. The stack deploys the bridge from its L1 build, which the workflow does not make.
 	rehearsalOnStack({
 		name: "testnet-stack-rehearsal",
 		part: "stack",
-		expected: 22,
+		expected: 21,
 	}),
 	// The parts `canary-failures-a` and `-b`: part `canary-failures`'s five failure paths in two parts, each with its own
 	// deploy, open, bot and stand-in on a stack of its own, as above.
