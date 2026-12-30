@@ -337,6 +337,8 @@ async function hubTeeOf(l1: L1Ctx, kind: GenerationInputs["hubTee"], teeRegistry
 	if (kind === "unchecked") return NO_HUB_TEE
 	const l2Recipient = await l1.pub.readContract({ address: teeRegistry, abi: TEE_REGISTRY_ABI, functionName: "L2_RECIPIENT" })
 	if (BigInt(l2Recipient) === 0n) throw new Error(`enclave registry ${teeRegistry} names no L2 recipient — a checked hub needs one`)
+	if (BigInt(l2Recipient) >= Fr.MODULUS)
+		throw new Error(`enclave registry ${teeRegistry} names L2 recipient ${l2Recipient}, past the field — no hub can hold it`)
 	return { teeRegistry: lc(teeRegistry), teeL2Recipient: l2Recipient.toLowerCase() }
 }
 

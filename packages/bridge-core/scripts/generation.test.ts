@@ -340,6 +340,12 @@ describe("deployGeneration — crash-resume at every journalled step", () => {
 			deployGeneration(unnamed.l1, unnamed.l2, { ...inputs, hubTee: "checked" }, openDeployJournal(join(dir, "unnamed.jsonl"))),
 		).rejects.toThrow(/names no L2 recipient/)
 		expect(unnamed.deployed).toHaveLength(0)
+		const wide = fakeChain(5n)
+		answerReads(wide, { [`${inputs.teeRegistry}.L2_RECIPIENT`]: `0x${"f".repeat(64)}` })
+		await expect(
+			deployGeneration(wide.l1, wide.l2, { ...inputs, hubTee: "checked" }, openDeployJournal(join(dir, "wide.jsonl"))),
+		).rejects.toThrow(/past the field/)
+		expect(wide.deployed).toHaveLength(0)
 
 		const other = fakeChain(5n, 5n, { hubHolds: [inputs.teeRegistry, `0x${"2f".repeat(32)}`] })
 		answerReads(other)

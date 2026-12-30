@@ -329,13 +329,20 @@ describe("checkBeforeOpen", () => {
 	it("refuses a hub that is not the factory's derived one, a legacy hub class, a token not bound, and a reorged head", async () => {
 		const otherHub = await world()
 		await expect(checkBeforeOpen({ ...otherHub.ctx, registry: w(0xe8) })).rejects.toEqual(refusedAt(/hub address/))
-		// The unchecked hub, expected as a checked one: its address commits to the pair, and the pair to the enclave registry.
-		const tee = { teeRegistry: a(0x7ee), teeL2Recipient: w(0x2e) }
-		const checked = { ...otherHub.ctx, expected: { ...otherHub.ctx.expected, hubTee: tee } }
-		await expect(checkBeforeOpen(checked)).rejects.toEqual(refusedAt(/hub address/))
-		await expect(checkBeforeOpen({ ...checked, expected: { ...checked.expected, teeRegistry: TEE } })).rejects.toEqual(
-			refusedAt(/hub TEE registry/),
-		)
+		// A checked pair is held to the deploy's enclave registry, which must be named, and that registry's recipient on
+		// L1, before the address that commits to it: the unchecked hub, expected as a checked one, fails at its address.
+		const pairOf = async (hubTee: { teeRegistry: string; teeL2Recipient: string }, teeRegistry?: string) => {
+			const t = await world()
+			t.l1Reads[`${TEE}.L2_RECIPIENT`] = w(0x2e)
+			const expected = { ...t.ctx.expected, hubTee, ...(teeRegistry ? { teeRegistry: teeRegistry as typeof TEE } : {}) }
+			return checkBeforeOpen({ ...t.ctx, expected })
+		}
+		const pair = { teeRegistry: TEE, teeL2Recipient: w(0x2e) }
+		await expect(pairOf(pair)).rejects.toEqual(refusedAt(/^hub TEE registry$/))
+		await expect(pairOf({ ...pair, teeRegistry: a(0x7ee) }, TEE)).rejects.toEqual(refusedAt(/^hub TEE registry$/))
+		await expect(pairOf({ ...pair, teeL2Recipient: w(0x2f) }, TEE)).rejects.toEqual(refusedAt(/^hub TEE recipient$/))
+		await expect(pairOf({ ...pair, teeL2Recipient: w(0) }, TEE)).rejects.toEqual(refusedAt(/^hub TEE pair$/))
+		await expect(pairOf(pair, TEE)).rejects.toEqual(refusedAt(/^hub address$/))
 		const legacy = await world()
 		legacy.classes.set(ids.hub, w(0x1e9))
 		await expect(checkBeforeOpen(legacy.ctx)).rejects.toThrow(/v1 class/)

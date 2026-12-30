@@ -1,6 +1,6 @@
 import type { ExpectedRollup, GuardianL1, OpenContext } from "@pp/bridge-core/deploy"
-import { NO_HUB_TEE } from "@pp/bridge-spec/aztec/hub-address"
 import type { PublicClient } from "viem"
+import { hubTeeOf } from "../class-pins"
 import { GuardError } from "../guards"
 import type { TestnetDeployment } from "../schema"
 
@@ -37,8 +37,7 @@ export function openContextOf(d: Full, l1: PublicClient, node: unknown): OpenCon
 			registryRoles: { admin: d.expected.l2Deployer, poster: d.expected.botPoster, birthIntake: d.expected.birthIntake },
 			asp: aspSigner && aspWindowSec !== undefined ? { aspSigner, aspWindowSec } : undefined,
 			teeRegistry: d.bridge.teeRegistry,
-			// Every testnet hub is deployed unchecked (`deploy`).
-			hubTee: NO_HUB_TEE,
+			hubTee: hubTeeOf(d.bridge),
 		},
 	}
 }
