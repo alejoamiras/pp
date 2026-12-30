@@ -320,6 +320,45 @@ unconstrained fn pinned_discovery_drops_a_screened_output_landed_after_its_windo
     assert_eq(balance(s, s.user), 0);
 }
 
+/// A sync at a later block, past the S1's window, judges the output by the time of the block it landed in.
+#[test]
+unconstrained fn pinned_discovery_judges_an_output_by_its_landing_block_when_synced_after_its_window() {
+    let s = setup();
+    let index = register_and_pin(s);
+    let (number, anchor, at) = latest(s);
+    s.env.set_next_block_timestamp(at + SPEND_WINDOW);
+    mint_with_s1(s, index, VALIDITY_KIND_SCREENED, number, anchor, 10);
+    let (tx, siloed) = landed_output(s);
+    s.env.mine_block_at(at + SPEND_WINDOW + 100);
+    let token = s.token;
+    let verdict = s.env.utility_context_at(token, |context| {
+        assert(context.block_header().timestamp() > at + SPEND_WINDOW);
+        let effect = get_tx_effects(EphemeralArray::from_array([tx.tx_hash])).get(0);
+        let _ = OracleMock::mock("aztec_utl_getTxEffect").returns(effect);
+        output_verdict(token, pin_of(LINK), tx, siloed)
+    });
+    assert_eq(verdict, OUTPUT_TAKEN);
+}
+
+/// One transaction with two outputs to the user and an S1 that lists only the first: the second is dropped, the first
+/// is stored.
+#[test]
+unconstrained fn pinned_discovery_drops_one_output_of_a_transaction_and_keeps_the_other() {
+    let s = setup();
+    let index = register_and_pin(s);
+    let (number, anchor, _) = latest(s);
+    let nullifier = 0x5e1f;
+    let required = compute_siloed_nullifier(s.stub, nullifier);
+    let payload = s1_payload(VALIDITY_KIND_SCREENED, anchor, index, required, first_output(s, s.user, 10), true);
+    let token = s.token;
+    s.env.utility_context_at(token, |_| {
+        capsules::store(token, VALIDITY_PAYLOAD_CAPSULE, payload, AztecAddress::zero());
+        capsules::store(token, VALIDITY_ANCHOR_CAPSULE, number, AztecAddress::zero());
+    });
+    s.env.call_private(s.user, BridgeStub::at(s.stub).mint_two_with_validity(token, s.user, 10, 20, L, nullifier));
+    assert_eq(balance(s, s.user), 10);
+}
+
 /// Only a screened S1 expires: a ragequit's (kind 2) and a claims S1 (kind 3) are taken whenever they land.
 #[test]
 unconstrained fn pinned_discovery_takes_ragequit_and_claims_outputs_landed_past_a_window() {

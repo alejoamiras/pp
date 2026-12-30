@@ -16,6 +16,7 @@ const CALLS = {
 		["mint_from_bridge", "private"],
 		["emit_validity", "private"],
 	],
+	mint_two_with_validity: [["mint_from_bridge", "private"]],
 	ragequit: [["burn_for_exit", "private"]],
 	exit_checked: [["burn_checked_for_exit", "private"]],
 	ragequit_public: [["burn_public_for_exit", "public"]],
