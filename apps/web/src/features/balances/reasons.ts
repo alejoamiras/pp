@@ -13,6 +13,10 @@ import { signerReason } from "../bridge/SignerStop"
 export const WALLET_READ_FAILED =
 	"Check that your Aztec wallet is open and unlocked. The page reads again by itself and shows them once your wallet answers, or try again now."
 
+/** A token read the deployment refused: the bridge on chain is not the one this build was made for, which no read changes. */
+export const DEPLOYMENT_READ_MISMATCH =
+	"The bridge on chain does not match this page's deployment, so the page cannot read them, and reading again will not change that. Reload the page; if this stays, this page is not the bridge's own."
+
 /**
  * Why an Aztec action is closed, first reason first: for the ragequit and Send, which go through the enclave signer
  * where the page has one, the page's verdict on it; then the grant or stage, a send already in flight, one from this account that

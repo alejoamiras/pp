@@ -4,8 +4,8 @@ import { pageOffers } from "../../data/capabilities"
 import { codeOf, pageMessageOf } from "../../data/errors"
 import { formatRequestCode, type OpenedRequest } from "../../data/request-code"
 import type { AztecAddress } from "../../data/stack-types"
-import { ActionButton, Amount, Callout, CopyButton, EmptyState, Loading, labelHex, SkeletonRow, StateBadge, shortHex } from "../../ui"
-import { WALLET_READ_FAILED } from "./reasons"
+import { Amount, Callout, CopyButton, EmptyState, Loading, labelHex, SkeletonRow, StateBadge, shortHex } from "../../ui"
+import { ReadFailed } from "./ReadFailed"
 
 const NOT_GRANTED =
 	"Your Aztec wallet did not allow this page to read the token's private events, which carry your request codes. Disconnect, connect again, and allow the whole request."
@@ -71,10 +71,7 @@ export function Requests({ account }: { account: AztecAddress }) {
 			</div>
 		) : (
 			<Callout tone="bad" title="We could not read your requests" role="alert">
-				<p>{WALLET_READ_FAILED}</p>
-				<div className="mt-2">
-					<ActionButton onClick={() => void codes.refetch()}>Try again</ActionButton>
-				</div>
+				<ReadFailed error={codes.error} retry={() => void codes.refetch()} />
 			</Callout>
 		)
 	if (codes.data.length === 0)

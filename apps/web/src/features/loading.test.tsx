@@ -4,7 +4,8 @@ import { act, cleanup, screen, within } from "@testing-library/react"
 import { afterEach, expect, test } from "vitest"
 import { clickSignIn, connectAztec, renderApp, signIn } from "../test-utils/app"
 import { OFFLINE } from "../ui"
-import { WALLET_READ_FAILED } from "./balances/reasons"
+import { BridgeFailure } from "../data/errors"
+import { DEPLOYMENT_READ_MISMATCH, WALLET_READ_FAILED } from "./balances/reasons"
 
 afterEach(() => {
 	cleanup()
@@ -75,4 +76,28 @@ test("a wallet that refuses every read, as a locked one answers 4900, says to op
 	expect(document.getElementById(shield.getAttribute("aria-describedby") ?? "")?.textContent).toMatch(/could not be read.*unlocked/)
 	locked = false
 	await screen.findAllByTestId("label-row", undefined, { timeout: 5_000 })
+}, 15_000)
+
+test("a read the deployment refuses says the page does not match the bridge, offers no retry, and is not read again on its own", async () => {
+	let reads = 0
+	const app = renderApp({
+		poll: 1_000,
+		patch: (s) => ({
+			...s,
+			aztec: {
+				...s.aztec,
+				balancesByLabel: () => {
+					reads += 1
+					return Promise.reject(new BridgeFailure("DEPLOYMENT_MISMATCH"))
+				},
+			},
+		}),
+	})
+	await connectAztec(app.user)
+	const callout = (await screen.findByText(DEPLOYMENT_READ_MISMATCH, undefined, { timeout: 5_000 })).closest("[role=alert]")
+	expect(callout?.textContent).toMatch(/could not read your private balances/)
+	expect(within(callout as HTMLElement).queryByRole("button", { name: "Try again" })).toBeNull()
+	const seen = reads
+	await new Promise((r) => setTimeout(r, 3_500))
+	expect(reads).toBe(seen)
 }, 15_000)

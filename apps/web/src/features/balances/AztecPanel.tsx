@@ -12,7 +12,8 @@ import { type LabelAction, LabelRow, LabelRowSkeleton } from "./LabelRow"
 import { busyReasonId, ExpiredNotices, LandedNotices, TxStatus } from "./Pending"
 import { PublicNotes } from "./PublicNotes"
 import { type PublicAction, PublicRow } from "./PublicRow"
-import { useLabelsReason, useRequestReason, useSendReason, WALLET_READ_FAILED } from "./reasons"
+import { ReadFailed } from "./ReadFailed"
+import { useLabelsReason, useRequestReason, useSendReason } from "./reasons"
 import { Requests } from "./Requests"
 import { ShowMore } from "./ShowMore"
 
@@ -121,10 +122,7 @@ function PrivateBalances({ account, onAction }: { account: AztecAddress; onActio
 	if (balances.isError)
 		return (
 			<Callout tone="bad" title="We could not read your private balances" role="alert">
-				<p>{WALLET_READ_FAILED}</p>
-				<div className="mt-2">
-					<ActionButton onClick={() => void balances.refetch()}>Try again</ActionButton>
-				</div>
+				<ReadFailed error={balances.error} retry={() => void balances.refetch()} />
 			</Callout>
 		)
 	if (balances.data.length === 0)
