@@ -57,6 +57,13 @@ pub contract BridgeStub {
         let _ = self.context.call_private_function(token, EMIT_VALIDITY, []);
     }
 
+    /// Two outputs to `to` in one transaction: `mint_with_validity` of `a`, then a mint of `b` its S1 need not list.
+    #[external("private")]
+    fn mint_two_with_validity(token: AztecAddress, to: AztecAddress, a: u128, b: u128, label: Field, nullifier: Field) {
+        self.call(BridgeStub::at(self.address).mint_with_validity(token, to, a, label, nullifier));
+        let _ = self.context.call_private_function(token, MINT_FROM_BRIDGE, [to.to_field(), b as Field, label]);
+    }
+
     #[external("private")]
     fn ragequit(token: AztecAddress, amount: u128, label: Field) {
         let from = self.msg_sender();

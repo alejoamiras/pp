@@ -135,11 +135,15 @@ unconstrained fn pin(s: Setup, link: [Field; 2]) {
     s.env.execute_utility(LabelledToken::at(s.token).store_discovery_pin(registry(), recipient(), link));
 }
 
-/// The siloed hash of the transaction's first protected output, `value` of label `L` to `owner`.
-unconstrained fn first_output(s: Setup, owner: AztecAddress, value: u128) -> Field {
+/// The siloed hash of the transaction's `k`-th protected output, `value` of label `L` to `owner`.
+unconstrained fn output_at(s: Setup, owner: AztecAddress, value: u128, k: Field) -> Field {
     let slot = LabelledToken::storage_layout().private_balances.slot;
-    let randomness = poseidon2_hash_with_separator([SEED, 0], DOM_SEP__PP_OUTPUT_RANDOMNESS);
+    let randomness = poseidon2_hash_with_separator([SEED, k], DOM_SEP__PP_OUTPUT_RANDOMNESS);
     compute_siloed_note_hash(s.token, LabelledNote { label: L, value }.compute_note_hash(owner, slot, randomness))
+}
+
+unconstrained fn first_output(s: Setup, owner: AztecAddress, value: u128) -> Field {
+    output_at(s, owner, value, 0)
 }
 
 #[test]
@@ -318,6 +322,47 @@ unconstrained fn pinned_discovery_drops_a_screened_output_landed_after_its_windo
     s.env.set_next_block_timestamp(at + SPEND_WINDOW + 1);
     mint_with_s1(s, index, VALIDITY_KIND_SCREENED, number, anchor, 10);
     assert_eq(balance(s, s.user), 0);
+}
+
+/// The first sync after the S1's window, at a later block, stores the output: discovery judges it by the time of the
+/// block it landed in.
+#[test]
+unconstrained fn pinned_discovery_judges_an_output_by_its_landing_block_when_synced_after_its_window() {
+    let s = setup();
+    let index = register_and_pin(s);
+    let (number, anchor, at) = latest(s);
+    s.env.set_next_block_timestamp(at + SPEND_WINDOW);
+    mint_with_s1(s, index, VALIDITY_KIND_SCREENED, number, anchor, 10);
+    s.env.mine_block_at(at + SPEND_WINDOW + 100);
+    assert(latest(s).2 > at + SPEND_WINDOW);
+    assert_eq(balance(s, s.user), 10);
+}
+
+/// Mints `a` then `b` of `L` to the user in one transaction whose S1 lists only its `k`-th output.
+unconstrained fn mint_two_listing(s: Setup, index: Field, k: Field, a: u128, b: u128) {
+    let (number, anchor, _) = latest(s);
+    let nullifier = 0x5e1f + a as Field;
+    let required = compute_siloed_nullifier(s.stub, nullifier);
+    let listed = output_at(s, s.user, if k == 0 { a } else { b }, k);
+    let payload = s1_payload(VALIDITY_KIND_SCREENED, anchor, index, required, listed, true);
+    let token = s.token;
+    s.env.utility_context_at(token, |_| {
+        capsules::store(token, VALIDITY_PAYLOAD_CAPSULE, payload, AztecAddress::zero());
+        capsules::store(token, VALIDITY_ANCHOR_CAPSULE, number, AztecAddress::zero());
+    });
+    s.env.call_private(s.user, BridgeStub::at(s.stub).mint_two_with_validity(token, s.user, a, b, L, nullifier));
+}
+
+/// Two outputs to the user in one transaction whose S1 lists one of them: that one is stored and the other dropped,
+/// whichever comes first.
+#[test]
+unconstrained fn pinned_discovery_stores_only_the_listed_output_of_two_in_a_transaction() {
+    let s = setup();
+    let index = register_and_pin(s);
+    mint_two_listing(s, index, 0, 10, 20);
+    assert_eq(balance(s, s.user), 10);
+    mint_two_listing(s, index, 1, 30, 40);
+    assert_eq(balance(s, s.user), 50);
 }
 
 /// Only a screened S1 expires: a ragequit's (kind 2) and a claims S1 (kind 3) are taken whenever they land.

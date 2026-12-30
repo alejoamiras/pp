@@ -11,7 +11,7 @@ use crate::validity_da::{
     validity_chunk, validity_header,
 };
 use aztec::protocol::abis::private_log::PrivateLog;
-use aztec::protocol::constants::{MAX_PRIVATE_LOGS_PER_TX, PRIVATE_LOG_SIZE_IN_FIELDS};
+use aztec::protocol::constants::{MAX_PRIVATE_LOGS_PER_TX, PRIVATE_LOG_CIPHERTEXT_LEN, PRIVATE_LOG_SIZE_IN_FIELDS};
 use aztec::hash::compute_siloed_nullifier;
 use aztec::protocol::address::AztecAddress;
 use aztec::protocol::traits::{Empty, FromField};
@@ -339,5 +339,44 @@ unconstrained fn a_second_s1_under_the_tag_voids_the_first() {
         let next = put_s1(&mut two, 0, tag, first);
         let _ = put_s1(&mut two, next, tag, second);
         assert(validity_payload_from_logs(two, tag).is_none(), "a second S1 under the tag");
+    }
+}
+
+// aztec-nr delivers every message as its tag and one ciphertext of PRIVATE_LOG_CIPHERTEXT_LEN fields. A full chunk has
+// that length too, so only the header's length and the exact log count keep a message log out of an S1, as
+// `decodeValidityLogsV1` reads it.
+#[test]
+unconstrained fn a_message_log_under_the_tag_at_a_length_no_header_has_voids_the_s1() {
+    let tag = 0x5100;
+    let message = 1 + PRIVATE_LOG_CIPHERTEXT_LEN;
+    assert((1 + VALIDITY_HEADER_LEN != message) & (1 + VALIDITY_FIELDS_PER_LOG == message));
+    let mut long = BoundedVec::<Field, MAX_VALIDITY_PAYLOAD>::new();
+    for i in 0..VALIDITY_FIELDS_PER_LOG + 1 {
+        long.push(0x7000 + i as Field);
+    }
+    let mut delivered = [0; PRIVATE_LOG_SIZE_IN_FIELDS];
+    delivered[0] = tag;
+    for k in 1..PRIVATE_LOG_SIZE_IN_FIELDS {
+        delivered[k] = 0x6000 + k as Field;
+    }
+    // Before the header, then between the header and its chunks.
+    for between in [false, true] {
+        let mut logs = [PrivateLog::empty(); MAX_PRIVATE_LOGS_PER_TX];
+        let _ = put_s1(&mut logs, 1, tag, long);
+        if between {
+            logs[0] = logs[1];
+        }
+        logs[if between { 1 } else { 0 }] = PrivateLog::new(delivered, message);
+        assert(validity_payload_from_logs(logs, tag).is_none(), "a message log beside the S1");
+    }
+    // The header's own words, then the short last chunk's, at a message log's length: only that log's length check
+    // refuses it.
+    for last in [false, true] {
+        let mut logs = [PrivateLog::empty(); MAX_PRIVATE_LOGS_PER_TX];
+        let next = put_s1(&mut logs, 0, tag, long);
+        assert(validity_payload_from_logs(logs, tag).is_some());
+        let i = if last { next - 1 } else { 0 };
+        logs[i] = PrivateLog::new(logs[i].fields, message);
+        assert(validity_payload_from_logs(logs, tag).is_none(), "an S1 log at a message log's length");
     }
 }
