@@ -321,8 +321,9 @@ describe("a bot over a full birth list", () => {
 		const bot = () => {
 			const signed: SignedRecord[] = []
 			const signer = new RecordSigner(SIGNER, (x) => signed.push(x))
-			const p = new Poster(ports(reader(w.src, 2).r), new SnapshotBook(), { self: 0xb07n, inclusionMarginSec: 144n, signer })
-			return { p, signed }
+			const births = reader(w.src, 2)
+			const p = new Poster(ports(births.r), new SnapshotBook(), { self: 0xb07n, inclusionMarginSec: 144n, signer })
+			return { p, signed, full: births.full }
 		}
 		const move = (pool: bigint[]) => {
 			s.pool = pool
@@ -330,7 +331,7 @@ describe("a bot over a full birth list", () => {
 			s.l1 += 1n
 		}
 		const capped = sorted([...(shields[0] as Shield).leaves, ...(shields[1] as Shield).leaves]) as bigint[]
-		return { s, bot, move, capped }
+		return { s, w, bot, move, capped }
 	}
 
 	it("posts a pool removal and a pool addition over the capped birth list", async () => {
@@ -343,6 +344,21 @@ describe("a bot over a full birth list", () => {
 		t.move([1n, 3n, 4n].map(aspLeaf))
 		expect((await p.tick()).post).toBe(true)
 		expect([t.s.record.poolRoot, t.s.record.birthRoot]).toEqual([root([1n, 3n, 4n].map(aspLeaf)), root(t.capped)])
+	})
+
+	// Fails if the bot says the list is full on every tick, or if a birth past the cap stops a post.
+	it("posts on over the capped list as births past the cap arrive, removals included, and says it is full once", async () => {
+		const t = await stack()
+		const { p, full } = t.bot()
+		expect((await p.tick()).post).toBe(true)
+		t.w.shields.push(await shield("0xa4", 5, 0, [0x54n]))
+		t.move([1n].map(aspLeaf))
+		expect((await p.tick()).post).toBe(true)
+		t.w.shields.push(await shield("0xa5", 6, 0, [0x55n]))
+		t.move([1n, 5n].map(aspLeaf))
+		expect((await p.tick()).post).toBe(true)
+		expect([t.s.record.poolRoot, t.s.record.birthRoot, t.s.record.birthSize]).toEqual([root([1n, 5n].map(aspLeaf)), root(t.capped), 2n])
+		expect(full().map((l) => l.fields)).toEqual([{ limit: 2, leftOut: 1 }])
 	})
 
 	it("rebuilds the registry's birth root after a restart, and signs it", async () => {
