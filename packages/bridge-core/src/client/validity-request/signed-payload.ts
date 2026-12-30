@@ -4,7 +4,7 @@ import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import type { BlockHeader, ExecutionPayload } from "@aztec-labs/stdlib/tx"
 import type { ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
 import { padValidityRequest, sealRequest } from "@pp/tee-seal"
-import { hexToBytes, type PublicClient } from "viem"
+import { type Address, hexToBytes, type PublicClient } from "viem"
 import type { ClaimDraft } from "../claim"
 import { PolicySignerRefused, type SealedValidity, type SignerTransport, signValiditySealed } from "../policy-signer"
 import type { TeeKey } from "../tee-pin"
@@ -12,6 +12,7 @@ import { type AnchorNode, S1_ANCHOR_MARGIN, s1Anchor } from "./anchor"
 import { claimsValidityRequest } from "./claims"
 import type { ValidityLink } from "./link"
 import { publishedS1, withS1 } from "./publish"
+import { signerInAnchor } from "./tee-registry"
 import type { WitnessNode } from "./witness"
 
 /**
@@ -38,17 +39,21 @@ export type PayloadWithS1Input = {
 	payload: ExecutionPayload
 	/** The header `request` was built at. */
 	anchor: BlockHeader
+	/** The enclave's L1 address, whose key `sealed` is sealed to. */
+	tee: Address
 }
 
 /**
- * `o.payload` publishing the enclave's S1 for `o.request`, once checked against the request and the enclave registry
- * (`publishedS1`).
- * @throws PolicySignerRefused with the enclave's or host's code; as `publishedS1` and `withS1`
+ * `o.payload` publishing the enclave's S1 for `o.request`, once checked against the request (`publishedS1`). The enclave
+ * is asked only once `o.anchor`'s L1→L2 tree holds `o.tee`'s registration (`signerInAnchor`), and the S1 must be
+ * `o.tee`'s, published at that registration's index.
+ * @throws PolicySignerRefused with the enclave's or host's code; as `signerInAnchor`, `publishedS1` and `withS1`
  */
 export async function payloadWithS1(o: PayloadWithS1Input): Promise<ExecutionPayload> {
+	const leaf = await signerInAnchor(o.reader, o.request.core.teeRegistry, o.tee, o.anchor)
 	const answer = await signValiditySealed(o.signer, o.sealed)
 	if (!answer.ok) throw new PolicySignerRefused(answer.error)
-	const s1 = await publishedS1(o.reader, o.request.core.teeRegistry, answer.result, o.request)
+	const s1 = await publishedS1(leaf, answer.result, o.request)
 	return withS1(o.payload, o.token, s1, o.anchor)
 }
 
@@ -58,6 +63,8 @@ export type ClaimsWithS1Input = {
 	link: ValidityLink
 	signer: SignerTransport
 	encKey: TeeKey["encKey"]
+	/** The enclave's L1 address, whose key `encKey` is. */
+	tee: Address
 	token: AztecAddress
 	/** The claim calls, carrying `seed` as their one output seed. */
 	claims: ExecutionPayload

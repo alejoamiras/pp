@@ -10,7 +10,15 @@ import { ExecutionPayloadSchema } from "@aztec-labs/aztec.js/wallet"
 import { BlockNumber } from "@aztec-labs/foundation/branded-types"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { PolicySignerRefused, signValiditySealed } from "@pp/bridge-core/policy-signer"
-import { type AnchorNode, publishedSpendS1, type SpendS1Expectation, type ValidityLink, withS1 } from "@pp/bridge-core/validity-request"
+import {
+	type AnchorNode,
+	publishedSpendS1,
+	type SpendS1Expectation,
+	signerInAnchor,
+	type ValidityLink,
+	ValidityRequestError,
+	withS1,
+} from "@pp/bridge-core/validity-request"
 import { type SealSpendResult, SPEND_SEAL_REQUEST } from "@pp/bridge-core/wallet-schema"
 import type { ValidityV1 } from "@pp/bridge-spec/aztec/validity"
 import { SPEND_WINDOW } from "@pp/label-paths"
@@ -146,18 +154,29 @@ export async function anchorHeader(node: AnchorNode, anchor: SealedSpend["anchor
 }
 
 /**
- * The enclave's S1 for the sealed request, once `publishedSpendS1` holds it to `expect`. A failure here reaches the
- * page's verdict as a claim's signing step does: a signer gone, or signing with a key the registry does not hold.
+ * The enclave's S1 for the sealed request, once `publishedSpendS1` holds it to `expect`, published at the registration
+ * leaf the check before it read. The enclave is asked only once the L1→L2 tree at the wallet's anchor, `header`, holds
+ * its key's registration (`signerInAnchor`); until then the attempt drops the intent's seed, so a retry is sealed again
+ * at a new anchor, and a failed read of the registry is `RPC_FAILED`, as a failed read of the anchor is. A signer gone
+ * at the signing step reaches the page's verdict as a claim's does.
  */
 export async function signedS1(
 	e: SealerEnclave,
 	sealed: SealedSpend,
+	header: Header,
 	link: ValidityLink,
 	expect: SpendS1Expectation,
 	reads: Pick<PublicClient, "readContract">,
-	attempt: Pick<SpendAttempt, "check">,
+	attempt: Pick<SpendAttempt, "check" | "drop">,
 	o: SpendSeams,
 ): Promise<ValidityV1> {
+	attempt.check()
+	const leaf = await signerInAnchor(reads, link.core.teeRegistry, expect.tee, header).catch((err: unknown) => {
+		attempt.check()
+		if (!(err instanceof ValidityRequestError)) throw new BridgeFailure("RPC_FAILED")
+		if (err.code === "SIGNER_NOT_IN_ANCHOR") attempt.drop()
+		throw err
+	})
 	// The checks between the seal and here await; a drop of the intent meanwhile must not cost one of these signatures.
 	attempt.check()
 	const step = e.signing()
@@ -165,7 +184,7 @@ export async function signedS1(
 		const request = { payload: hexToBytes(sealed.payload as Hex), responseKey: hexToBytes(sealed.responseKey as Hex) }
 		const answer = await (o.sign ?? signValiditySealed)(step.signer, request)
 		if (!answer.ok) throw new PolicySignerRefused(answer.error)
-		return await (o.publish ?? publishedSpendS1)(reads, link.core.teeRegistry, answer.result, expect)
+		return await (o.publish ?? publishedSpendS1)(leaf, answer.result, expect)
 	} catch (err) {
 		step.failed(err)
 		// A drop while the enclave was asked outranks its answer, which would explain a send already dropped.
@@ -209,9 +228,10 @@ export const cappedAs = (err: unknown, code: "RAGEQUIT_CAP_REACHED" | "SEND_CAP_
 	err instanceof PolicySignerRefused && err.code === "CAP_REACHED" ? new BridgeFailure(code) : err
 
 /**
- * The one place the page opens and checks the enclave's answer to a sealed spend: the enclave signs `ready.sealed`
- * through `e`'s front, the S1 is held to `ready.expect` (`signedS1`), published into the wallet's payload (`withS1`), and
- * the payload goes out through the wallet. The token makes a screened S1's transaction expire `SPEND_WINDOW` after its
+ * The one place the page opens and checks the enclave's answer to a sealed spend: once the L1→L2 tree at
+ * `ready.header` holds the enclave key's registration, the enclave signs `ready.sealed` through `e`'s front, the S1 is
+ * held to `ready.expect` (`signedS1`), published into the wallet's payload (`withS1`), and the payload goes out through
+ * the wallet. The token makes a screened S1's transaction expire `SPEND_WINDOW` after its
  * anchor, so that bound stands in for the deadline the node's pool did not give; a ragequit's S1 sets none.
  * @throws before the handoff, `to.refused` of the signing step's or the publication's failure; past it, as
  *   `sendThroughWallet`, with `NothingSent` over the wallet's send refusals (`spendUnsent`)
@@ -225,7 +245,7 @@ export async function sendSealed(
 	o: SendSeams,
 ): Promise<Sent> {
 	const published = async () => {
-		const s1 = await signedS1(e, ready.sealed, ready.link, ready.expect, d.reads, attempt, o)
+		const s1 = await signedS1(e, ready.sealed, ready.header, ready.link, ready.expect, d.reads, attempt, o)
 		boundTo(d.aztec, to.epoch)
 		return (o.withS1 ?? withS1)(ready.built, to.token, s1, ready.header)
 	}
