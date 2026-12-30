@@ -37,6 +37,7 @@ import {
 	publishedS1,
 	publishedSpendS1,
 	type SpendS1Expectation,
+	signerInAnchor,
 	VALIDITY_ANCHOR_SLOT,
 	VALIDITY_PAYLOAD_SLOT,
 	validityCapsule,
@@ -353,8 +354,6 @@ describe("validityLinkOf", () => {
 })
 
 describe("publishedS1", () => {
-	const REGISTRY = "0x7e00000000000000000000000000000000000007"
-
 	/** A world's request, and the S1 `privateKey` signs for it. */
 	async function signedBy(privateKey: Hex) {
 		const w = await oneRecipientWorld()
@@ -369,62 +368,58 @@ describe("publishedS1", () => {
 		signerKey: `0x${privateKeyToAccount(privateKey).publicKey.slice(4)}`,
 		registrationLeafIndex,
 	})
-	const readerOf = (key: Hex, index: bigint) =>
-		({ readContract: async () => [key, index] }) as unknown as Parameters<typeof publishedS1>[0]
+	const leafOf = (privateKey: Hex, index = 41n) => ({ tee: privateKeyToAccount(privateKey).address, index })
 
-	it("adds the signer's registration leaf, and refuses a signature by another key or an unregistered signer", async () => {
+	// Fails if the S1 is published at a leaf another enclave's registration was checked for, or at one no L1→L2 tree has:
+	// the index would locate another key's registration than the one that signed, or none.
+	it("publishes at the checked leaf, and refuses a signature by another key, by another enclave than the leaf's, or a leaf outside the tree", async () => {
 		const privateKey = generatePrivateKey()
 		const { signed, request } = await signedBy(privateKey)
-		const registered = readerOf(`0x${"ab".repeat(32)}`, 41n)
-		expect(await publishedS1(registered, REGISTRY, signed, request)).toEqual(published(signed, privateKey, 41n))
+		expect(await publishedS1(leafOf(privateKey), signed, request)).toEqual(published(signed, privateKey, 41n))
 		// The signer's address is not published, so its spelling is not either.
 		const named = { ...signed, signer: `0X${signed.signer.slice(2)}` as Hex }
-		expect(await publishedS1(registered, REGISTRY, named, request)).toEqual(published(signed, privateKey, 41n))
+		expect(await publishedS1(leafOf(privateKey), named, request)).toEqual(published(signed, privateKey, 41n))
 		const other = privateKeyToAccount(generatePrivateKey()).address
-		expect(await codeOf(publishedS1(registered, REGISTRY, { ...signed, signer: other }, request))).toBe("S1_INVALID")
-		expect(await codeOf(publishedS1(readerOf(`0x${"00".repeat(32)}`, 0n), REGISTRY, signed, request))).toBe("SIGNER_UNREGISTERED")
+		expect(await codeOf(publishedS1(leafOf(privateKey), { ...signed, signer: other }, request))).toBe("S1_INVALID")
+		expect(await codeOf(publishedS1({ tee: other, index: 41n }, signed, request))).toBe("S1_INVALID")
+		for (const index of [-1n, 1n << BigInt(L1_TO_L2_MSG_TREE_HEIGHT)])
+			expect(await codeOf(publishedS1(leafOf(privateKey, index), signed, request))).toBe("S1_INVALID")
 	})
 
-	it("refuses a body out of the wire format's ranges and a leaf outside the L1→L2 tree, and returns the body it checked", async () => {
-		const { signed, request } = await signedBy(generatePrivateKey())
-		const key = `0x${"ab".repeat(32)}` as Hex
-		const registered = readerOf(key, 41n)
-		expect(await codeOf(publishedS1(registered, REGISTRY, { ...signed, linkHash: `0x${"ff".repeat(33)}` }, request))).toBe("S1_INVALID")
-		const tree = 1n << BigInt(L1_TO_L2_MSG_TREE_HEIGHT)
-		for (const index of [-1n, tree])
-			expect(await codeOf(publishedS1(readerOf(key, index), REGISTRY, signed, request))).toBe("NODE_INCONSISTENT")
-		expect((await publishedS1(readerOf(key, tree - 1n), REGISTRY, signed, request)).registrationLeafIndex).toBe(tree - 1n)
+	it("refuses a body out of the wire format's ranges, and checks what it was given at the call", async () => {
+		const privateKey = generatePrivateKey()
+		const { signed, request } = await signedBy(privateKey)
+		const leaf = leafOf(privateKey)
+		expect(await codeOf(publishedS1(leaf, { ...signed, linkHash: `0x${"ff".repeat(33)}` }, request))).toBe("S1_INVALID")
 		const changed = { ...signed, requiredNullifiers: [...signed.requiredNullifiers] }
-		const changing = {
-			readContract: async () => {
-				changed.requiredNullifiers.push(changed.requiredNullifiers[0]!)
-				return [key, 41n]
-			},
-		} as unknown as Parameters<typeof publishedS1>[0]
-		expect((await publishedS1(changing, REGISTRY, changed, request)).requiredNullifiers).toEqual(signed.requiredNullifiers)
+		const moving = { ...leaf }
+		const pending = publishedS1(moving, changed, request)
+		changed.requiredNullifiers.push(changed.requiredNullifiers[0]!)
+		moving.index = 42n
+		expect(await pending).toMatchObject({ requiredNullifiers: signed.requiredNullifiers, registrationLeafIndex: 41n })
 	})
 
 	it("refuses a valid S1 that answers another request, or a request the policy refuses", async () => {
 		const privateKey = generatePrivateKey()
 		const { signed, request } = await signedBy(privateKey)
-		const registered = readerOf(`0x${"ab".repeat(32)}`, 41n)
+		const leaf = leafOf(privateKey)
 		const { request: another } = await signedBy(privateKey)
-		expect(await codeOf(publishedS1(registered, REGISTRY, signed, another))).toBe("S1_INVALID")
-		expect(await codeOf(publishedS1(registered, REGISTRY, signed, { ...request, kind: "screened" }))).toBe("S1_INVALID")
+		expect(await codeOf(publishedS1(leaf, signed, another))).toBe("S1_INVALID")
+		expect(await codeOf(publishedS1(leaf, signed, { ...request, kind: "screened" }))).toBe("S1_INVALID")
 		// Checked against the request as given, whatever the caller changes once the call is made.
 		const live = { ...request }
-		const pending = publishedS1(registered, REGISTRY, signed, live)
+		const pending = publishedS1(leaf, signed, live)
 		live.outputs = []
 		expect((await pending).siloedNoteHashes).toEqual(signed.siloedNoteHashes)
 		const stale: typeof request = { ...request, outputs: [] }
-		const later = publishedS1(registered, REGISTRY, signed, stale)
+		const later = publishedS1(leaf, signed, stale)
 		stale.outputs = request.outputs
 		expect(await codeOf(later)).toBe("S1_INVALID")
 	})
 
 	it("refuses a response of another shape", async () => {
-		const { signed, request } = await signedBy(generatePrivateKey())
-		const registered = readerOf(`0x${"ab".repeat(32)}`, 41n)
+		const privateKey = generatePrivateKey()
+		const { signed, request } = await signedBy(privateKey)
 		const { requiredNullifiers: _, ...listless } = signed
 		const shapes: unknown[] = [
 			listless,
@@ -434,7 +429,23 @@ describe("publishedS1", () => {
 			{ ...signed, kind: "transfer" },
 			null,
 		]
-		for (const shape of shapes) expect(await codeOf(publishedS1(registered, REGISTRY, shape as never, request))).toBe("S1_INVALID")
+		for (const shape of shapes) expect(await codeOf(publishedS1(leafOf(privateKey), shape as never, request))).toBe("S1_INVALID")
+	})
+})
+
+describe("signerInAnchor", () => {
+	const TEE = privateKeyToAccount(generatePrivateKey()).address
+	const tree = (next: bigint) => ({ state: { l1ToL2MessageTree: { nextAvailableLeafIndex: Number(next) } } }) as never
+
+	// Fails if a registration the registry does not hold, or a leaf no L1→L2 tree has, reads as one the anchor holds.
+	it("returns the leaf it found in the anchor, and refuses an unregistered signer and a leaf outside the tree", async () => {
+		const key = `0x${"ab".repeat(32)}` as Hex
+		expect(await signerInAnchor(readerOf(key, 41n), REGISTRY, TEE, tree(42n))).toEqual({ tee: TEE, index: 41n })
+		expect(await codeOf(signerInAnchor(readerOf(key, 41n), REGISTRY, TEE, tree(41n)))).toBe("SIGNER_NOT_IN_ANCHOR")
+		expect(await codeOf(signerInAnchor(readerOf(`0x${"00".repeat(32)}`, 0n), REGISTRY, TEE, tree(42n)))).toBe("SIGNER_UNREGISTERED")
+		const size = 1n << BigInt(L1_TO_L2_MSG_TREE_HEIGHT)
+		for (const index of [-1n, size])
+			expect(await codeOf(signerInAnchor(readerOf(key, index), REGISTRY, TEE, tree(size)))).toBe("NODE_INCONSISTENT")
 	})
 })
 
@@ -504,7 +515,8 @@ async function signedBody(body: ValidityBodyV1, privateKey: Hex) {
 	const signature = await sign({ hash: validityDigestV1(body), privateKey, to: "hex" })
 	return { ...body, signer: privateKeyToAccount(privateKey).address, signature }
 }
-const readerOf = (key: Hex, index: bigint) => ({ readContract: async () => [key, index] }) as unknown as Parameters<typeof publishedS1>[0]
+const readerOf = (key: Hex, index: bigint) =>
+	({ readContract: async () => [key, index] }) as unknown as Parameters<typeof checkPublishedS1>[0]
 const REGISTRY = "0x7e00000000000000000000000000000000000007"
 
 describe("validityFromCapsule", () => {
@@ -619,13 +631,13 @@ describe("publishedSpendS1", () => {
 		anchorHash: body.anchorBlockHash,
 		exitMessageHashes: body.exitMessageHashes,
 	}
-	const registered = readerOf(`0x${"ab".repeat(32)}`, 41n)
+	const leaf = { tee, index: 41n }
 
-	it("publishes the enclave's answer to what the page asked, at its signer's leaf", async () => {
+	it("publishes the enclave's answer to what the page asked, at the leaf checked for it", async () => {
 		const signed = await signedBody(body, privateKey)
 		const { signer: _, ...rest } = signed
 		const s1: ValidityV1 = { ...rest, signerKey: `0x${privateKeyToAccount(privateKey).publicKey.slice(4)}`, registrationLeafIndex: 41n }
-		expect(await publishedSpendS1(registered, REGISTRY, signed, expected)).toEqual(s1)
+		expect(await publishedSpendS1(leaf, signed, expected)).toEqual(s1)
 		const upper = (h: Hex) => `0x${h.slice(2).toUpperCase()}` as Hex
 		const spelled = {
 			...expected,
@@ -633,36 +645,29 @@ describe("publishedSpendS1", () => {
 			linkHash: upper(body.linkHash),
 			exitMessageHashes: body.exitMessageHashes.map(upper),
 		}
-		expect(await publishedSpendS1(registered, REGISTRY, signed, spelled)).toEqual(s1)
+		expect(await publishedSpendS1(leaf, signed, spelled)).toEqual(s1)
 		// A screened transfer's S1 lists no exit message.
 		const transfer = await signedBody({ ...body, kind: "screened", exitMessageHashes: [] }, privateKey)
 		const asked: SpendS1Expectation = { ...expected, kind: "screened", exitMessageHashes: [] }
-		expect(await publishedSpendS1(registered, REGISTRY, transfer, asked)).toMatchObject({ kind: "screened", exitMessageHashes: [] })
-		await expect(
-			publishedSpendS1(registered, REGISTRY, signed, { ...asked, exitMessageHashes: body.exitMessageHashes }),
-		).rejects.toThrow()
+		expect(await publishedSpendS1(leaf, transfer, asked)).toMatchObject({ kind: "screened", exitMessageHashes: [] })
+		await expect(publishedSpendS1(leaf, signed, { ...asked, exitMessageHashes: body.exitMessageHashes })).rejects.toThrow()
 	})
 
-	it("refuses another signer, kind, link, anchor or exits, an unregistered signer and a leaf outside the tree", async () => {
+	it("refuses another signer, kind, link, anchor or exits, and a leaf checked for another enclave", async () => {
 		const signed = await signedBody(body, privateKey)
 		const other = privateKeyToAccount(generatePrivateKey()).address
 		const [e1, e2] = body.exitMessageHashes as [Hex, Hex]
 		const screened = await signedBody({ ...body, kind: "screened" }, privateKey)
 		const cases: [() => Promise<unknown>, string][] = [
-			[() => publishedSpendS1(registered, REGISTRY, signed, { ...expected, tee: other }), "S1_INVALID"],
-			[() => publishedSpendS1(registered, REGISTRY, { ...signed, signer: other }, { ...expected, tee: other }), "S1_INVALID"],
-			[() => publishedSpendS1(registered, REGISTRY, screened, expected), "S1_INVALID"],
-			[() => publishedSpendS1(registered, REGISTRY, signed, { ...expected, linkHash: word(0x12n) }), "S1_INVALID"],
-			[() => publishedSpendS1(registered, REGISTRY, signed, { ...expected, anchorHash: word(0xa1n) }), "S1_INVALID"],
-			[() => publishedSpendS1(registered, REGISTRY, signed, { ...expected, exitMessageHashes: [e2, e1] }), "S1_INVALID"],
-			[() => publishedSpendS1(registered, REGISTRY, signed, { ...expected, exitMessageHashes: [e1] }), "S1_INVALID"],
-			[() => publishedSpendS1(registered, REGISTRY, signed, { ...expected, exitMessageHashes: [e1, e2, e2] }), "S1_INVALID"],
-			[() => publishedSpendS1(readerOf(`0x${"00".repeat(32)}`, 0n), REGISTRY, signed, expected), "SIGNER_UNREGISTERED"],
-			[
-				() =>
-					publishedSpendS1(readerOf(`0x${"ab".repeat(32)}`, 1n << BigInt(L1_TO_L2_MSG_TREE_HEIGHT)), REGISTRY, signed, expected),
-				"NODE_INCONSISTENT",
-			],
+			[() => publishedSpendS1(leaf, signed, { ...expected, tee: other }), "S1_INVALID"],
+			[() => publishedSpendS1(leaf, { ...signed, signer: other }, { ...expected, tee: other }), "S1_INVALID"],
+			[() => publishedSpendS1(leaf, screened, expected), "S1_INVALID"],
+			[() => publishedSpendS1(leaf, signed, { ...expected, linkHash: word(0x12n) }), "S1_INVALID"],
+			[() => publishedSpendS1(leaf, signed, { ...expected, anchorHash: word(0xa1n) }), "S1_INVALID"],
+			[() => publishedSpendS1(leaf, signed, { ...expected, exitMessageHashes: [e2, e1] }), "S1_INVALID"],
+			[() => publishedSpendS1(leaf, signed, { ...expected, exitMessageHashes: [e1] }), "S1_INVALID"],
+			[() => publishedSpendS1(leaf, signed, { ...expected, exitMessageHashes: [e1, e2, e2] }), "S1_INVALID"],
+			[() => publishedSpendS1({ tee: other, index: 41n }, signed, expected), "S1_INVALID"],
 		]
 		for (const [check, code] of cases) expect(await codeOf(check())).toBe(code)
 	})

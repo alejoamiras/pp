@@ -73,7 +73,7 @@ async function spentAt(c: S1Context, h: Holder, held: Held, anchor: BlockHeader)
  */
 async function signed(c: S1Context, request: ValidityRequestV1, payload: ExecutionPayload, anchor: BlockHeader) {
 	const sealed = await sealForEnclave(c.signer.key.encKey, request)
-	const o = { signer: c.signer.transport, sealed, request, reader: c.l1, token: tokenOf(c), payload, anchor }
+	const o = { signer: c.signer.transport, tee: c.signer.address, sealed, request, reader: c.l1, token: tokenOf(c), payload, anchor }
 	return payloadWithS1(o).catch((e: unknown) => {
 		if (!(e instanceof SignerUnreachable)) throw e
 		c.log("the signer did not answer; asking once more with the same sealed request")
