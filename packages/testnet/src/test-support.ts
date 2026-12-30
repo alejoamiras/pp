@@ -3,6 +3,7 @@ import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { type Hex, toHex } from "viem"
 import { onTestFinished } from "vitest"
+import { treeHub, treeTokenClassId } from "./class-pins"
 import { forgeArtifact } from "./creation"
 import { keyFilePath } from "./keyfile"
 import { RUNTIME_PINS, type RuntimePin } from "./tee-pins"
@@ -14,6 +15,17 @@ export function scratchHome(): string {
 	const home = mkdtempSync(join(parent, "home-"))
 	onTestFinished(() => rmSync(home, { recursive: true, force: true }))
 	return home
+}
+
+/** The class pins of a file this tree made, for the checks that refuse another generation's; no file holds them. */
+export async function treeGeneration() {
+	const pins = {
+		factory: `0x${"0f".repeat(20)}`,
+		registry: `0x${"1e".repeat(32)}`,
+		teeRegistry: `0x${"7e".repeat(20)}`,
+		teeL2Recipient: `0x${"2a".repeat(32)}`,
+	} as const
+	return { bridge: { ...pins, hub: (await treeHub(pins)).address.toString() }, expected: { tokenClassId: await treeTokenClassId() } }
 }
 
 /** Writes `lines` as `home`'s key file with the given modes and returns its path. */

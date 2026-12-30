@@ -31,7 +31,6 @@ import { ASP_SIGNER_KEY, generateKey, KEY_NAMES } from "../keyfile"
 import { LOCAL } from "../network"
 import { parseDeployment, type TestnetDeployment } from "../schema"
 import { aspLines, type Mark } from "./asp-log"
-import { birthsRehearsal } from "./births"
 import { addGas, budgetCheck, gasBySender } from "./gas"
 import { withL2Blocks } from "./l2-blocks"
 import { type Recorded, type Recorder, startRecorder } from "./recorder"
@@ -62,7 +61,7 @@ const L1_INDEX: Record<L1KeyName, number> = {
 	CANARY_OWNER_KEY: 13,
 }
 const PERMISSIONED_ABI = parseAbi(["function ACCESS_ROUTER() view returns (address)"])
-export const AMOUNTS = { debit: 100n, note: 100n, bridge: 10n, shield: 2n }
+export const AMOUNTS = { debit: 100n, note: 100n, bridge: 10n }
 const BOT_READY_MS = 15 * 60_000
 
 /** The enclave the canary signed with, what its settles paid the owner, and each settle's replay revert. */
@@ -88,8 +87,6 @@ export type StackResult = {
 	canary: CanarySummary
 	/** How many requests the canary itself sent through the ASP front. */
 	canaryAsp: number
-	/** Two shields and a request payment on a stub token, as the watch's readers count them. */
-	births: string
 	steps: string[]
 }
 
@@ -229,23 +226,13 @@ async function openedWithBot(s: Scratch): Promise<void> {
 		throw new Error(`verify-deployment --opened --bot reported ${JSON.stringify(opened)}, not open entries and a bot record`)
 }
 
-/**
- * `verify-deployment --opened --bot` after the canary: open entries, and a list watch that reads both birth histories
- * whole through the live log readers, one shield or request payment per birth. The canary makes no birth, so a reader
- * that finds nothing passes here.
- */
+/** `verify-deployment --opened --bot` after the canary: open entries, and a list watch that finds no birth list. */
 async function openedWithLists(s: Scratch): Promise<void> {
 	const opened = await must(s, "verify-deployment", [s.file, "--opened", "--bot"])
 	const bridge = opened.find((e) => e.event === "bridge")
 	const lists = opened.find((e) => e.event === "bot-lists")
-	const [births, shields, payments] = [lists?.birthSize, lists?.shields, lists?.payments].map((v) =>
-		/^\d+$/.test(String(v)) ? BigInt(String(v)) : -1n,
-	) as [bigint, bigint, bigint]
-	const counted = births >= 0n && shields >= 0n && payments >= 0n && shields + payments >= births
-	if (bridge?.paused !== false || !counted)
-		throw new Error(
-			`verify-deployment --opened --bot reported ${JSON.stringify(opened)}, not open entries with each birth's shield or payment counted`,
-		)
+	if (bridge?.paused !== false || lists?.birthRoot !== "0x0" || String(lists?.birthSize) !== "0")
+		throw new Error(`verify-deployment --opened --bot reported ${JSON.stringify(opened)}, not open entries and no birth list`)
 }
 
 /** `deploy`, then `verify-deployment` on the promoted bridge; returns its factory. */
@@ -525,7 +512,6 @@ export async function stackRehearsal(manifestPath: string, log: (line: string) =
 		const gas = await step("gas within budgets, per generation", () =>
 			generationGas(s, named, { from, g2From, pauseFrom, sponsorFrom }),
 		)
-		const births = await step("births on a stub token, read back by the watch", () => birthsRehearsal(loadScratch(s).network.aztecNode))
 		rmSync(dir, { recursive: true, force: true })
 		return {
 			gas,
@@ -534,7 +520,6 @@ export async function stackRehearsal(manifestPath: string, log: (line: string) =
 			secondGenerationPost: BigInt(String(g2Bot.ready.sequence)),
 			canary: canaryRun,
 			canaryAsp: own.length,
-			births,
 			steps: ran(),
 		}
 	} catch (e) {

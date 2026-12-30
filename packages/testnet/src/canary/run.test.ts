@@ -17,6 +17,7 @@ const m = vi.hoisted(() => ({
 	account: vi.fn(),
 	generateKey: vi.fn(),
 	watchLists: vi.fn(),
+	olderGeneration: vi.fn(async (): Promise<string | undefined> => undefined),
 	prepareBridgeSpend: vi.fn(),
 	burnTickets: vi.fn(),
 	epochThenSettle: vi.fn(),
@@ -33,11 +34,14 @@ vi.mock("@pp/bridge-core/account", async (actual) => ({
 	account: m.account,
 }))
 vi.mock("../checked-transfer", async (actual) => ({ ...(await actual<typeof import("../checked-transfer")>()), activePath: m.activePath }))
-vi.mock("../watch", async (actual) => ({ ...(await actual<typeof import("../watch")>()), watchLists: m.watchLists }))
+vi.mock("../watch", async (actual) => ({
+	...(await actual<typeof import("../watch")>()),
+	watchLists: m.watchLists,
+	olderGeneration: m.olderGeneration,
+}))
 vi.mock("../keyfile", async (actual) => ({ ...(await actual<typeof import("../keyfile")>()), generateKey: m.generateKey }))
 vi.mock("../manifest", async (actual) => ({ ...(await actual<typeof import("../manifest")>()), toStackManifest: () => ({}) }))
 vi.mock("@pp/pool-client/testing", () => ({ circuitsDir: m.circuitsDir }))
-vi.mock("../token", async (actual) => ({ ...(await actual<typeof import("../token")>()), tokenView: () => ({}) }))
 vi.mock("./settle", () => ({ burnTickets: m.burnTickets, epochThenSettle: m.epochThenSettle }))
 
 const { attachKeyless, exitAll, runCanary } = await import("./run")
@@ -76,8 +80,6 @@ function context(stop: () => Promise<void>) {
 
 describe("the canary's checks that need no key", () => {
 	const POSTED = { status: "checkpointed", executionResult: "success", blockNumber: 7, blockHash: h(70) }
-	const counted = { kind: "counted", count: 1n }
-	const WITHIN = { overlap: [], shields: counted, payments: counted, birthBound: "within", headroom: 1n }
 	function attachable(o: { paused?: boolean; status?: string; blockHash?: Hex; snapshot?: boolean; until?: number } = {}) {
 		const calls: string[] = []
 		const called = <T>(name: string, v: T): T => {
@@ -102,7 +104,7 @@ describe("the canary's checks that need no key", () => {
 			until: o.until,
 			spendIo: {
 				tip: async () => called("tip", { number: 7, hash: h(70), timestamp: 0n }),
-				record: async () => ({ sequence: 5n, birthSize: 2n }),
+				record: async () => ({ sequence: 5n, poolSize: 1n, birthRoot: 0n, birthSize: 0n }),
 				snapshot: async () => called("snapshot", o.snapshot === false ? undefined : {}),
 			},
 		}
@@ -114,7 +116,7 @@ describe("the canary's checks that need no key", () => {
 	it("refuses paused entries, a --post not checkpointed or reorged, and a failing list watch before it reads a key", async () => {
 		const quiet = vi.spyOn(process.stdout, "write").mockReturnValue(true)
 		onTestFinished(() => quiet.mockRestore())
-		m.watchLists.mockResolvedValue(WITHIN)
+		m.watchLists.mockReturnValue(undefined)
 		const cases: [string, Parameters<typeof attachable>[0], string, string[]][] = [
 			["paused", { paused: true }, "ENTRIES_PAUSED", ["entriesPaused"]],
 			["pending", { status: "pending" }, "POST_NOT_CHECKPOINTED", ["entriesPaused", "post"]],
@@ -127,21 +129,14 @@ describe("the canary's checks that need no key", () => {
 			expect(a.calls, name).toEqual(calls)
 		}
 		const watched: [string, () => void, string][] = [
+			["a birth list", () => m.watchLists.mockReturnValue("sequence 5 declares a birth list"), "BIRTH_LIST"],
 			[
-				"over",
-				() => m.watchLists.mockResolvedValue({ ...WITHIN, payments: { kind: "counted", count: 0n }, birthBound: "over" }),
-				"BIRTHS_OVER_SOURCES",
-			],
-			["not the record's", () => m.watchLists.mockRejectedValue(new SnapshotError("SizeMismatch", "birthSize")), "BOT_SNAPSHOT"],
-			[
-				"indeterminate",
+				"not the record's",
 				() =>
-					m.watchLists.mockResolvedValue({
-						...WITHIN,
-						shields: { kind: "indeterminate", reason: "pruned" },
-						birthBound: "indeterminate",
+					m.watchLists.mockImplementation(() => {
+						throw new SnapshotError("SizeMismatch", "birthSize")
 					}),
-				"BIRTH_HISTORY_MISSING",
+				"BOT_SNAPSHOT",
 			],
 		]
 		for (const [name, arrange, errorClass] of watched) {
@@ -150,7 +145,13 @@ describe("the canary's checks that need no key", () => {
 			await expect(attachKeyless(a.c, a.readKeys), name).rejects.toMatchObject({ errorClass })
 			expect(a.readKeys, name).not.toHaveBeenCalled()
 		}
-		m.watchLists.mockResolvedValue(WITHIN)
+		m.watchLists.mockReset()
+		m.watchLists.mockReturnValue(undefined)
+		// A file another tree made may hold that tree's births: the watch reads nothing of it.
+		m.olderGeneration.mockResolvedValueOnce("expected.tokenClassId 0x1 is not this tree's")
+		const older = attachable()
+		await expect(attachKeyless(older.c, older.readKeys)).rejects.toMatchObject({ errorClass: "OLDER_GENERATION" })
+		expect(older.calls).toEqual(["entriesPaused", "post", "block"])
 		const all = ["entriesPaused", "post", "block", "tip", "snapshot", "circuits"]
 		// The circuit checkout, a local prerequisite of the owner's session.
 		const noCheckout = attachable()
@@ -170,7 +171,7 @@ describe("the canary's checks that need no key", () => {
 	it("reads the keys once every check that needs none has passed, last", async () => {
 		const quiet = vi.spyOn(process.stdout, "write").mockReturnValue(true)
 		onTestFinished(() => quiet.mockRestore())
-		m.watchLists.mockResolvedValue(WITHIN)
+		m.watchLists.mockReturnValue(undefined)
 		const open = attachable()
 		await expect(attachKeyless(open.c, open.readKeys)).resolves.toEqual({
 			post: { block: 7, blockHash: h(70) },
@@ -244,8 +245,8 @@ describe("the canary's attach and account steps", () => {
 })
 
 describe("the run's accounting", () => {
-	/** Two burns of 1 and 9 from a holder bridged `bridged`, with `publicLeft` public, whose settles credit the owner `credit`. */
-	async function exits(o: { bridged?: bigint; publicLeft?: bigint; credit?: bigint }) {
+	/** Two burns of 1 and 9 from a holder bridged `bridged`, whose settles credit the owner `credit`. */
+	async function exits(o: { bridged?: bigint; credit?: bigint }) {
 		let balance = 100n
 		m.burnTickets.mockResolvedValue([])
 		m.epochThenSettle.mockImplementation(async () => {
@@ -260,12 +261,11 @@ describe("the run's accounting", () => {
 			l1: { readContract: async () => balance },
 			report: { set },
 		}
-		const holder = { token: { publicBalance: async () => o.publicLeft ?? 0n } }
-		await exitAll(c as never, holder as never, o.bridged ?? 10n)
+		await exitAll(c as never, o.bridged ?? 10n)
 		return { set, settled: m.epochThenSettle.mock.calls.map((call) => call[2]) }
 	}
 
-	it("passes when the burns carry what was bridged, nothing is public and the owner gains the burns' total", async () => {
+	it("passes when the burns carry what was bridged and the owner gains the burns' total", async () => {
 		m.epochThenSettle.mockClear()
 		const { set, settled } = await exits({})
 		// Each settled burn's S1 is held to the --signer's key.
@@ -275,7 +275,6 @@ describe("the run's accounting", () => {
 	it.each([
 		["the owner gains less than the burns carried", { credit: 0n }, "BALANCE_DELTA"],
 		["the burns carry less than was bridged, before any settle", { bridged: 11n }, "BURNS_INCOMPLETE"],
-		["a public balance is left, before any settle", { publicLeft: 1n }, "PUBLIC_LEFT"],
 	])("fails when %s", async (_, o, errorClass) => {
 		m.epochThenSettle.mockClear()
 		await expect(exits(o)).rejects.toMatchObject({ errorClass })
