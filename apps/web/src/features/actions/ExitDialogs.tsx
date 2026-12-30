@@ -50,19 +50,18 @@ export const PRIVATE_PUBLIC =
 export const exitDone = (d: Parameters<typeof collectsAfterFinality>[0]): string => (collectsAfterFinality(d) ? COLLECT_FINAL : COLLECT)
 
 /**
- * How long after its approval in the wallet a withdrawal's ticket may take to show on Exits: its window, which starts
- * at the wallet's anchor, before the approval that sends it, plus a margin for the listing's read. The Confirm is no
- * bound, since the wallet's consent to the seal can come any time after it; that consent precedes the anchor only by the
- * wallet's simulation, which the margin also covers.
+ * About how long after the wallet's approval a withdrawal's ticket shows on Exits: its window, from the wallet's anchor,
+ * plus a margin. It bounds nothing: the anchor follows the approval by the wallet's queue and simulation, and Exits
+ * reads one node, which can lag.
  */
 const REPEAT_WAIT_MIN = SPEND_WINDOW_MIN + 5
 
 /**
  * A second withdrawal while the first may still land pays the payee again when it spends other notes, and the page keeps
- * no record of either past a reload. Exits lists a ticket only once its transaction is in a block, so it can show none
- * for an exit still on its way; past its window that exit can no longer land.
+ * no record of either past a reload. An empty listing does not show that the first can no longer land, so the line
+ * sends the user to the wallet's own record of it.
  */
-export const REPEAT_EXIT_LINE = `If an earlier withdrawal may still be on its way, wait until ${REPEAT_WAIT_MIN} minutes after you approved it in your Aztec wallet, then look up its payee on Exits: with no ticket there by then, it can no longer land. A second withdrawal from other notes before that can pay the payee twice.`
+export const REPEAT_EXIT_LINE = `If an earlier withdrawal may still be on its way, its ticket usually shows on Exits under its payee within ${REPEAT_WAIT_MIN} minutes of your approval. With none by then, check that transaction in your wallet before you withdraw again: a second withdrawal from other notes while the first can still land can pay the payee twice.`
 
 /**
  * What a withdrawal the wallet seals says before its Confirm: its window, the repeat line, and when its ticket, or each

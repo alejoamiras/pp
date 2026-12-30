@@ -450,10 +450,11 @@ export const SPEND_WINDOW_MIN = Number(SPEND_WINDOW / 60n)
 
 /**
  * The token sets a screened S1's expiry to its anchor's time plus `SPEND_WINDOW`, the anchor being the block the wallet
- * builds on; approval, the enclave, proving and inclusion all spend it. `verb` says what a missed one did not do.
+ * builds on, after its consent to the seal; the enclave, proving and inclusion all spend it. `verb` says what a missed
+ * one did not do.
  */
 const windowLine = (verb: string) =>
-	`Each transaction must be in an Aztec block at most ${SPEND_WINDOW_MIN} minutes after the block your wallet builds it on, your approval and its proof included. One that misses that ${verb} nothing, and your notes stay as they are.`
+	`Each transaction must be in an Aztec block at most ${SPEND_WINDOW_MIN} minutes after the block your wallet builds it on, its proof included. One that misses that ${verb} nothing, and your notes stay as they are.`
 
 /** The window line of a sealed send. */
 export const SPEND_WINDOW_LINE = windowLine("sends")
