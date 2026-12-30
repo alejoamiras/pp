@@ -14,7 +14,7 @@ The four most used; `package.json`'s `exports` lists every entry point.
 
 | Import | What |
 |---|---|
-| `@pp/bridge-core` | `src/index.ts`: the bridge client (`openBridgeSession`, `prepareBridgeSpend`, `createBridgeClient`), hub reads, readiness, hashes, secrets. |
+| `@pp/bridge-core` | `src/index.ts`: the bridge client (`openBridgeSession`, its sign-in checks `checkPoolSignature` and `checkBridgeSignature`, `prepareBridgeSpend`, `createBridgeClient`), hub reads, readiness, hashes, secrets. |
 | `@pp/bridge-core/artifacts` | The committed hub and labelled-token artifacts. |
 | `@pp/bridge-core/sandbox` | `scripts/sandbox/`: boot a local network, deploy a generation, read its bindings back. Also the generation manifest schema (`manifest-v2`), a per-run handoff. Node only. |
 | `@pp/bridge-core/stack-actors` | `scripts/stack-actors.ts`: pool owners with approved notes, senders and Aztec devices on a running local stack, for its scripts, its suite and the web specs. Node only. |
@@ -177,6 +177,13 @@ address, which its journal refuses: boot a fresh one.
   commitment (`deriveClaimSalt`, `@pp/bridge-spec` § Claim key and salt), so a reload or a fresh device
   derives it again; it must stay unguessable without the key: the secret hash is public on L1 and the
   amount is public, so a weak salt lets an observer brute-force the recipient.
+- **Two sign-in signatures, each checked before anything is read.** `openBridgeSession` takes the
+  pool's own sign-in signature, which opens the pool client, and the bridge-keys signature
+  (`bridgeKeysTypedData`: the chain id and the portal in its domain), the only root of the claim key
+  and the journal keys. `checkPoolSignature` and `checkBridgeSignature` refuse a signature that is not
+  `l1Address`'s over its payload (`POOL_SIGNATURE_INVALID`, `BRIDGE_SIGNATURE_INVALID`), so a foreign
+  or contract-account signature never opens an unrelated, empty key set. A deployment made before the
+  bridge-keys signature existed is read by the page built from its own commit.
 - **Tests run under vitest, not `bun:test`.** `@aztec-labs/foundation` calls `expect.addEqualityTesters`
   at import, which `bun:test`'s `expect` lacks. A warm Bun transpiler cache hides the failure and every
   CI runner starts cold, so the root gate scripts set `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`.

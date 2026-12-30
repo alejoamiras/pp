@@ -13,7 +13,7 @@ import type { AztecAddress, BridgeRecordView, PoolNoteView, RecoveredView, Regis
 import { SPONSORED_CALLS_PER_TX } from "../chunks"
 import { BridgeFailure, ProviderError, providerCode, type UiCode } from "../errors"
 import { parseAztecAddress } from "../parse"
-import type { Attempt, BatchOutcome, BatchPort, ClaimHooks, Proved, Sent, Session, SessionPort, SubmitHooks } from "../ports"
+import type { Attempt, BatchOutcome, BatchPort, ClaimHooks, Proved, Sent, Session, SessionPort, SignStep, SubmitHooks } from "../ports"
 import { type Eip1193Provider, guardedProvider } from "../wallet/guarded-provider"
 import { fixtureDeposit } from "./deposit"
 import { readGate, sendingWallet } from "./faults"
@@ -32,14 +32,22 @@ const fail = (code: string): never => {
 export const nullifierOf = (commitment: bigint): bigint => commitment * 7919n + 104_729n
 const idOf = (note: bigint) => `fx-${nullifierOf(note).toString(16)}`
 
-function typedData(owner: Address, chainId: number): TypedDataDefinition {
+/** The fixture world's stand-in for each sign-in payload, one per step as the stack's port asks them. */
+function typedData(owner: Address, chainId: number, step: SignStep): TypedDataDefinition {
 	return {
 		domain: { name: "pp fixtures", version: "1", chainId },
-		types: { Derive: [{ name: "owner", type: "address" }] },
+		types: {
+			Derive: [
+				{ name: "owner", type: "address" },
+				{ name: "step", type: "string" },
+			],
+		},
 		primaryType: "Derive",
-		message: { owner },
+		message: { owner, step },
 	}
 }
+
+const SIGNATURE_SHAPE = /^0x[0-9a-fA-F]{128,130}$/
 
 function stepOf(w: World, b: FixtureBridge): BridgeRecordView["step"] {
 	if (b.state === "reverted") return { error: "REVERTED" }
@@ -508,8 +516,10 @@ export function fixtureSessions(w: World, provider: Eip1193Provider, signer?: ()
 		async open({ owner, sign }) {
 			const fault = w.takeFault("open")
 			if (fault !== null) fail(fault)
-			const signature = await sign(typedData(owner, w.s.chainId))
-			if (!/^0x[0-9a-fA-F]{128,130}$/.test(signature)) fail("FORGED_SESSION")
+			const signature = await sign(typedData(owner, w.s.chainId, "pool"), "pool")
+			if (!SIGNATURE_SHAPE.test(signature)) fail("POOL_SIGNATURE_INVALID")
+			const bridgeSignature = await sign(typedData(owner, w.s.chainId, "bridge"), "bridge")
+			if (!SIGNATURE_SHAPE.test(bridgeSignature)) fail("BRIDGE_SIGNATURE_INVALID")
 			return makeSession({ w, provider, owner, preflights: new Map(), signer }, signature)
 		},
 		async forget() {

@@ -18,7 +18,7 @@ import { BridgeFailure, messageOf, ProviderError, type UiCode } from "./errors"
 import { bridgeView } from "./model"
 import { screenMode } from "./screen"
 import { FIXTURE_PAGE } from "../test-utils/page"
-import type { ClaimHooks, L1Port, Proved, Sent, Session, SessionPort } from "./ports"
+import type { ClaimHooks, L1Port, Proved, Sent, Session, SessionPort, SignStep } from "./ports"
 import { type Eip1193Provider, guardedProvider } from "./wallet/guarded-provider"
 import { virtualTimer } from "../test-utils/timer"
 import { createSendLock } from "./send-lock"
@@ -330,7 +330,7 @@ describe("each refusal sends nothing", () => {
 		expect(h.session.submit).not.toHaveBeenCalled()
 	})
 
-	test("a wallet on another chain is never asked for the derivation signature", async () => {
+	test("a wallet on another chain is never asked for either sign-in signature", async () => {
 		const signTypedData = vi.fn(async () => "0x00" as const)
 		const l1 = { accounts: async () => [OWNER], chainId: async () => 1, signTypedData } as unknown as L1Port
 		const open = vi.fn()
@@ -347,8 +347,8 @@ describe("each refusal sends nothing", () => {
 		const signTypedData = vi.fn(async () => "0x00" as const)
 		const l1 = { accounts: async () => [OWNER], chainId: async () => chains.shift() ?? 1, signTypedData } as unknown as L1Port
 		const sessions = {
-			open: async (a: { sign(td: TypedDataDefinition): Promise<Hex> }) => {
-				await a.sign({} as TypedDataDefinition)
+			open: async (a: { sign(td: TypedDataDefinition, step: SignStep): Promise<Hex> }) => {
+				await a.sign({} as TypedDataDefinition, "pool")
 				return {} as Session
 			},
 		} as unknown as SessionPort
@@ -372,8 +372,8 @@ describe("each refusal sends nothing", () => {
 			signTypedData,
 		} as unknown as L1Port
 		const sessions = {
-			open: async (a: { sign(td: TypedDataDefinition): Promise<Hex> }) => {
-				await a.sign({} as TypedDataDefinition)
+			open: async (a: { sign(td: TypedDataDefinition, step: SignStep): Promise<Hex> }) => {
+				await a.sign({} as TypedDataDefinition, "pool")
 				return {} as Session
 			},
 		} as unknown as SessionPort

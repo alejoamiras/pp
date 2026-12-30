@@ -6,10 +6,10 @@ import { assertField, BN254_P, bytesToBigInt, hexBytes, SpecRangeError, word } f
 
 const utf8 = (s: string) => new TextEncoder().encode(s)
 
-const CLAIM_KEY_INFO = utf8("pp.bridge/claim-key/v1")
+const CLAIM_KEY_INFO = utf8("pp.bridge/claim-key/v2")
 const CLAIM_SALT_LABEL = utf8("pp.bridge/claim-salt/v1")
 
-/** ECDSA `r` of a 64-byte (EIP-2098) or 65-byte signature: the same input the pool SDK's root derivation takes. */
+/** ECDSA `r` of a 64-byte (EIP-2098) or 65-byte signature, the part the pool SDK roots its own keys in. */
 function signatureR(signature: Hex): Uint8Array {
 	const bytes = hexBytes(signature, 65) ?? hexBytes(signature, 64)
 	if (bytes === undefined) throw new SpecRangeError("InvalidSignature", "signature")
@@ -21,10 +21,10 @@ function signatureR(signature: Hex): Uint8Array {
 }
 
 /**
- * The claim key: `HKDF-SHA256(ikm = r, salt = the 20 address bytes, info = "pp.bridge/claim-key/v1", 32)`.
- * A KDF only: the caller must already have checked that `signature` is the pool's secret-derivation
- * signature by `l1Address` over the pinned payload, or it derives a key the user cannot reproduce.
- * Never log or persist `signature` or the result.
+ * The claim key: `HKDF-SHA256(ikm = r, salt = the 20 address bytes, info = "pp.bridge/claim-key/v2", 32)`, where
+ * `r` is the bridge-keys signature's (`bridgeKeysTypedData`), never the pool's sign-in signature. A KDF only: the
+ * caller must already have checked that `signature` is `l1Address`'s over that payload, or it derives a key the
+ * user cannot reproduce. Never log or persist `signature` or the result.
  */
 export function deriveClaimKey(signature: Hex, l1Address: Address): Uint8Array {
 	const salt = hexBytes(l1Address, 20)

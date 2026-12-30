@@ -4,6 +4,7 @@ import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { type Hex, parseSignature, serializeCompactSignature, signatureToCompactSignature } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { describe, expect, it } from "vitest"
+import { bridgeKeysTypedData } from "./bridge-keys"
 import { claimSecretHash, deriveClaimKey, deriveClaimSalt } from "./claim"
 import { BN254_P, bytesToBigInt, hexBytes, SpecRangeError, toHex, word } from "./fields"
 
@@ -19,13 +20,15 @@ async function webHkdf(ikm: Uint8Array, salt: Uint8Array, info: Uint8Array, byte
 
 const bytes = (hex: string) => hexBytes(hex, (hex.length - 2) / 2) as Uint8Array
 
-// anvil's well-known key #0; viem signs deterministically (RFC 6979).
+// anvil's well-known key #0 over the bridge-keys payload of chain 31337 and anvil's first contract address; viem
+// signs deterministically (RFC 6979).
 const account = privateKeyToAccount("0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80")
+const PAYLOAD = bridgeKeysTypedData({ l1Address: account.address, chainId: 31337, portal: "0x5FbDB2315678afecb367f032d93F642f64180aa3" })
 const SIGNATURE: Hex =
-	"0x712edcdd09524fe4ce0ac3fba02426730abfc32218b1a82bfedec950605c6f561ec3d62cf1cf16043763d27df05f829ec637eedc121b3fe277891934b6509fcc1b"
-// Frozen outputs: a change to either derivation is a new key version, so these never regenerate.
-const CLAIM_KEY = "0x207a0f87439edcfbefde314a3630319b463818f39a5821a715d7fd0cd7926211"
-const CLAIM_SALT_0x1234 = 0x19b609a5a38bbb2c60a6557ffbcf122e38f47bd32260a1117fb458d5cf56378bn
+	"0x9fd900097a1ba0d9b18658379a3df2274b3e94951732ce50ac3e07a182b3a2ed44bc73fee46763cdc02e66c28247df9d244271e67812abc3a8b58c5190a8ef551c"
+// Frozen outputs: a change to either derivation, or to the payload, is a new key version, so these never regenerate.
+const CLAIM_KEY = "0xd28cf695354921084ff1bdc612ac8f517d6e781fab3bd1934868579b63e374cd"
+const CLAIM_SALT_0x1234 = 0x2151acb0f2dc9e0677db0877caf50fe7fd0a82c30e7c04cb9c729939eb3b8498n
 
 describe("HKDF", () => {
 	it("the oracle and @noble/hashes reproduce RFC 5869 test case 1", async () => {
@@ -40,7 +43,7 @@ describe("HKDF", () => {
 
 describe("claim key and salt", () => {
 	it("the fixture is the signature viem produces today", async () => {
-		expect(await account.signMessage({ message: "pp.bridge spec test" })).toBe(SIGNATURE)
+		expect(await account.signTypedData(PAYLOAD)).toBe(SIGNATURE)
 	})
 
 	it("the 65-byte forms with v 27/28 and 0/1 and the EIP-2098 compact form give one key", () => {
@@ -52,7 +55,7 @@ describe("claim key and salt", () => {
 
 	it("key and salt equal WebCrypto HKDF over the documented inputs, mod p", async () => {
 		const r = bytes(SIGNATURE.slice(0, 66))
-		const key = await webHkdf(r, bytes(account.address), utf8("pp.bridge/claim-key/v1"), 32)
+		const key = await webHkdf(r, bytes(account.address), utf8("pp.bridge/claim-key/v2"), 32)
 		expect(toHex(key)).toBe(CLAIM_KEY)
 		const okm = await webHkdf(key, utf8("pp.bridge/claim-salt/v1"), word(0x1234n), 64)
 		expect(bytesToBigInt(okm) % BN254_P).toBe(CLAIM_SALT_0x1234)

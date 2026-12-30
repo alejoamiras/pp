@@ -21,8 +21,10 @@ await client.assertFresh(spend)          // the proof's roots still pass at one 
 // the proof's context binds them
 ```
 
-**The signature is a private key.** It derives every pool key of the user, and the bridge's claim key too. Keep it in memory;
-never log, store or send it. The client keeps it in a closure, and its errors never carry it.
+**The signature is a private key.** It derives every pool key of the user; the bridge's claim and journal keys come from a
+second signature of their own (`@pp/bridge-spec`, § Claim key and salt). Keep it in memory; never log, store or send it. The
+client keeps it in a closure, and its errors never carry it. `verifySigner` and `normaliseSignature` let a caller check it
+before asking for anything else.
 
 `notes()` reads the pool's events from its deploy block, one `L1_LOG_WINDOW` of blocks a request, and a pass that fails
 starts again from where the last whole pass ended. The client keeps, in memory, every answer to a window that ends at or

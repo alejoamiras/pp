@@ -370,6 +370,13 @@ kept per server process.
   bridges to one recipient sent in separate Ethereum transactions, up to four to an Aztec
   transaction, and so shows that they share a recipient. Revisit if a claim transaction ever names
   its recipient.
+- **A wallet must sign each sign-in payload the same way every time.** Sign-in asks for two
+  signatures, the pool's own and a second that opens the bridge's own keys, and each derives keys
+  from its `r`. A wallet whose signatures of one payload differ between sign-ins (a threshold or MPC
+  signer with random nonces) gets other keys each time: a bridge sent under one cannot be claimed
+  under the next, and its funds stay in the portal. The pool keystore's registration shows a changed
+  first signature at the next sign-in; nothing checks the second before a bridge. Revisit before real
+  money, or before such wallets are supported.
 - **Configured web-wallet frames are not sandboxed.** The wallet SDK mounts each web wallet in an
   iframe without a `sandbox` attribute, so after a click inside its frame the wallet's page can
   navigate the top window, for example to a lookalike that asks the Ethereum wallet for the signature

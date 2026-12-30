@@ -18,7 +18,7 @@ export { type SettleOutcome, type SettlePlan, settleBatchGas } from "./settle-ba
 export type { PreflightWallet } from "./preflight"
 export { prepareBridgeSpend } from "./prepare"
 export type { RecoveredBridge } from "./records"
-export { type BridgeSession, openBridgeSession, poolConfigOf } from "./session"
+export { type BridgeSession, checkBridgeSignature, checkPoolSignature, openBridgeSession, poolConfigOf } from "./session"
 export type { SubmitOptions } from "./submit"
 export type { BatchItem, BatchOptions } from "./submit-batch"
 export { type ClientTiming, LOCAL_TIMING, PUBLIC_CHAIN_TIMING } from "./timing"

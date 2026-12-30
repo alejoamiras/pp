@@ -4,9 +4,9 @@ import type { Address, Hex } from "viem"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { RECOVERY_PLAIN, RECOVERY_PRECISE, RECOVERY_PRECISE_NO_EXITS } from "../../app/copy"
 import { CHECKED_HUB } from "../../data/adapters/checked-hub"
-import { BridgeFailure, messageOf } from "../../data/errors"
+import { BridgeFailure, messageOf, ProviderError } from "../../data/errors"
 import { CONNECT_GRANT, READ_GRANT } from "./ConnectDialog"
-import { NETWORK_UNKNOWN, SIGNED_NOT_OPENED } from "./EthereumSignIn"
+import { NETWORK_UNKNOWN, SIGNED_NOT_OPENED, signingSteps } from "./EthereumSignIn"
 import { FAKE_SIGNATURE } from "../../data/fixtures/l1"
 import { ACCOUNTS } from "../../data/fixtures/seed"
 import type { L1Port } from "../../data/ports"
@@ -127,16 +127,41 @@ describe("connect", () => {
 		await clickSignIn(app.user)
 		const callout = await screen.findByRole("alert")
 		within(callout).getByText(messageOf("RPC_FAILED"))
-		within(callout).getByText(SIGNED_NOT_OPENED)
-		// The wallet's answer may not be a valid signature, and the page keeps it: it says only what the page knows.
-		expect(SIGNED_NOT_OPENED).toMatch(/^Your wallet answered the sign-in request, and the page sent no transaction\./)
+		within(callout).getByText(SIGNED_NOT_OPENED[2])
+		// The wallet's answers may not be valid signatures, and the page keeps neither: it says only what the page knows.
+		expect(SIGNED_NOT_OPENED[2]).toMatch(/^Your wallet answered both sign-in requests, and the page sent no transaction\./)
 		failAfterSigning = false
 		app.control.failNext("open", "RPC_FAILED")
 		await clickSignIn(app.user, "Sign in again")
-		await waitFor(() => expect(screen.queryByText(SIGNED_NOT_OPENED)).toBeNull())
+		await waitFor(() => expect(screen.queryByText(SIGNED_NOT_OPENED[2])).toBeNull())
 		screen.getByText(messageOf("RPC_FAILED"))
 		await clickSignIn(app.user, "Sign in again")
 		await screen.findByText("Notes by label")
+	})
+
+	test("a refused second prompt is the wallet's no, after 1 of 2 answered, and signing in again asks for both", async () => {
+		let calls = 0
+		const app = renderApp({
+			patch: (s) => ({
+				...s,
+				l1: {
+					...s.l1,
+					signTypedData: async (owner, td) => {
+						calls++
+						if (calls === 2) throw new ProviderError(4001, "User rejected the request.")
+						return s.l1.signTypedData(owner, td)
+					},
+				},
+			}),
+		})
+		await clickSignIn(app.user)
+		const callout = await screen.findByRole("alert")
+		within(callout).getByText(messageOf("WALLET_REJECTED"))
+		within(callout).getByText(SIGNED_NOT_OPENED[1])
+		expect(SIGNED_NOT_OPENED[1]).toMatch(/^Your wallet answered 1 of 2 sign-in requests, and the page sent nothing\./)
+		await clickSignIn(app.user, "Sign in again")
+		await screen.findByText("Notes by label")
+		expect(calls).toBe(4)
 	})
 
 	test("the switch trusts only the wallet's network event: a no or a success with no event leaves the callout, and a wallet that cannot switch is pointed to itself", async () => {
@@ -534,8 +559,8 @@ describe("the shell", () => {
 	})
 
 	// Fails if a sign-in's words name a wait other than the one under way: the wallet's account prompt, the pool code,
-	// the signature, then the session's reads after the wallet signed.
-	test("a sign-in says what it waits on: the account, the pool code, the signature, then the session's reads", async () => {
+	// each signature, then the session's reads once the wallet answered both.
+	test("a sign-in says what it waits on: the account, the pool code, each signature, then the session's reads", async () => {
 		const gate = () => {
 			let open = () => {}
 			return { held: new Promise<void>((r) => (open = r)), open: () => open() }
@@ -563,9 +588,9 @@ describe("the shell", () => {
 						code.held.then(() =>
 							s.sessions.open({
 								...a,
-								sign: async (td) => {
-									const signature = await a.sign(td)
-									await reads.held
+								sign: async (td, step) => {
+									const signature = await a.sign(td, step)
+									if (step === "bridge") await reads.held
 									return signature
 								},
 							}),
@@ -576,7 +601,8 @@ describe("the shell", () => {
 		const TITLES = [
 			"Share your account in your Ethereum wallet",
 			"Loading the pool code",
-			"Approve the signature in your Ethereum wallet",
+			"Signature 1 of 2: your pool keys",
+			"Signature 2 of 2: your bridge keys",
 			"Opening your pool session",
 		]
 		const shown = async (title: string) => {
@@ -588,15 +614,25 @@ describe("the shell", () => {
 		await act(async () => share.open())
 		await shown("Loading the pool code")
 		await act(async () => code.open())
-		await shown("Approve the signature in your Ethereum wallet")
+		await shown("Signature 1 of 2: your pool keys")
+		screen.getByText(
+			'Your wallet shows "Standardized Secret Derivation", the privacy pool\'s own sign-in. It opens your pool notes on every network. It sends nothing and costs no gas. Anyone with this signature can spend your pool notes, so sign it only in apps you trust with them. Its text names no site: another text would make other keys, and your notes would not open.',
+		)
 		expect(signTypedData).toHaveBeenCalledOnce()
 		await act(async () => answer(FAKE_SIGNATURE))
+		await shown("Signature 2 of 2: your bridge keys")
+		screen.getByText(
+			/^Your wallet shows "Label bridge" on the local chain \(31337\), for the contract 0x[0-9a-fA-F]{40}\. It opens the keys that find, track and claim your bridges through that contract\. It sends nothing, costs no gas and cannot move your pool notes\. Anyone with this signature can test whether an Aztec account received your bridges, so do not sign it on another site\.$/,
+		)
+		expect(signTypedData).toHaveBeenCalledTimes(2)
+		await act(async () => answer(FAKE_SIGNATURE))
 		await shown("Opening your pool session")
+		screen.getByText("Your wallet answered both. The page checks both answers and connects to the pool; this sends nothing.")
 		await act(async () => reads.open())
 		await screen.findByText("Notes by label")
 	})
 
-	test("a sign-in replaced by Forget this device before its signature is asked for never reaches the wallet", async () => {
+	test("a sign-in replaced by Forget this device before its first signature is asked for never reaches the wallet", async () => {
 		let resume = () => {}
 		const held = new Promise<void>((r) => (resume = r))
 		const signTypedData = vi.fn(async () => FAKE_SIGNATURE)
@@ -619,10 +655,10 @@ describe("the shell", () => {
 
 	test("a sign-in the wallet answers after Forget this device stays signed out", async () => {
 		let answer: (signature: Hex) => void = () => {}
-		const signTypedData = () => new Promise<Hex>((resolve) => (answer = resolve))
+		const signTypedData = vi.fn(() => new Promise<Hex>((resolve) => (answer = resolve)))
 		const app = renderApp({ patch: (s) => ({ ...s, l1: { ...s.l1, signTypedData } }) })
 		await clickSignIn(app.user)
-		await screen.findByText("Approve the signature in your Ethereum wallet")
+		await screen.findByText("Signature 1 of 2: your pool keys")
 		await app.user.click(button("Details"))
 		await app.user.click(button("Forget this device"))
 		await app.user.click(button("Forget"))
@@ -631,6 +667,18 @@ describe("the shell", () => {
 		await act(async () => answer(FAKE_SIGNATURE))
 		expect(screen.queryByText("Notes by label")).toBeNull()
 		screen.getByRole("button", { name: "Sign in with Ethereum" })
+		// The replaced sign-in asks nothing more: its second prompt never reaches the wallet.
+		expect(signTypedData).toHaveBeenCalledOnce()
+	})
+
+	test("the second prompt's step says the bridge keys find and track, not claim, on a build that only reads", () => {
+		const d = { chainId: 11155111, portal: "0x00000000000000000000000000000000000000a1" as Address }
+		const claims = signingSteps(d)["signing-bridge"].body
+		const reads = signingSteps({ ...d, noExitCosigner: true })["signing-bridge"].body
+		expect(claims).toContain(
+			'"Label bridge" on Sepolia, for the contract 0x00000000000000000000000000000000000000a1. It opens the keys that find, track and claim your bridges',
+		)
+		expect(reads).toBe(claims.replace("find, track and claim", "find and track"))
 	})
 
 	test("codes that differ connect nothing and say so; Search again finds the wallet, and They match connects", async () => {

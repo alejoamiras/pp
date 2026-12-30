@@ -72,7 +72,7 @@ function held(t: Setup, attempts: JournalRecord["attempts"], over: Partial<Journ
 
 // The first valid address whose spend's data ends in byte 00, so a data mutation that writes a byte instead of
 // changing one fails on every run here, not once in 256.
-const DATA_ENDS_IN_00 = AztecAddress.fromBigIntUnsafe(398n)
+const DATA_ENDS_IN_00 = AztecAddress.fromBigIntUnsafe(870n)
 
 describe("submit: checks before anything is written or sent", () => {
 	it.each<[string, (s: PreparedBridgeSpend, t: Setup) => Promise<PreparedBridgeSpend>]>([

@@ -12,7 +12,7 @@ export {
 } from "./errors.ts"
 export { POOL_VAULT_ERRORS_ABI } from "./abi.ts"
 export { spendRevertCode } from "./fresh.ts"
-export { SECRET_DERIVATION_PURPOSE, secretDerivationTypedData } from "./keys.ts"
+export { normaliseSignature, SECRET_DERIVATION_PURPOSE, secretDerivationTypedData, verifySigner } from "./keys.ts"
 export {
 	type ArtifactSource,
 	CIRCUIT_BUNDLES,

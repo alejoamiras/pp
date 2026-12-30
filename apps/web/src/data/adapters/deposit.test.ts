@@ -842,6 +842,7 @@ describe("the session's deposit", () => {
 			aztec: {} as SessionDeps["aztec"],
 			storage: {} as SessionDeps["storage"],
 			open: (async () => ({ l1Address: OWNER, pool: {} })) as unknown as typeof openBridgeSession,
+			checkPool: async () => {},
 			client: {} as BridgeClient,
 		}).open({ owner: OWNER, sign: async () => `0x${"5a".repeat(65)}` })
 
