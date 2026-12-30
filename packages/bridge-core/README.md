@@ -177,6 +177,13 @@ address, which its journal refuses: boot a fresh one.
   commitment (`deriveClaimSalt`, `@pp/bridge-spec` § Claim key and salt), so a reload or a fresh device
   derives it again; it must stay unguessable without the key: the secret hash is public on L1 and the
   amount is public, so a weak salt lets an observer brute-force the recipient.
+- **Two sign-in signatures, each checked before anything is read.** `openBridgeSession` takes the
+  pool's own sign-in signature, which opens the pool client, and the bridge-keys signature
+  (`bridgeKeysTypedData`: the chain id and the portal in its domain), the only root of the claim key
+  and the journal keys. `checkPoolSignature` and `checkBridgeSignature` refuse a signature that is not
+  `l1Address`'s over its payload (`POOL_SIGNATURE_INVALID`, `BRIDGE_SIGNATURE_INVALID`), so a foreign
+  or contract-account signature never opens an unrelated, empty key set. A deployment made before the
+  bridge-keys signature existed is read by the page built from its own commit.
 - **Tests run under vitest, not `bun:test`.** `@aztec-labs/foundation` calls `expect.addEqualityTesters`
   at import, which `bun:test`'s `expect` lacks. A warm Bun transpiler cache hides the failure and every
   CI runner starts cold, so the root gate scripts set `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`.

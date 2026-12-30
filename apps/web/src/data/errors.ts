@@ -297,6 +297,10 @@ const sealMissing = (p: Pick<PageOffers, "ragequit" | "send" | "privateExits">):
 
 const MESSAGES: Record<UiCode, string> = {
 	FORGED_SESSION: "This sign-in is no longer valid. Sign in with Ethereum again.",
+	POOL_SIGNATURE_INVALID:
+		"Your wallet's sign-in signature was not made by this account's own key, as a smart-contract account's is not, so the page asked for nothing more. Sign in with an account that has its own key.",
+	BRIDGE_SIGNATURE_INVALID:
+		"Your wallet's second signature is not this account's over the bridge's text, so the page did not open your bridge keys. Sign in again, with the same account selected for both signatures.",
 	SESSION_DEPLOYMENT_MISMATCH: "This sign-in belongs to another deployment. Sign in with Ethereum again.",
 	DEPLOYMENT_MISMATCH: "The bridge on chain does not match this app's deployment, and this step sent nothing. Reload the page.",
 	CHAIN_MISMATCH: "Your Ethereum wallet is on another network. Switch it to this app's network, then try again.",

@@ -19,6 +19,8 @@ import {
 const keys = <K extends string>(o: Record<K, 0>) => Object.keys(o) as K[]
 const CODES = keys({
 	FORGED_SESSION: 0,
+	POOL_SIGNATURE_INVALID: 0,
+	BRIDGE_SIGNATURE_INVALID: 0,
 	SESSION_DEPLOYMENT_MISMATCH: 0,
 	DEPLOYMENT_MISMATCH: 0,
 	CHAIN_MISMATCH: 0,

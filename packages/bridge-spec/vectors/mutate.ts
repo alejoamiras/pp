@@ -31,6 +31,7 @@ const WIRE_TARGET: Record<string, string> = {
 	aspLeaf: "leaf",
 	leanImt: "root",
 	combinedRoot: "root",
+	bridgeKeys: "digest",
 	claimKey: "key",
 	claimSalt: "salt",
 	claimSecretHash: "secretHash",

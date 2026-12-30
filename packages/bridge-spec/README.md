@@ -89,25 +89,30 @@ content hash; `bridge_message` therefore asserts the payee width itself.
 | `payee ≠ portal` | the portal's `settleRagequit` and `settlePublicExit`; the hub's `ragequit`, `exit_public`, `exit_private` and `exit_private_pair` |
 | the claim's recipient | the portal builds `TransactParams`; the hub derives the claim secret from its caller |
 | the record's live roots and every label under the one root it matched | the registry's `check_label` and `check_labels`, the token |
-| signer and payload of the claim-key signature | `@pp/pool-client` (§ Claim key and salt) |
+| signer and payload of the claim-key signature | `@pp/bridge-core`'s `openBridgeSession` (§ Claim key and salt) |
 | at most 2^18 leaves per tree | the bot, which builds the snapshots |
 
 ## Claim key and salt
 
-- **Claim key**: `HKDF-SHA256(ikm = r, salt = the 20 raw address bytes, info = "pp.bridge/claim-key/v1", 32 bytes)`,
+- **Bridge-keys signature**: EIP-712, `bridgeKeysTypedData({ l1Address, chainId, portal })`. Domain
+  `{ name: "Label bridge", version: "1", chainId, verifyingContract: portal }`, primary type
+  `BridgeKeys { string purpose, string scope, string cost, string warning, address account, address portal }`,
+  the four strings being `BRIDGE_KEYS_TEXT`. The chain id and the portal give each deployment its own
+  key; the pool's own sign-in signature roots no bridge key. Every byte of the text is part of the
+  key. The key lets its holder test whether a guessed Aztec account received one of the account's
+  bridges, from the public pool leaves and secret hashes; it claims nothing.
+- **Claim key**: `HKDF-SHA256(ikm = r, salt = the 20 raw address bytes, info = "pp.bridge/claim-key/v2", 32 bytes)`,
   where `r` is bytes 0–32 of the 64-byte (EIP-2098) or 65-byte (`v ∈ {0, 1, 27, 28}`, `r ≠ 0`)
-  secret-derivation signature: the input the pool SDK derives its own keys from, with a different info.
+  bridge-keys signature.
 - **Claim salt**: `OS2IP(HKDF-SHA256(ikm = claim key, salt = "pp.bridge/claim-salt/v1", info = be32(spentCommitment), 64 bytes)) mod p`.
   Deterministic, yet unpredictable without the key: the secret hash is public on Ethereum and the
   amount is public, so a guessable salt would let an observer test candidate recipients.
 - **Secret hash**: `compute_secret_hash([derive_claim_secret(salt, recipient)])`; `claimSecretHash`
   computes it through the claim-secret mirror.
-- **Authentication is the caller's.** The SDK derives keys from a signature it is given but does not
-  ship the typed-data payload the wallet signs. That payload lives in the upstream sample app,
-  `pp-env` pins a copy, and `@pp/pool-client` exports it as `secretDerivationTypedData(l1Address)`
-  and verifies the signature against it. Authenticating the signer and the payload is pool-client's
-  duty; a wrong one derives a key the user cannot reproduce. **A change to that payload, or to
-  either derivation, is a new key version** (a new info label), never a regeneration.
+- **Authentication is the caller's.** `deriveClaimKey` is a KDF only: `openBridgeSession` checks that
+  the signature is `l1Address`'s over the bridge-keys payload before it derives anything, since a
+  wrong one derives a key the user cannot reproduce. **A change to that payload, or to either
+  derivation, is a new key version** (a new `domain.version` and info label), never a regeneration.
 - This package never logs or persists `r`, the key or the salt.
 
 ## Birth hashes
@@ -295,7 +300,8 @@ from a 131,073-leaf tree) copied into the corpus.
 | `hash1`, `hash2`, `commitment`, `aspLeaf` | 20, 19, 17, 17 | TS, Noir |
 | `leanImt` | 31: every leaf of 1-, 2-, 3-, 4-, 5- and 7-leaf trees, two of 11, the anchor paths | TS, Noir |
 | `combinedRoot` | 16 | TS, Noir |
-| `claimKey`, `claimSalt` | 7 (one signature in three forms), 8 | TS |
+| `bridgeKeys` | 6: chain ids 1 and 2^53 − 1, then drawn accounts and deployments, each with its EIP-712 digest | TS |
+| `claimKey`, `claimSalt` | 7 (one bridge-keys signature in three forms, each row with its signer and deployment), 8 | TS |
 | `claimSecretHash` | 8 | TS, Noir |
 | `birth` | 12 | TS, Noir (the siloed nullifier through the protocol's silo helper) |
 | `request` | 12: a request's label, nullifier, key hash, validity and completion, plain and siloed; birth secret and key at 1 and p − 1, eight drawn | TS, Noir |

@@ -1,8 +1,8 @@
 /**
  * The owner's session for a stack build, loaded on first sign-in: it carries the pool client, the
- * bridge client and snarkjs, which a page that never signs in does not download. The derivation
- * signature goes straight into `openBridgeSession` and is never kept; the bridge session holds the
- * keys derived from it.
+ * bridge client and snarkjs, which a page that never signs in does not download. The two sign-in
+ * signatures go straight into `openBridgeSession` and are never kept; the bridge session holds the
+ * keys derived from them.
  *
  * Each proof is kept with the frozen attempt it was made under and spent once, only under that
  * attempt. A spend goes out through the guarded Ethereum client pinned to its attempt, and a claim
@@ -16,6 +16,7 @@ import {
 	type BridgeClient,
 	type BridgeReceipt,
 	type BridgeSession,
+	checkPoolSignature,
 	type ClientTiming,
 	type BridgeRecordView as CoreRecordView,
 	createBridgeClient,
@@ -29,6 +30,7 @@ import {
 	sponsoredFpcAddress,
 	withOneOutputSeed,
 } from "@pp/bridge-core"
+import { bridgeKeysTypedData } from "@pp/bridge-spec"
 import { type ArtifactSource, PoolClientError, type PoolClientErrorCode, secretDerivationTypedData } from "@pp/pool-client"
 import { createArtifacts } from "@pp/pool-client/circuits"
 import {
@@ -109,8 +111,9 @@ export interface SessionDeps {
 	l1: Pick<StackL1, "spendWallet" | "settleWallet">
 	aztec: AztecDeps
 	storage: PageStorage
-	/** Tests pass their own three; otherwise bridge-core's, with one client over the manifest and the journal. */
+	/** Tests pass their own four; otherwise bridge-core's, with one client over the manifest and the journal. */
 	open?: typeof openBridgeSession
+	checkPool?: typeof checkPoolSignature
 	prepare?: typeof prepareBridgeSpend
 	client?: BridgeClient
 	/** `#claim-s1`'s for the manifest, which seals only where it names the enclave signer; claims publish no S1 without one. */
@@ -636,6 +639,7 @@ async function warmUp(artifacts: ArtifactSource): Promise<void> {
 
 export function stackSessions(deps: SessionDeps): SessionPort {
 	const open = deps.open ?? openBridgeSession
+	const checkPool = deps.checkPool ?? checkPoolSignature
 	const manifest = parseStackManifest(deps.manifest)
 	const bridge = manifest.bridge
 	if (!bridge) throw new BridgeFailure("DEPLOYMENT_MISMATCH")
@@ -651,8 +655,12 @@ export function stackSessions(deps: SessionDeps): SessionPort {
 	const floor = registrationFloor()
 	return {
 		async open({ owner, sign }) {
-			const signature = await sign(secretDerivationTypedData(owner))
-			const s = await open({ manifest, l1Address: owner, signature, artifacts: deps.artifacts, prover: deps.prover })
+			const signature = await sign(secretDerivationTypedData(owner), "pool")
+			// Before the second prompt: an account that cannot make the first signature is asked once, not twice.
+			await checkPool(owner, signature)
+			const keys = bridgeKeysTypedData({ l1Address: owner, chainId: manifest.chainId, portal: bridge.portal })
+			const bridgeSignature = await sign(keys, "bridge")
+			const s = await open({ manifest, l1Address: owner, signature, bridgeSignature, artifacts: deps.artifacts, prover: deps.prover })
 			return stackSession({
 				s,
 				deps,

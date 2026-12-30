@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { openOwnerSession } from "../data/chain"
+import { type OpenWait, openOwnerSession, type Signed } from "../data/chain"
 import { codeOf, isUserRejection, type UiCode } from "../data/errors"
 import type { L1Port, Session } from "../data/ports"
 import type { DataSource } from "../data/source"
@@ -7,21 +7,21 @@ import type { LiveStore } from "./live"
 
 /**
  * What a sign-in waits on: the pool code (`loading`, the wallet's own quick reads included), the wallet's account
- * prompt (only while it is open), the wallet's signature, then the session's opening once the wallet has signed.
+ * prompt (only while it is open), each of the wallet's two signatures, then the session's opening once both are in.
  */
-export type SignInWait = "sharing" | "loading" | "signing" | "opening"
+export type SignInWait = "sharing" | "loading" | OpenWait
 
-/** `signed`: the failure came once the wallet had signed. */
+/** `signed`: the failure came once the wallet had answered that many of the two prompts. */
 export type EthStatus =
 	| { kind: "out" }
 	| { kind: "waiting"; on: SignInWait }
 	| { kind: "in"; session: Session }
-	| { kind: "error"; code: UiCode; signed?: true }
+	| { kind: "error"; code: UiCode; signed?: Signed }
 
-const openFailure = (o: { code: UiCode; signed?: true }): EthStatus => ({
+const openFailure = (o: { code: UiCode; signed?: Signed }): EthStatus => ({
 	kind: "error",
 	code: o.code,
-	...(o.signed ? { signed: true } : {}),
+	...(o.signed ? { signed: o.signed } : {}),
 })
 
 const signInFailure = (err: unknown): EthStatus => ({

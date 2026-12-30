@@ -77,13 +77,14 @@ test("bridges a pool note, claims it on Aztec and shows the balance under its la
 	const stored = await storageText(page)
 	expect(stored, "the bridge left a record").not.toBe(before)
 	const nullifier = await s.pool.nullifierOf(note.commitment)
-	const salt = deriveClaimSalt(deriveClaimKey(s.signature, s.owner), note.commitment)
+	const salt = deriveClaimSalt(deriveClaimKey(s.bridgeSignature, s.owner), note.commitment)
 	const secrets = { nullifier, salt }
 	for (const [name, v] of Object.entries(secrets)) {
 		expect(stored, `${name} in decimal`).not.toContain(v.toString())
 		expect(stored, `${name} in hex`).not.toContain(v.toString(16).padStart(64, "0"))
 	}
-	expect(stored, "the sign-in signature").not.toContain(s.signature.slice(2, 66).toLowerCase())
+	expect(stored, "the pool's sign-in signature").not.toContain(s.signature.slice(2, 66).toLowerCase())
+	expect(stored, "the bridge-keys signature").not.toContain(s.bridgeSignature.slice(2, 66).toLowerCase())
 
 	await expect(screen).toHaveAttribute("data-step", "claimable", { timeout: WAIT.claimable })
 	step("claimable")

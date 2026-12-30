@@ -6,7 +6,9 @@ import type { BridgeClient, BridgeReceipt, BridgeSession, openBridgeSession, Pre
 import { tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
 import { openPoolClient, PoolClientError, secretDerivationTypedData } from "@pp/pool-client"
 import { createArtifacts } from "@pp/pool-client/circuits"
+import { bridgeKeysTypedData } from "@pp/bridge-spec"
 import { type Address, BaseError, type Hash, type Hex, TransactionNotFoundError, TransactionReceiptNotFoundError } from "viem"
+import { privateKeyToAccount } from "viem/accounts"
 import { describe, expect, test, vi } from "vitest"
 import type { StackManifestJson } from "../../build/target"
 import { virtualTimer } from "../../test-utils/timer"
@@ -174,7 +176,10 @@ function memoryStorage(seed: Record<string, string> = {}): PageStorage & { data:
 }
 
 /** A stack session over fakes at the bridge client, the Ethereum client and the Aztec wallet. */
-function rig(o: Partial<Pick<SessionDeps, "open" | "prepare" | "reads" | "l1" | "manifest" | "sealer">> = {}, pin?: DiscoveryPinning) {
+function rig(
+	o: Partial<Pick<SessionDeps, "open" | "checkPool" | "prepare" | "reads" | "l1" | "manifest" | "sealer">> = {},
+	pin?: DiscoveryPinning,
+) {
 	const aztecWallet = freshWallet()
 	let held: HeldWallet | null = { epoch: 1, wallet: aztecWallet.asWallet, grant: GRANT, kind: "extension" }
 	const gate: { reached: () => void; open: Promise<void>; release: () => void } = {
@@ -222,6 +227,7 @@ function rig(o: Partial<Pick<SessionDeps, "open" | "prepare" | "reads" | "l1" | 
 		aztec,
 		storage,
 		open: (async () => ({ l1Address: OWNER, pool: { notes: async () => [] } })) as unknown as typeof openBridgeSession,
+		checkPool: async () => {},
 		prepare: prepare as unknown as SessionDeps["prepare"],
 		client,
 		...o,
@@ -255,12 +261,20 @@ const hooks = (): SubmitHooks & { reproved: string[] } => {
 }
 
 describe("the stack session", () => {
-	test("signs the derivation request, opens the bridge session with the page's prover and own origin, and reads notes through it", async () => {
+	test("asks the pool's sign-in, checks it, then asks the bridge-keys signature, opens the bridge session with both, the page's prover and own origin, and reads notes through it", async () => {
 		const prover = { cancel: vi.fn() } as unknown as DelegatingProver
 		const artifacts: SessionDeps["artifacts"] = { kind: "gateway", urls: ["http://127.0.0.1:5173"] }
 		const notes = [{ commitment: 1n }]
+		const order: string[] = []
 		const open = vi.fn(async () => ({ l1Address: OWNER, pool: { notes: async () => notes } }) as unknown as BridgeSession)
-		const sign = vi.fn(async () => SIGNATURE)
+		const checkPool = vi.fn(async () => {
+			order.push("check")
+		})
+		const BRIDGE_SIGNATURE: Hex = `0x${"6b".repeat(65)}`
+		const sign = vi.fn(async (_td: unknown, step: string) => {
+			order.push(step)
+			return step === "pool" ? SIGNATURE : BRIDGE_SIGNATURE
+		})
 		const r = rig()
 		const sessions = stackSessions({
 			manifest: MANIFEST,
@@ -272,15 +286,22 @@ describe("the stack session", () => {
 			aztec: {} as AztecDeps,
 			storage: r.storage,
 			open: open as typeof openBridgeSession,
+			checkPool,
 			client: r.client,
 		})
 
 		const session = await sessions.open({ owner: OWNER, sign })
-		expect(sign).toHaveBeenCalledWith(secretDerivationTypedData(OWNER))
+		expect(order).toEqual(["pool", "check", "bridge"])
+		expect(sign.mock.calls).toEqual([
+			[secretDerivationTypedData(OWNER), "pool"],
+			[bridgeKeysTypedData({ l1Address: OWNER, chainId: 31337, portal: MANIFEST.bridge.portal as Address }), "bridge"],
+		])
+		expect(checkPool).toHaveBeenCalledWith(OWNER, SIGNATURE)
 		expect(open).toHaveBeenCalledWith(
 			expect.objectContaining({
 				l1Address: OWNER,
 				signature: SIGNATURE,
+				bridgeSignature: BRIDGE_SIGNATURE,
 				artifacts,
 				prover,
 				manifest: expect.objectContaining({ chainId: 31337 }),
@@ -727,7 +748,7 @@ describe("the stack session", () => {
 	})
 
 	test("a proof or a re-proof the prover could not make reads PROVE_FAILED; another unknown failure keeps RPC_FAILED", async () => {
-		const { openBridgeSession, prepareBridgeSpend } = await import("@pp/bridge-core")
+		const { checkPoolSignature, openBridgeSession, prepareBridgeSpend } = await import("@pp/bridge-core")
 		// The pool SDK's error as the built page holds it: the minifier renamed the class, not the name it sets.
 		class XE extends Error {
 			constructor(name: string) {
@@ -746,7 +767,7 @@ describe("the stack session", () => {
 		}
 		const pool = { notes: async () => [], prepareSpend, ...unused }
 		vi.mocked(openPoolClient).mockResolvedValue(pool as never)
-		const r = rig({ open: openBridgeSession, prepare: prepareBridgeSpend })
+		const r = rig({ open: openBridgeSession, checkPool: checkPoolSignature, prepare: prepareBridgeSpend })
 		// As the bridge client's submit re-proves: `prepareBridgeSpend` over the session, before any send.
 		r.client.submit.mockImplementation((s: PreparedBridgeSpend, _wallet: unknown, session: BridgeSession) =>
 			prepareBridgeSpend(session, {
@@ -756,8 +777,9 @@ describe("the stack session", () => {
 				recipient: s.recipient,
 			}),
 		)
-		// A real session derives its claim key from the signature, which needs a v the key derivation accepts.
-		const session = await r.sessions().open({ owner: OWNER, sign: async () => `0x${"5a".repeat(64)}1b` })
+		// A real session checks both signatures and derives its claim key from the second: anvil's key #2 signs them.
+		const owner = privateKeyToAccount("0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a")
+		const session = await r.sessions().open({ owner: owner.address, sign: (td) => owner.signTypedData(td as never) })
 		const a = attempt(1)
 		const proved = await session.prove(a)
 
