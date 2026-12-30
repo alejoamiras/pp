@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from "vitest"
 import type { AztecAddress } from "./stack-types"
 import { canDispatch, dispatchRefusal, guardAztec, NotGrantedError, type Refusal } from "./actions"
 import { PIN_POLICY } from "./adapters/discovery-pin"
-import { type AztecAction, pinScopes, requiredScopes, stageManifest } from "./capabilities"
+import { type AztecAction, pinScopes, requiredScopes, sendNeedsSpendWallet, stageManifest } from "./capabilities"
 import type { AztecPort, Stage } from "./ports"
 import { parseGrant } from "./wallet/grant"
 import type { Grant } from "./wallet/types"
@@ -32,7 +32,7 @@ const PINNED_AS: Record<AztecAction, Refusal | null> = {
 	ragequit: null,
 	publicBalance: null,
 	transferPrivate: null,
-	transferLabels: "UNSIGNED_OUTPUTS",
+	transferLabels: null,
 	transferPair: "UNSIGNED_OUTPUTS",
 	unshield: "UNSIGNED_OUTPUTS",
 	unshieldPair: "UNSIGNED_OUTPUTS",
@@ -155,7 +155,9 @@ describe("dispatch", () => {
 		const transferBatch = vi.fn(async () => ({ txHash: "0x01" as const, status: "success" as const }))
 		const port = guardAztec({ transferBatch } as unknown as AztecPort, (a) => (allowed(held, a) ? null : "NOT_GRANTED"))
 		const sends = [{ label: 1n, amount: 1n }]
-		await expect(port.transferBatch(ACCOUNT, { to: ACCOUNT, sends }, { epoch: 1, handoff: () => {} })).rejects.toMatchObject({
+		await expect(
+			port.transferBatch(ACCOUNT, { to: ACCOUNT, sends }, { epoch: 1, handoff: () => {}, live: () => true }),
+		).rejects.toMatchObject({
 			action: "transferLabels",
 		})
 		expect(transferBatch).not.toHaveBeenCalled()
@@ -199,7 +201,8 @@ describe("dispatch", () => {
 		const members: [keyof AztecPort, Refusal | null][] = [
 			["ragequit", null],
 			["exitPrivateBatch", "EXITS_UNAVAILABLE"],
-			["transferBatch", "UNSIGNED_OUTPUTS"],
+			// Its wallet seals a send from several labels, never the pair, which stays refused.
+			["transferBatch", null],
 			["unshieldBatch", "UNSIGNED_OUTPUTS"],
 			["openRequest", "REQUESTS_UNPAYABLE"],
 			["shield", null],
@@ -207,7 +210,8 @@ describe("dispatch", () => {
 		]
 		for (const [member, why] of members) {
 			const inner = vi.fn(async () => ({ txHash: "0x01" as const, status: "success" as const }))
-			const call = guardAztec({ [member]: inner } as unknown as AztecPort, refusal)[member] as (...a: unknown[]) => Promise<unknown>
+			const port = guardAztec({ [member]: inner } as unknown as AztecPort, refusal, sendNeedsSpendWallet(pinned))
+			const call = port[member] as (...a: unknown[]) => Promise<unknown>
 			const sent = call(ACCOUNT, {}, { epoch: 1, handoff: () => {} })
 			if (why === null) await expect(sent, member).resolves.toMatchObject({ status: "success" })
 			else await expect(sent, member).rejects.toMatchObject({ name: "BridgeFailure", code: why })
@@ -272,9 +276,11 @@ describe("dispatch", () => {
 	})
 
 	test("a send that reads before its handoff, or sends several functions, needs every one of them granted", async () => {
-		const needs: [keyof AztecPort, AztecAction[]][] = [
+		const needs: [keyof AztecPort, AztecAction[], boolean?][] = [
 			["transferPrivate", ["transferPrivate", "notes"]],
 			["transferBatch", ["transferLabels", "transferPair", "notes"]],
+			// Where the wallet seals it: one row's `transfer_private` or several labels', never the pair.
+			["transferBatch", ["transferLabels", "transferPrivate", "notes"], true],
 			["unshield", ["unshield", "notes"]],
 			["unshieldBatch", ["unshield", "unshieldPair", "notes"]],
 			["ragequit", ["ragequit", "notes"]],
@@ -287,10 +293,11 @@ describe("dispatch", () => {
 			// Reads the label's public notes for the cap before the handoff; no allow list, as no label check applies.
 			["unshieldPublicNotes", ["unshieldPublicNotes", "publicNoteValues"]],
 		]
-		for (const [member, actions] of needs)
+		for (const [member, actions, sealed] of needs)
 			for (const withheld of actions) {
 				const inner = vi.fn(async () => ({ txHash: "0x01" as const, status: "success" as const }))
-				const port = guardAztec({ [member]: inner } as unknown as AztecPort, (a) => (a === withheld ? "NOT_GRANTED" : null))
+				const refusal = (a: AztecAction) => (a === withheld ? "NOT_GRANTED" : null)
+				const port = guardAztec({ [member]: inner } as unknown as AztecPort, refusal, sealed)
 				const call = port[member] as (...a: unknown[]) => Promise<unknown>
 				await expect(call(ACCOUNT, {}, { epoch: 1, handoff: () => {} }), `${member} without ${withheld}`).rejects.toMatchObject({
 					action: withheld,

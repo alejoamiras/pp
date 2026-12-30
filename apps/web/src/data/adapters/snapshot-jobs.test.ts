@@ -116,8 +116,8 @@ describe("the allow-list worker", () => {
 	test("a private send's record check keeps the list held, whatever it answers, and says when it could not run", () => {
 		const w = rig()
 		expect(outcome(w.load())).toEqual({ kind: "loaded" })
-		const check: RecordCheck = { text: served(), trust: TRUST, tipSec: TIP, label: 2n }
-		const checked = { liveness: expect.anything(), path: expect.anything() }
+		const check: RecordCheck = { text: served(), trust: TRUST, tipSec: TIP, labels: [2n] }
+		const checked = { liveness: expect.anything(), paths: expect.any(Map) }
 		expect(w.send({ kind: "record", check })).toEqual([{ kind: "recordChecked", result: { ok: true, checked } }])
 		const broken = { ...check, trust: null as unknown as AspRecordTrust }
 		expect(w.send({ kind: "record", check: broken })).toEqual([{ kind: "recordChecked", result: { ok: false, refusal: "unchecked" } }])

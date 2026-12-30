@@ -3,6 +3,7 @@
  * and its failures, the anchor's check against the page's own node, the enclave's signature held to what the page asked,
  * and the wallet's send refusals. Only the modules of a build whose manifest names the enclave signer import it.
  */
+import type { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import { ExecutionPayloadSchema } from "@aztec-labs/aztec.js/wallet"
@@ -16,13 +17,18 @@ import {
 	signerInAnchor,
 	type ValidityLink,
 	ValidityRequestError,
+	withS1,
 } from "@pp/bridge-core/validity-request"
 import { type SealSpendResult, SPEND_SEAL_REQUEST } from "@pp/bridge-core/wallet-schema"
 import type { ValidityV1 } from "@pp/bridge-spec/aztec/validity"
+import { SPEND_WINDOW } from "@pp/label-paths"
 import { type Address, type Hex, hexToBytes, type PublicClient } from "viem"
+import type { AppContract } from "../capabilities"
 import { BridgeFailure, jsonString, type SpendCode, spendRefusalCode } from "../errors"
+import type { IntentHooks, Sent } from "../ports"
+import type { AztecAddress } from "../stack-types"
 import type { WalletKind } from "../wallet/types"
-import { type AztecDeps, boundTo } from "./aztec"
+import { type AztecDeps, boundTo, sendThroughWallet } from "./aztec"
 import type { SealerEnclave } from "./claim-s1"
 
 /**
@@ -185,6 +191,81 @@ export async function signedS1(
 		attempt.check()
 		throw err
 	}
+}
+
+/** A sealed spend the page has checked up to the enclave's answer. */
+export type SealedReady = {
+	sealed: SealedSpend
+	/** The wallet's payload, once it is exactly the intent's. */
+	built: ExecutionPayload
+	/** The header at the wallet's anchor, as the page's node holds it (`anchorHeader`). */
+	header: Header
+	link: ValidityLink
+	expect: SpendS1Expectation
+}
+
+/** Where a sealed spend goes and how its failures read. */
+export type SealedSendTo = {
+	epoch: number
+	from: AztecAddress
+	/** The contracts the payload's calls run: its action's `registeredBy`. */
+	contracts: readonly AppContract[]
+	/** The token whose capsule carries the S1. */
+	token: SdkAddress
+	on: Pick<IntentHooks, "handoff" | "sent">
+	/** A failure before the handoff, the enclave's refusals among them, as the page names it. */
+	refused(err: unknown): unknown
+}
+
+/** Tests replace the signing request, the S1's check and publication, and the send. */
+export type SendSeams = SpendSeams & {
+	withS1?: typeof withS1
+	send?: typeof sendThroughWallet
+}
+
+/** The enclave's hourly limit for these notes, which every kind of spend shares, as `code`; any other failure as it is. */
+export const cappedAs = (err: unknown, code: "RAGEQUIT_CAP_REACHED" | "SEND_CAP_REACHED"): unknown =>
+	err instanceof PolicySignerRefused && err.code === "CAP_REACHED" ? new BridgeFailure(code) : err
+
+/**
+ * The one place the page opens and checks the enclave's answer to a sealed spend: once the L1→L2 tree at
+ * `ready.header` holds the enclave key's registration, the enclave signs `ready.sealed` through `e`'s front, the S1 is
+ * held to `ready.expect` (`signedS1`), published into the wallet's payload (`withS1`), and the payload goes out through
+ * the wallet. The token makes a screened S1's transaction expire `SPEND_WINDOW` after its
+ * anchor, so that bound stands in for the deadline the node's pool did not give; a ragequit's S1 sets none.
+ * @throws before the handoff, `to.refused` of the signing step's or the publication's failure; past it, as
+ *   `sendThroughWallet`, with `NothingSent` over the wallet's send refusals (`spendUnsent`)
+ */
+export async function sendSealed(
+	d: { aztec: AztecDeps; reads: Pick<PublicClient, "readContract"> },
+	e: SealerEnclave,
+	ready: SealedReady,
+	to: SealedSendTo,
+	attempt: SpendAttempt,
+	o: SendSeams,
+): Promise<Sent> {
+	const published = async () => {
+		const s1 = await signedS1(e, ready.sealed, ready.header, ready.link, ready.expect, d.reads, attempt, o)
+		boundTo(d.aztec, to.epoch)
+		return (o.withS1 ?? withS1)(ready.built, to.token, s1, ready.header)
+	}
+	const payload = await published().catch((err: unknown) => Promise.reject(to.refused(err)))
+	const sent = await (o.send ?? sendThroughWallet)(d.aztec, {
+		epoch: to.epoch,
+		from: to.from,
+		payload,
+		contracts: to.contracts,
+		handoff() {
+			// Before the page's own hook, so an attempt dropped after its signing request reads as nothing sent.
+			attempt.check()
+			to.on.handoff()
+			attempt.drop()
+		},
+		sent: () => to.on.sent?.(),
+		unsent: spendUnsent,
+	})
+	if (sent.expiresAt !== undefined || ready.expect.kind !== "screened") return sent
+	return { ...sent, expiresAt: ready.header.globalVariables.timestamp + SPEND_WINDOW }
 }
 
 /** The wallet's build and seal of `intent` to `tee`, through connection `epoch`'s wallet. */

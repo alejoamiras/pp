@@ -597,6 +597,13 @@ describe("the page's ragequit through the wallet's seal", () => {
 		await expect(rig({ send: async () => unconfirmed }).run()).resolves.toEqual(unconfirmed)
 	})
 
+	// Fails if a ragequit is given the screened window as its deadline: its S1 bounds no expiry, so the hold would end
+	// while the transaction can still land.
+	test("makes up no deadline the pool did not list, since a ragequit's S1 sets none", async () => {
+		const unconfirmed = { status: "unconfirmed" as const, txHash: A32("dd") as Hex }
+		await expect(rig({ send: async () => unconfirmed }).run()).resolves.toEqual(unconfirmed)
+	})
+
 	// Fails if a drop of the intent while the payload is checked, or while the anchor is read, lets that attempt reach the
 	// signing request: it would spend one of the enclave's few signatures for these notes on an intent the page dropped.
 	test.each(["the payload check", "the anchor's read, which then finds the anchor"])(
