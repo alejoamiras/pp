@@ -16,7 +16,7 @@ import type { ValidityLink } from "@pp/bridge-core/validity-request"
 import { SealSpendResultSchema, SpendIntentV1Schema } from "@pp/bridge-core/wallet-schema"
 import { aspLeaf, buildLeanImt, combineRoots } from "@pp/bridge-spec"
 import type { LabelState } from "@pp/label-paths"
-import type { Hex } from "viem"
+import type { Hex, PublicClient } from "viem"
 import { expect, vi } from "vitest"
 import { A20, A32, MANIFEST } from "../build/fixtures/stack-manifest"
 import { type CapabilityTargets, stageManifest } from "../data/capabilities"
@@ -34,6 +34,7 @@ import type { HeldWallet } from "../data/wallet/connector"
 import { parseGrant } from "../data/wallet/grant"
 import type { Grant } from "../data/wallet/types"
 import { ASP_KEY, BINDING, RECORD, served, TIP, TRUST, WINDOW } from "./asp-record"
+import { registryReads, treeState } from "./enclave-registration"
 import { virtualTimer } from "./timer"
 
 export const PIN = { teeRegistry: A20("1e"), pcr0Hash: A32("3c"), teeL2Recipient: A32("1d") }
@@ -161,6 +162,10 @@ export type RigOptions = {
 	anchorHash?: Hex
 	/** The anchor's time: the enclave's own record checks read the record's age there. */
 	anchorSec?: bigint
+	/** The next leaf of the anchor's L1→L2 tree; past the enclave's registration by default. */
+	treeNext?: bigint
+	/** The L1 reads of the enclave's registration; a registry holding it at `REGISTRATION_LEAF` by default. */
+	reads?: Pick<PublicClient, "readContract">
 } & SendSeams
 
 /**
@@ -183,6 +188,7 @@ export function spendRig(o: RigOptions = {}) {
 		getBlockNumber: () => ANCHOR.number,
 		hash: async () => Fr.fromHexString(o.anchorHash ?? ANCHOR.hash),
 		globalVariables: { timestamp: o.anchorSec ?? TIP },
+		state: treeState(o.treeNext),
 	}
 	const sealer = claimSealer(SEALING, {} as never, {
 		node: { getNodeInfo: async () => NODE_INFO, getBlockData: log("anchor", async () => ({ header })) } as never,
@@ -242,7 +248,7 @@ export function spendRig(o: RigOptions = {}) {
 		},
 		targets: TARGETS,
 		notes: log("notes", async (_from: AztecAddress, label: bigint) => o.notesOf?.(label) ?? o.notes ?? NOTES),
-		reads: {} as never,
+		reads: o.reads ?? registryReads(PIN.teeRegistry, TEE),
 		allowList: {
 			current,
 			check: log("posted", async () => ({ state: await (o.posted ?? (async () => "ABSENT"))() }) as never),

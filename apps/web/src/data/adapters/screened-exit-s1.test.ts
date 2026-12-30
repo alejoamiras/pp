@@ -24,6 +24,7 @@ import {
 	TEE,
 	type Tamper,
 } from "../../test-utils/screened-spend"
+import { REGISTRATION_LEAF } from "../../test-utils/enclave-registration"
 import type { LabelSend } from "../send-plan"
 import { screenedExitS1 } from "./screened-exit-s1"
 
@@ -84,7 +85,7 @@ describe("the page's private withdrawal through the wallet's seal", () => {
 		expect(intent).toMatchObject({ v: 1, kind: "screened-exit", from: FROM, payee: PAYEE, record: served() })
 		expect(partsAt(intent)).toEqual([[2n, 50n]])
 		expect(r.wallet.sealSpendRequest.mock.calls[0]?.[1]).toBe(TEE)
-		const [, , , asked] = publish.mock.calls[0] as unknown as [unknown, unknown, unknown, Record<string, unknown>]
+		const [, , asked] = publish.mock.calls[0] as unknown as [unknown, unknown, Record<string, unknown>]
 		expect(asked).toEqual({
 			kind: "screened",
 			tee: TEE,
@@ -112,7 +113,7 @@ describe("the page's private withdrawal through the wallet's seal", () => {
 			[3n, 7n],
 		])
 		expect(r.events.filter((e) => ["notes", "seal", "sign", "send"].includes(e))).toEqual(["notes", "notes", "seal", "sign", "send"])
-		const [, , , asked] = publish.mock.calls[0] as unknown as [unknown, unknown, unknown, Record<string, unknown>]
+		const [, , asked] = publish.mock.calls[0] as unknown as [unknown, unknown, Record<string, unknown>]
 		expect(asked.exitMessageHashes).toEqual([messageOf(16n)])
 	})
 
@@ -175,6 +176,13 @@ describe("the page's private withdrawal through the wallet's seal", () => {
 		const r = rig(o)
 		expect(await outcome(r.run(o.a))).toBe(code)
 		expect(r.events).toEqual(STEPS.slice(0, steps))
+	})
+
+	// Fails if a withdrawal whose anchor predates the enclave key's registration on Aztec asks the enclave for its S1.
+	test("an anchor before the enclave key reached Aztec: SIGNER_KEY_PENDING, before the signing request", async () => {
+		const r = rig({ treeNext: REGISTRATION_LEAF })
+		expect(await outcome(r.run())).toBe("SIGNER_KEY_PENDING")
+		expect(r.events).toEqual(STEPS.slice(0, 13))
 	})
 
 	// Fails if a grant without the pair call reaches the wallet with a pair, which would refuse it only after its prompt,
