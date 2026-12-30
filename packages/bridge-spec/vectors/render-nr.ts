@@ -2,7 +2,7 @@ import type { Hex } from "viem"
 import { encodeValidityPayloadV1 } from "../src/aztec/da"
 import { VALIDITY_KINDS, type ValidityKind, type ValidityV1 } from "../src/aztec/validity"
 import { SPEND_WINDOW } from "../src/spend-window"
-import type { Corpus } from "./corpus"
+import { type Corpus, DISCOVERY_READ_FAILS } from "./corpus"
 import type { Rejection } from "./rejections"
 
 type Sections = Omit<Corpus, "counts" | "noirTests">
@@ -360,80 +360,30 @@ const SECTION_TESTS: Record<string, (s: Sections) => string> = {
 				'        assert(signature_verifies(record.key, record.r, record.s, record.v, digest) == accepted, f"validitySignature[{i}]");',
 			].join("\n"),
 		),
-	// Discovery's verdict on one output under its transaction's S1, over an L1→L2 tree holding one registration.
-	validityDiscovery: (s) =>
-		sectionTest(
-			"validity_discovery",
-			"(BoundedVec<Field, MAX_VALIDITY_PAYLOAD>, [Field; VALIDITY_HEADER_LEN], Field, Field, [Field; 2], Field, Field, Field, BoundedVec<Field, MAX_NULLIFIERS_PER_TX>, BoundedVec<Field, MAX_NOTE_HASHES_PER_TX>, BoundedVec<Field, MAX_L2_TO_L1_MSGS_PER_TX>, Field, Field, bool, bool, u32, u64, Field, u64, u8)",
-			s.validityDiscovery.map((c) =>
-				tuple([
-					payloadOf(c.payload),
-					`[${c.header.map(n).join(", ")}]`,
-					n(c.teeRegistry),
-					n(c.teeL2Recipient),
-					halves(c.linkHash),
-					n(c.chainId),
-					n(c.rollupVersion),
-					n(c.siloedNoteHash),
-					`BoundedVec::<Field, MAX_NULLIFIERS_PER_TX>::from_array([${c.nullifiers.map(n).join(", ")}])`,
-					`BoundedVec::<Field, MAX_NOTE_HASHES_PER_TX>::from_array([${c.noteHashes.map(n).join(", ")}])`,
-					`BoundedVec::<Field, MAX_L2_TO_L1_MSGS_PER_TX>::from_array([${c.exits.map(n).join(", ")}])`,
-					n(c.registeredLeaf),
-					n(c.registeredIndex),
-					String(c.rootMatches),
-					String(c.anchorArchived),
-					String(Number(c.anchorNumber)),
-					String(BigInt(c.anchorTime)),
-					n(c.landedHash),
-					String(BigInt(c.landedTime)),
-					String(Number(c.refusal)),
-				]),
+	// Discovery's verdict on one output under its transaction's S1, over an L1→L2 tree holding one registration. A row
+	// whose read fails is a test of its own, since a failed read stops the reader.
+	validityDiscovery: (s) => {
+		const rows = s.validityDiscovery.map((c, at) => ({ at, fails: Number(c.refusal) === DISCOVERY_READ_FAILS, row: discoveryCase(c) }))
+		return [
+			DISCOVERY_VERDICT,
+			sectionTest(
+				"validity_discovery",
+				"(u32, DiscoveryCase)",
+				rows.filter((r) => !r.fails).map((r) => `(${r.at}, ${r.row})`),
+				'        let (at, c) = cases[i];\n        assert(discovery_verdict(at, c) == c.20, f"validityDiscovery[{at}]");',
 			),
-			[
-				"        let (payload, header, registry, recipient, link_hash, chain_id, version, note, nullifiers, note_hashes, exits, leaf, index, root_matches, anchor_archived, anchor_number, anchor_time, landed_hash, landed_time, refusal) =",
-				"            cases[i];",
-				"        let siloed_tag = compute_siloed_private_log_first_field(AztecAddress::from_field(0x70), VALIDITY_DA_TAG_V1);",
-				"        let mut effect = TxEffect::empty();",
-				"        if payload.len() > 0 {",
-				"            effect.private_logs = s1_logs(siloed_tag, header, payload);",
-				"        }",
-				"        for k in 0..nullifiers.len() {",
-				"            effect.nullifiers[k] = nullifiers.get(k);",
-				"        }",
-				"        for k in 0..note_hashes.len() {",
-				"            effect.note_hashes[k] = note_hashes.get(k);",
-				"        }",
-				"        for k in 0..exits.len() {",
-				"            effect.l2_to_l1_msgs[k] = exits.get(k);",
-				"        }",
-				"        let path = [0; L1_TO_L2_MSG_TREE_HEIGHT];",
-				"        let root = root_from_sibling_path(leaf, index, path) + if root_matches { 0 } else { 1 };",
-				"        let witness_of = |l: Field| if l == leaf { Option::some((index, path)) } else { Option::none() };",
-				"        let pin = DiscoveryPin {",
-				"            tee_registry: EthAddress::from_field(registry),",
-				"            tee_l2_recipient: AztecAddress::from_field(recipient),",
-				"            link_hash,",
-				"        };",
-				"        // The reader's archive holds the S1's anchor at `anchor_number` when `anchor_archived`; the landing block is one past it.",
-				"        let anchor_hash = decode_validity_payload(payload).map(|r| r.anchor_block_hash).unwrap_or(0);",
-				"        let landed_number = anchor_number + 1;",
-				"        let chain = ChainView {",
-				"            archived: |h: Field| if anchor_archived & (h == anchor_hash) { Option::some(anchor_number) } else { Option::none() },",
-				"            time_of: |number: u32, h: Field| {",
-				"                if (number == anchor_number) & (h == anchor_hash) {",
-				"                    anchor_time",
-				"                } else {",
-				'                    assert((number == landed_number) & (h == landed_hash), f"validityDiscovery[{i}] time_of");',
-				"                    landed_time",
-				"                }",
-				"            },",
-				"            landed: (landed_number, landed_hash),",
-				`            spend_window: ${SPEND_WINDOW},`,
-				"        };",
-				"        let verdict = output_refusal(pin, note, effect, siloed_tag, chain_id, version, root, witness_of, chain);",
-				'        assert(verdict == refusal, f"validityDiscovery[{i}]");',
-			].join("\n"),
-		),
+			...rows
+				.filter((r) => r.fails)
+				.map((r) =>
+					[
+						`#[test(should_fail_with = "${REGISTRATION_WITNESS_FAILS}")]`,
+						`unconstrained fn v1_validity_discovery_read_fails_${r.at}() {`,
+						`    let _ = discovery_verdict(${r.at}, ${r.row});`,
+						"}",
+					].join("\n"),
+				),
+		].join("\n\n")
+	},
 	registerSigner: (s) =>
 		sectionTest(
 			"register_signer",
@@ -481,6 +431,90 @@ const SECTION_TESTS: Record<string, (s: Sections) => string> = {
 			'        let (fields, hash) = cases[i];\n        assert(BlockHeader::deserialize(fields).hash() == hash, f"blockHeader[{i}]");',
 		),
 }
+
+/** `pp_hash::validity::REGISTRATION_WITNESS_FAILS`: a registration witness the reader's node returns does not hold. */
+const REGISTRATION_WITNESS_FAILS = "pp discovery: a registration witness does not prove its leaf in the L1 to L2 tree"
+
+type DiscoveryRow = Sections["validityDiscovery"][number]
+
+/** One `validityDiscovery` row as a `DiscoveryCase`. */
+const discoveryCase = (c: DiscoveryRow) =>
+	tuple([
+		payloadOf(c.payload),
+		`[${c.header.map(n).join(", ")}]`,
+		n(c.teeRegistry),
+		n(c.teeL2Recipient),
+		halves(c.linkHash),
+		n(c.chainId),
+		n(c.rollupVersion),
+		n(c.siloedNoteHash),
+		`BoundedVec::<Field, MAX_NULLIFIERS_PER_TX>::from_array([${c.nullifiers.map(n).join(", ")}])`,
+		`BoundedVec::<Field, MAX_NOTE_HASHES_PER_TX>::from_array([${c.noteHashes.map(n).join(", ")}])`,
+		`BoundedVec::<Field, MAX_L2_TO_L1_MSGS_PER_TX>::from_array([${c.exits.map(n).join(", ")}])`,
+		n(c.registeredLeaf),
+		n(c.registeredIndex),
+		n(c.witnessIndex),
+		String(c.rootMatches),
+		String(c.anchorArchived),
+		String(Number(c.anchorNumber)),
+		String(BigInt(c.anchorTime)),
+		n(c.landedHash),
+		String(BigInt(c.landedTime)),
+		String(Number(c.refusal)),
+	])
+
+/**
+ * `output_refusal` on one row: the effect it describes, an L1→L2 tree holding the row's leaf at `registered_index`
+ * whose witness names `witness_index`, and the reader's archive holding the S1's anchor at `anchor_number` when
+ * `anchor_archived`, with the landing block one past it.
+ */
+const DISCOVERY_VERDICT = [
+	"type DiscoveryCase = (BoundedVec<Field, MAX_VALIDITY_PAYLOAD>, [Field; VALIDITY_HEADER_LEN], Field, Field, [Field; 2], Field, Field, Field, BoundedVec<Field, MAX_NULLIFIERS_PER_TX>, BoundedVec<Field, MAX_NOTE_HASHES_PER_TX>, BoundedVec<Field, MAX_L2_TO_L1_MSGS_PER_TX>, Field, Field, Field, bool, bool, u32, u64, Field, u64, u8);",
+	"",
+	"unconstrained fn discovery_verdict(at: u32, c: DiscoveryCase) -> u8 {",
+	"    let (payload, header, registry, recipient, link_hash, chain_id, version, note, nullifiers, note_hashes, exits, leaf, registered_index, witness_index, root_matches, anchor_archived, anchor_number, anchor_time, landed_hash, landed_time, _) =",
+	"        c;",
+	"    let siloed_tag = compute_siloed_private_log_first_field(AztecAddress::from_field(0x70), VALIDITY_DA_TAG_V1);",
+	"    let mut effect = TxEffect::empty();",
+	"    if payload.len() > 0 {",
+	"        effect.private_logs = s1_logs(siloed_tag, header, payload);",
+	"    }",
+	"    for k in 0..nullifiers.len() {",
+	"        effect.nullifiers[k] = nullifiers.get(k);",
+	"    }",
+	"    for k in 0..note_hashes.len() {",
+	"        effect.note_hashes[k] = note_hashes.get(k);",
+	"    }",
+	"    for k in 0..exits.len() {",
+	"        effect.l2_to_l1_msgs[k] = exits.get(k);",
+	"    }",
+	"    let path = [0; L1_TO_L2_MSG_TREE_HEIGHT];",
+	"    let root = root_from_sibling_path(leaf, registered_index, path) + if root_matches { 0 } else { 1 };",
+	"    let witness_of = |l: Field| if l == leaf { Option::some((witness_index, path)) } else { Option::none() };",
+	"    let pin = DiscoveryPin {",
+	"        tee_registry: EthAddress::from_field(registry),",
+	"        tee_l2_recipient: AztecAddress::from_field(recipient),",
+	"        link_hash,",
+	"    };",
+	"    // The reader's archive holds the S1's anchor at `anchor_number` when `anchor_archived`; the landing block is one past it.",
+	"    let anchor_hash = decode_validity_payload(payload).map(|r| r.anchor_block_hash).unwrap_or(0);",
+	"    let landed_number = anchor_number + 1;",
+	"    let chain = ChainView {",
+	"        archived: |h: Field| if anchor_archived & (h == anchor_hash) { Option::some(anchor_number) } else { Option::none() },",
+	"        time_of: |number: u32, h: Field| {",
+	"            if (number == anchor_number) & (h == anchor_hash) {",
+	"                anchor_time",
+	"            } else {",
+	'                assert((number == landed_number) & (h == landed_hash), f"validityDiscovery[{at}] time_of");',
+	"                landed_time",
+	"            }",
+	"        },",
+	"        landed: (landed_number, landed_hash),",
+	`        spend_window: ${SPEND_WINDOW},`,
+	"    };",
+	"    output_refusal(pin, note, effect, siloed_tag, chain_id, version, root, witness_of, chain)",
+	"}",
+].join("\n")
 
 const ANCHOR_WINDOW = 8
 

@@ -1,7 +1,7 @@
 // Discovery under a pin: the writer's refusals, and what the handler stores. Every check's verdict on a crafted S1 is
 // pinned by keystone's `v1_validity_discovery`; these tests run the handler and its oracles against real transactions.
 use crate::{
-    discovery::{archived_block, block_time, handle_message},
+    discovery::{archived_block, block_time, handle_message, output_verdict},
     discovery_pin::unpinned_discovery_ran,
     LabelledToken,
     note::LabelledNote,
@@ -16,10 +16,12 @@ use asp_registry::label_check::SPEND_WINDOW;
 use aztec::{
     messages::processing::ResolvedTx,
     note::note_interface::{NoteHash, NoteType},
-    oracle::capsules,
+    ephemeral::EphemeralArray,
+    oracle::{capsules, message_processing::get_tx_effects},
     protocol::{
         abis::block_header::BlockHeader,
         address::{AztecAddress, EthAddress},
+        blob_data::TxEffect,
         constants::ARCHIVE_HEIGHT,
         hash::{
             compute_note_hash_nonce, compute_siloed_note_hash, compute_siloed_nullifier, compute_unique_note_hash,
@@ -28,11 +30,12 @@ use aztec::{
         merkle_tree::{MembershipWitness, root::root_from_sibling_path},
         traits::{Empty, FromField, Hash, Packable, ToField},
     },
+    test::helpers::txe_oracles::get_last_tx_effects,
 };
 use bridge_stub::BridgeStub;
 use std::test::OracleMock;
 use pp_hash::{
-    validity::{decode_validity_payload, DiscoveryPin, register_signer_content, validity_digest_v1},
+    validity::{decode_validity_payload, DiscoveryPin, OUTPUT_TAKEN, register_signer_content, validity_digest_v1},
     validity_da::{MAX_VALIDITY_PAYLOAD, VALIDITY_KIND_SCREENED},
 };
 
@@ -228,6 +231,51 @@ unconstrained fn pinned_discovery_drops_an_output_whose_s1_key_the_pin_does_not_
     let elsewhere = s.env.create_light_account();
     mint_under_s1(s, elsewhere, true);
     assert_eq(balance(s, s.user), 0);
+}
+
+/// The last transaction as the PXE resolves the one whose log it serves, landed in the latest block, and the siloed
+/// hash of its first output, `mint_under_s1`'s.
+unconstrained fn landed_output(s: Setup) -> (ResolvedTx, Field) {
+    let effects = get_last_tx_effects();
+    let (number, hash, _) = latest(s);
+    let tx = ResolvedTx {
+        tx_hash: effects.tx_hash,
+        unique_note_hashes_in_tx: effects.note_hashes,
+        first_nullifier_in_tx: effects.nullifiers.get(0),
+        block_number: number,
+        block_hash: hash,
+    };
+    (tx, first_output(s, s.user, 10))
+}
+
+/// A node that returns no effect of the output's resolved transaction fails the sync, which the next sync retries.
+#[test(should_fail_with = "pp discovery: the node returned no effect of a resolved transaction")]
+unconstrained fn discovery_fails_the_sync_when_the_node_returns_no_effect_of_a_resolved_transaction() {
+    let s = setup();
+    mint_under_s1(s, recipient(), true);
+    let (tx, siloed) = landed_output(s);
+    let token = s.token;
+    s.env.utility_context_at(token, |_| {
+        let _ = OracleMock::mock("aztec_utl_getTxEffect").returns(Option::<TxEffect>::none());
+        let _ = output_verdict(token, pin_of(LINK), tx, siloed);
+    });
+}
+
+/// The same output is taken when the node returns its transaction's effect. The TXE serves the effect to a test
+/// through the batch oracle only, so the single read answers with what that one returns.
+#[test]
+unconstrained fn discovery_takes_that_output_once_the_node_returns_its_effect() {
+    let s = setup();
+    mint_under_s1(s, recipient(), true);
+    let (tx, siloed) = landed_output(s);
+    let token = s.token;
+    let verdict = s.env.utility_context_at(token, |_| {
+        let effect = get_tx_effects(EphemeralArray::from_array([tx.tx_hash])).get(0);
+        assert(effect.is_some());
+        let _ = OracleMock::mock("aztec_utl_getTxEffect").returns(effect);
+        output_verdict(token, pin_of(LINK), tx, siloed)
+    });
+    assert_eq(verdict, OUTPUT_TAKEN);
 }
 
 /// Registers `KEY` with `recipient()` under `registry()` and pins `LINK`; returns the registration's index.

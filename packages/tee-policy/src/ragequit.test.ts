@@ -12,7 +12,7 @@ import { CompleteAddress } from "@aztec-labs/stdlib/contract"
 import { derivePublicKeyFromSecretKey, deriveMasterNullifierHidingSecretKey, hashPublicKey, PublicKeys } from "@aztec-labs/stdlib/keys"
 import { describe, expect, it } from "vitest"
 import { fixtureSecretKey } from "../fixtures/accounts"
-import { type RagequitChange, ragequitWorld } from "../fixtures/ragequit-world"
+import { type RagequitChange, ragequitWorld, SIGNER_AT } from "../fixtures/ragequit-world"
 import { headerAt, SYNTHETIC_CORE, seededSigner } from "../fixtures/synthetic"
 import type { SpentNote, ValidityRequestV1 } from "./policy-signer"
 import { EXIT_REFUSALS, RAGEQUIT_REFUSALS, SPEND_REFUSALS, ValidityRefusedError } from "./refusals"
@@ -63,6 +63,18 @@ describe("checkValidity, ragequit", () => {
 		const worlds = await Promise.all(changes.map(world))
 		const bodies = await Promise.all(worlds.map((w) => checkValidity(w.request)))
 		expect(bodies).toEqual(worlds.map((w) => w.expected))
+	})
+
+	it("takes a spent note whose creating S1 names an exit its transaction does not send", async () => {
+		const w = await world({ creationExits: [Fr.random()] })
+		expect(w.request.spends[0]!.creation.tx.txEffectsHints.txEffect.l2ToL1Msgs).toEqual([])
+		expect(await checkValidity(w.request)).toEqual(w.expected)
+	})
+
+	it("takes a spent note by its key's registration witness, whatever leaf index its creating S1 names", async () => {
+		const w = await world({ creationRegistrationIndex: SIGNER_AT + 1n })
+		expect(w.request.spends[0]!.creation.reg.leaf.leafIndex).toBe(SIGNER_AT)
+		expect(await checkValidity(w.request)).toEqual(w.expected)
 	})
 
 	it("refuses each part that breaks a rule, with that rule's code", async () => {

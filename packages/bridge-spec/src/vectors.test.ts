@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
-import { MAX_L2_TO_L1_MSGS_PER_TX, MAX_NOTE_HASHES_PER_TX, MAX_NULLIFIERS_PER_TX } from "@aztec-labs/constants"
+import { MAX_NOTE_HASHES_PER_TX, MAX_NULLIFIERS_PER_TX } from "@aztec-labs/constants"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { BlockHeader } from "@aztec-labs/stdlib/tx"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
@@ -449,8 +449,11 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 			rollupVersion: b(r.rollupVersion),
 		}
 		const leaf = async () => (await registerSignerLeaf(core, hexToBytes(v.signerKey), v.registrationLeafIndex)).toString()
-		const atWitness = v.registrationLeafIndex === b(r.registeredIndex)
-		return v.registrationLeafIndex < 1n << 36n && atWitness && r.rootMatches === true && (await leaf()) === r.registeredLeaf
+		// The tree's one leaf commits to its index, so the S1's rebuilt leaf has a witness only when it is that leaf.
+		if (v.registrationLeafIndex >= 1n << 36n || (await leaf()) !== r.registeredLeaf) return "refused"
+		const holds =
+			v.registrationLeafIndex === b(r.witnessIndex) && v.registrationLeafIndex === b(r.registeredIndex) && r.rootMatches === true
+		return holds ? "registered" : "read fails"
 	}
 	// The note hashes of the effect that are the output's unique hash at their own index, as a spend's provenance counts.
 	const heldCount = async (r: Row, hashes: bigint[], first: bigint) => {
@@ -470,14 +473,14 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 		const items = (r[k] as Hex[]).map(b)
 		return [...items, ...Array<bigint>(n - items.length).fill(0n)]
 	}
-	// The effect's checks in discovery's order: the output held once, then the S1's nullifiers and exits present.
+	// The effect's checks in discovery's order: the output held once, then the S1's nullifiers present. Its exits are
+	// not checked.
 	async function effectRefusal(r: Row, v: DiscoveredS1): Promise<number> {
 		const within = (items: readonly Hex[], set: bigint[]) => items.every((x) => b(x) !== 0n && set.includes(b(x)))
 		const nullifiers = padded(r, "nullifiers", MAX_NULLIFIERS_PER_TX)
 		const first = nullifiers[0] ?? 0n
 		if (first === 0n || (await heldCount(r, padded(r, "noteHashes", MAX_NOTE_HASHES_PER_TX), first)) !== 1) return 8
-		if (!within(v.requiredNullifiers, nullifiers)) return 4
-		return within(v.exitMessageHashes, padded(r, "exits", MAX_L2_TO_L1_MSGS_PER_TX)) ? 0 : 5
+		return within(v.requiredNullifiers, nullifiers) ? 0 : 4
 	}
 	// Discovery's verdict from the spec's readers, check by check in its order: the first refusal, or 0 when taken.
 	async function discoveryVerdict(r: Row): Promise<number> {
@@ -487,7 +490,9 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 		if (v.siloedNoteHashes.filter((h) => b(h) === b(r.siloedNoteHash)).length !== 1) return 3
 		const effect = await effectRefusal(r, v)
 		if (effect !== 0) return effect
-		if (!(await registeredIn(r, v))) return 6
+		const registration = await registeredIn(r, v)
+		if (registration === "read fails") return 0xff
+		if (registration === "refused") return 6
 		if (!signedUnderKey(v)) return 7
 		return chainRefusal(r, v)
 	}
