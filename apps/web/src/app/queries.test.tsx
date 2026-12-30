@@ -531,6 +531,69 @@ describe("a payee's exits", () => {
 		await waitFor(() => expect(result.current.rows[0]).toEqual(row(9, true)))
 	})
 
+	test.each([
+		["a row it reads before then", true],
+		["a row a failed listing left, read after", false],
+	])("show %s, for a listing that starts before the last one's rows go", async (_, early) => {
+		const { client, calls, shown, again, ended } = listed()
+		await waitFor(() => expect(calls).toHaveLength(1))
+		await ended(0, [row(1)])
+		await again()
+		act(() => calls[1]?.report([row(5)]))
+		await waitFor(() => expect(shown()).toEqual([hash(1), hash(5)]))
+		await act(async () => calls[1]?.fail(new Error("unreachable")))
+		await again()
+		await act(async () => {
+			calls[2]?.end([row(1)])
+			// The list takes the rows within these microtasks, and the next listing starts before the next task.
+			for (let i = 0; i < 20; i++) await Promise.resolve()
+			expect([client.getQueryData(["exits", PAYEE]), client.getQueryData(["exits", PAYEE, "read so far"])]).toEqual([
+				[row(1)],
+				[row(5)],
+			])
+			void client.refetchQueries({ queryKey: ["exits", PAYEE], exact: true })
+			expect(calls).toHaveLength(4)
+			if (early) calls[3]?.report([row(3)])
+		})
+		await new Promise((ok) => setTimeout(ok, 10))
+		if (!early) act(() => calls[3]?.report([row(5)]))
+		await waitFor(() => expect(shown()).toContain(hash(early ? 3 : 5)))
+	})
+
+	test("write nothing for failed reads of transactions shown read, and keep the first rows at once for new exits", async () => {
+		const { calls, shown, again, ended, soFarWrites } = listed()
+		await waitFor(() => expect(calls).toHaveLength(1))
+		await ended(0, rows(0, 8))
+		await again()
+		act(() => {
+			for (let i = 0; i < 8; i++) calls[1]?.report([row(i, true)])
+		})
+		expect(soFarWrites()).toBe(0)
+		act(() => calls[1]?.report([row(100)]))
+		await waitFor(() => expect(shown()).toContain(hash(100)))
+	})
+
+	test("weigh the batches against the rows the screen shows, not the unread rows that read ones replace", async () => {
+		const { calls, shown, again, ended } = listed()
+		await waitFor(() => expect(calls).toHaveLength(1))
+		await ended(
+			0,
+			Array.from({ length: 1_000 }, (_, i) => row(i, true)),
+		)
+		await again()
+		act(() => {
+			for (const r of rows(0, 1_000 + 8 + 504)) calls[1]?.report([r])
+		})
+		await waitFor(() => expect(shown()).toHaveLength(1_512))
+	})
+
+	test("show kept rows at once on a screen that shows none, while every read waits", async () => {
+		const { calls, shown } = listed()
+		await waitFor(() => expect(calls).toHaveLength(1))
+		act(() => calls[0]?.report([row(1)], true))
+		await waitFor(() => expect(shown()).toEqual([hash(1)]))
+	})
+
 	test("write a later listing's rows once when a Refresh joins it", async () => {
 		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 		const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -565,9 +628,16 @@ describe("a payee's exits", () => {
 		act(() => runs[1]?.report([{ rows: [row(3)], kept: false }]))
 		await waitFor(() => expect(shown()).toEqual([hash(1), hash(2), hash(3)]))
 		expect(client.getQueryData(["exits", PAYEE, "read so far"])).toEqual([row(2), row(3)])
-		expect(writes.mock.calls.filter(([key]) => (key as unknown[])[2] === "read so far")).toHaveLength(2)
-		await act(async () => runs[1]?.end([row(1), row(2), row(3)]))
-		await waitFor(() => expect(shown()).toEqual([hash(1), hash(2), hash(3)]))
+		const soFarWrites = () => writes.mock.calls.filter(([key]) => (key as unknown[])[2] === "read so far").length
+		expect(soFarWrites()).toBe(2)
+		// Past the first eight, the rows go out in batches as one listing's do.
+		act(() => {
+			for (const r of rows(4, 21)) runs[1]?.report([{ rows: [r], kept: false }])
+		})
+		expect(client.getQueryData(["exits", PAYEE, "read so far"])).toEqual(rows(2, 16))
+		expect(soFarWrites()).toBe(10)
+		await act(async () => runs[1]?.end(rows(1, 21)))
+		await waitFor(() => expect(shown()).toEqual(rows(1, 21).map((r) => r.key.l2TxHash)))
 		expect(runs).toHaveLength(2)
 	})
 

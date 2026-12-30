@@ -386,12 +386,6 @@ const readSoFar = (p: Address) =>
 		structuralSharing: false,
 	})
 
-/** The rows of `add` that `was` does not hold: two calls joined to one listing hear the same rows. */
-function missing(was: readonly ExitRow[], add: readonly ExitRow[]): ExitRow[] {
-	const held = new Set(was.map(exitKey))
-	return add.filter((r) => !held.has(exitKey(r)))
-}
-
 /** The transactions that `rows` holds read rows of. */
 const readTxs = (rows: readonly ExitRow[]): Set<string> => new Set(rows.filter((r) => !r.key.unread).map((r) => r.key.l2TxHash))
 
@@ -438,45 +432,93 @@ class Batch {
 const NONE: readonly ExitRow[] = []
 
 /**
- * A listing of `p`. It writes to `readSoFar` the rows the screen does not show yet: each of the first `AT_ONCE` new
- * read rows as it comes, as the first reads take the oldest and then the largest exits, and after them those waiting
- * once they reach half of the rows on the screen, so a long list is copied a number of times that grows with its
- * length's logarithm. Read rows of a transaction shown unread are counted on their own, and rows kept from an earlier
- * listing are not counted: they go out with the next write. Once it ends well its data holds every row, and it empties
- * `readSoFar`, the same query it started with, so a listing from before Forget this device empties nothing.
+ * How many rows the screen shows for one payee, kept as a listing writes rows read since: an unread row and a read one of
+ * its transaction from another listing show as the read one, as `shownRows` has them.
+ */
+class Screen {
+	size: number
+	private readonly read: Set<string>
+	private readonly unread = new Map<string, number>()
+	constructor(last: readonly ExitRow[], since: readonly ExitRow[]) {
+		const rows = new Map<string, ExitRow>()
+		shownRows(rows, last, since)
+		this.size = rows.size
+		this.read = new Set([...readTxs(last), ...readTxs(since)])
+		for (const r of rows.values()) if (r.key.unread) this.unread.set(r.key.l2TxHash, (this.unread.get(r.key.l2TxHash) ?? 0) + 1)
+	}
+	/** Whether `r`, written now, would not show: an unread row of a transaction shown read. */
+	hides(r: ExitRow): boolean {
+		return r.key.unread !== undefined && this.read.has(r.key.l2TxHash)
+	}
+	/** Whether `r`, written now, would take the place of unread rows. */
+	mends(r: ExitRow): boolean {
+		return r.key.unread === undefined && this.unread.has(r.key.l2TxHash)
+	}
+	/** `r`, now written to the rows read since. */
+	add(r: ExitRow): void {
+		const tx = r.key.l2TxHash
+		if (this.hides(r)) return
+		if (r.key.unread) {
+			this.unread.set(tx, (this.unread.get(tx) ?? 0) + 1)
+			this.size++
+			return
+		}
+		this.read.add(tx)
+		this.size += 1 - (this.unread.get(tx) ?? 0)
+		this.unread.delete(tx)
+	}
+}
+
+/**
+ * The listing of each `readSoFar` query that started last. Only it writes there and empties it: a Refresh that joins a
+ * running listing first hears all it reported, and a listing that starts as the last one ends keeps that one's rows
+ * until it ends well itself.
+ */
+const latest = new WeakMap<object, object>()
+
+/**
+ * A listing of `p`. It writes to `readSoFar` the rows the screen does not show yet, in three kinds that each write the
+ * first `AT_ONCE` rows as they come and after them those waiting once they reach half of the rows on the screen: rows
+ * read now, as the first reads take the oldest and then the largest exits; read rows that take the place of unread ones;
+ * and rows kept from an earlier listing. So a long list is copied a number of times that grows with its length's
+ * logarithm, and neither of the last two holds back the first. Once it ends well its data holds every row, and it
+ * empties `readSoFar` unless another listing started since or Forget this device cleared it.
  */
 function listing(client: QueryClient, source: DataSource, p: Address): Promise<ExitRow[]> {
 	const { queryKey } = readSoFar(p)
 	const cache = client.getQueryCache()
 	if (!cache.find({ queryKey, exact: true })) client.setQueryData(queryKey, NONE)
-	const own = cache.find({ queryKey, exact: true })
+	const own = cache.find({ queryKey, exact: true }) as object
+	const me = {}
+	latest.set(own, me)
+	const last = () => cache.find({ queryKey, exact: true }) === own && latest.get(own) === me
 	const shownList = () => client.getQueryData<readonly ExitRow[]>(["exits", p]) ?? []
 	const since = () => client.getQueryData(queryKey) ?? NONE
-	const before = [...shownList(), ...since()]
-	const known = new Set(before.map(exitKey))
-	const unread = new Set(before.filter((r) => r.key.unread).map((r) => r.key.l2TxHash))
-	const batches = { read: new Batch(), mended: new Batch() }
+	const screen = new Screen(shownList(), since())
+	const known = new Set([...shownList(), ...since()].map(exitKey))
+	const batches = { read: new Batch(), mended: new Batch(), kept: new Batch() }
 	let waiting: ExitRow[] = []
 	const write = () => {
-		const was = since()
-		const fresh = missing(was, waiting)
+		for (const r of waiting) screen.add(r)
+		client.setQueryData(queryKey, [...since(), ...waiting])
 		waiting = []
 		for (const b of Object.values(batches)) b.flush()
-		if (fresh.length > 0) client.setQueryData(queryKey, [...was, ...fresh])
 	}
+	const kind = (r: ExitRow, kept: boolean) => (kept ? "kept" : screen.mends(r) ? "mended" : "read")
 	const hear = (rows: readonly ExitRow[], kept: boolean) => {
+		if (!last()) return
 		for (const r of newRows(known, rows)) {
+			if (screen.hides(r)) continue
 			waiting.push(r)
-			if (!kept) batches[!r.key.unread && unread.has(r.key.l2TxHash) ? "mended" : "read"].waiting++
+			batches[kind(r, kept)].waiting++
 		}
-		const onScreen = shownList().length + since().length
-		if (Object.values(batches).some((b) => b.due(onScreen))) write()
+		if (Object.values(batches).some((b) => b.due(screen.size))) write()
 	}
 	return source.exits.tickets(p, hear).then((rows) => {
 		// The list takes `rows` in the microtasks after this resolves; emptying `readSoFar` a task later takes the screen
 		// from the rows shown straight to the new list, never through the old list alone.
 		setTimeout(() => {
-			if (cache.find({ queryKey, exact: true }) === own && since().length > 0) client.setQueryData(queryKey, NONE)
+			if (last() && since().length > 0) client.setQueryData(queryKey, NONE)
 		}, 0)
 		return rows
 	})
