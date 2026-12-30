@@ -68,10 +68,16 @@ import {
 import { SpendSends } from "./spend-sends"
 import { TestWallet } from "./wallet"
 
-/** The enclave: a key of the test's own, registered at `LEAF` on `REGISTRY`. */
+/**
+ * The enclave: a key of the test's own, registered at `LEAF` on `REGISTRY`, the last leaf both worlds' anchors hold
+ * (each L1→L2 tree ends at its own registration).
+ */
 const KEY = generatePrivateKey()
 const TEE = privateKeyToAccount(KEY).address
-const LEAF = 41n
+const LEAF = 5n
+/** `KEY`'s `register_signer` leaf for `w`'s link at `index`. */
+const signerLeafAt = async (w: { core: Parameters<typeof registerSignerLeaf>[0] }, index: bigint) =>
+	(await registerSignerLeaf(w.core, Buffer.from(privateKeyToAccount(KEY).publicKey.slice(4), "hex"), index)).toString() as Hex
 const REGISTRY: Hex = "0x7e00000000000000000000000000000000000007"
 const SENT = "sent"
 
@@ -306,12 +312,11 @@ async function sendHarness<W extends RagequitWorld | ScreenedWorld = RagequitWor
 		// The fake prover reads the payload the request carries.
 		createTxExecutionRequestFromPayloadAndFee: async (payload: ExecutionPayload) => payload,
 	})
-	const publicKey = Buffer.from(privateKeyToAccount(KEY).publicKey.slice(4), "hex")
-	const registered = { key: (await registerSignerLeaf(w.core, publicKey, LEAF)).toString() as Hex }
+	const registered = { key: await signerLeafAt(w, LEAF), index: LEAF }
 	const reader = {
 		readContract: async () => {
 			await pass("l1")
-			return [registered.key, LEAF]
+			return [registered.key, registered.index]
 		},
 	}
 	const timer = manualTimer()
@@ -742,6 +747,17 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		const { tx, body } = await h.sealed()
 		const another = await signedS1({ ...body, siloedNoteHashes: [word("0c")] })
 		refused(h, await h.send(await withS1(tx, h.token, another, h.world.w.anchor)), "SPEND_SEND_REFUSED")
+		expect(h.count("simulate")).toBe(0)
+	})
+
+	// Fails if the wallet sends an S1 whose key's registration the request's anchor does not hold yet, which a
+	// recipient's wallet could not find there.
+	it("refuses, before any proof, an S1 registered at the anchor tree's next leaf, and drops the entry", async () => {
+		const h = await sendHarness()
+		const next = LEAF + 1n
+		Object.assign(h.registered, { key: await signerLeafAt(h.world.w, next), index: next })
+		const { payload, entry } = await h.sealed("05", (b) => signedS1(b, KEY, next))
+		refused(h, await h.send(payload), "SPEND_SEND_REFUSED", entry)
 		expect(h.count("simulate")).toBe(0)
 	})
 
