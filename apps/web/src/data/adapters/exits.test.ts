@@ -2,6 +2,7 @@ import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
+import { NO_HUB_TEE } from "@pp/bridge-spec/aztec/hub-address"
 import {
 	type BridgeClient,
 	BridgeClientError,
@@ -25,6 +26,7 @@ import type { AztecDeps } from "./aztec"
 import { type ExitDeps, stackExits } from "./exits"
 import { stackL1 } from "./l1"
 import { handled } from "../../test-utils/handled"
+import { hubStorage } from "../../test-utils/hub-tee"
 
 const A32 = (n: string) => `0x${n.repeat(32)}` as AztecAddress
 const [HUB, TOKEN, FPC, ME] = [A32("08"), A32("09"), A32("0c"), A32("1c")]
@@ -72,8 +74,10 @@ function rig(notes: bigint[] = [40n], over: Partial<ExitDeps> = {}) {
 			getContract: vi.fn(async (a: unknown) => ({ address: a })),
 			getTxReceipt: vi.fn(async (txHash: unknown) => ({ ...mined, txHash })),
 			getNodeInfo: vi.fn(async () => ({ l1ChainId: 31337, rollupVersion: ROLLUP })),
+			getPublicStorageAt: hubStorage(HUB),
 		} as never,
 		current: () => held,
+		hubTee: NO_HUB_TEE,
 	}
 	const gate = { reached: () => {}, open: Promise.resolve(), release: () => {} }
 	const client = {

@@ -233,9 +233,9 @@ export const ragequitS1Module = (t: Pick<PublicTarget, "stack">): string =>
 export const screenedS1Module = (t: Pick<PublicTarget, "stack">): string =>
 	t.stack?.manifest.bridge.signer ? "screened-s1.ts" : "screened-s1.stub.ts"
 
-/** The file `#discovery-pin` names: the wallet's discovery is pinned only where the page seals claims' S1s. */
-export const discoveryPinModule = (t: Pick<PublicTarget, "stack">): string =>
-	t.stack?.manifest.bridge.signer ? "discovery-pin.ts" : "discovery-pin.stub.ts"
+/** The file `#checked-hub` names: the deployment's hub is checked only where the page seals claims' S1s. */
+export const checkedHubModule = (t: Pick<PublicTarget, "stack">): string =>
+	t.stack?.manifest.bridge.signer ? "checked-hub.ts" : "checked-hub.stub.ts"
 
 type Bridge = NonNullable<StackManifest["bridge"]>
 

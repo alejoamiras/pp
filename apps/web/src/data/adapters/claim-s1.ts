@@ -11,9 +11,7 @@ import {
 	type BridgeClient,
 	type BridgeReceipt,
 	type BridgeSession,
-	type DiscoveryPinWallet,
 	parseStackManifest,
-	pinDiscovery,
 	type StackManifest,
 	withOneOutputSeed,
 } from "@pp/bridge-core"
@@ -86,14 +84,6 @@ export interface ClaimSealer {
 	forget(): void
 	/** For `sendThroughWallet`: `staleAnchor`. */
 	unsent(err: unknown, kind: WalletKind): Promise<BridgeFailure | undefined>
-	/**
-	 * The write that pins a wallet's discovery of the token to the link its claims' S1s carry, so the wallet keeps a
-	 * protected note only under such an S1; again for the same link it changes nothing. The link is read here, the
-	 * wallet only by the write.
-	 * @throws BridgeFailure `RPC_INCONSISTENT` or `DEPLOYMENT_MISMATCH` when the link does not derive, any other failure
-	 *   as it is; the write throws `DiscoveryPinError` (a `PinCode`) or the wallet's failure
-	 */
-	pinner(): Promise<(wallet: DiscoveryPinWallet) => Promise<void>>
 	/**
 	 * The page's verdict from every key read here, `ready`'s and each seal's, which are one check, never two at once, and
 	 * from a seal's signing step where the signer was gone or signed with a key the registry does not hold.
@@ -183,7 +173,7 @@ export function asSealFailure(err: unknown): unknown {
 /** `p`, its failure named as `asSealFailure` names it. */
 const asSealing = <T>(p: Promise<T>): Promise<T> => p.catch((err: unknown) => Promise.reject(asSealFailure(err)))
 
-/** A failed read of the pin's link as the page names it: one that did not derive by its code, any other as it is. */
+/** A failed read of the request's link as the page names it: one that did not derive by its code, any other as it is. */
 const asLinkFailure = (err: unknown): unknown => (err instanceof ValidityRequestError ? new BridgeFailure(validityCode(err.code)) : err)
 
 /**
@@ -310,7 +300,6 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 		}
 	}
 
-	const pinLink = () => link().catch((err: unknown) => Promise.reject(asLinkFailure(err)))
 	return {
 		ready: () => asSealing(checked()).then(() => undefined),
 		seal: (c) => asSealing(seal(c)),
@@ -318,10 +307,9 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 		forget: () => kept.clear(),
 		unsent: staleAnchor,
 		watch,
-		pinner: () => pinLink().then((l) => (wallet: DiscoveryPinWallet) => pinDiscovery(wallet, token, l.core)),
 		enclave: {
 			tee: () => asSealing(checked()).then((k) => k.tee),
-			link: pinLink,
+			link: () => link().catch((err: unknown) => Promise.reject(asLinkFailure(err))),
 			signing: () => signingStep(signer, observer),
 			node,
 		},

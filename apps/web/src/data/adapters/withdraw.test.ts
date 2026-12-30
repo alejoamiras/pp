@@ -7,9 +7,11 @@ import { Capsule, ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { OUTPUT_SEED_SLOT, outputSeedCapsule } from "@pp/bridge-core"
 import { tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
+import { NO_HUB_TEE } from "@pp/bridge-spec/aztec/hub-address"
 import type { Address } from "viem"
 import { describe, expect, test, vi } from "vitest"
 import { caughtUp } from "../../test-utils/caught-up"
+import { hubStorage } from "../../test-utils/hub-tee"
 import { withRoot } from "../../test-utils/record"
 import { kitNotMember } from "../../test-utils/wallet-errors"
 import { stageManifest } from "../capabilities"
@@ -116,8 +118,14 @@ function rig(check: LabelCheck = ACTIVE, wrong?: Exit) {
 			hasExecutionSucceeded: () => true,
 		})),
 		getNodeInfo: vi.fn(async () => ({ l1ChainId: 31337, rollupVersion: 5 })),
+		getPublicStorageAt: hubStorage(HUB),
 	}
-	const aztec: AztecDeps = { deployment: { hub: HUB, token: TOKEN, chainId: 31337 }, node: node as never, current: () => live }
+	const aztec: AztecDeps = {
+		deployment: { hub: HUB, token: TOKEN, chainId: 31337 },
+		node: node as never,
+		current: () => live,
+		hubTee: NO_HUB_TEE,
+	}
 	const allowList = {
 		current: vi.fn<AllowListPort["current"]>(async () => ({
 			record: withRoot({ sequence: 1n, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n }),

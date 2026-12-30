@@ -2,6 +2,7 @@ import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
+import { NO_HUB_TEE } from "@pp/bridge-spec/aztec/hub-address"
 import {
 	type BatchItem,
 	type BridgeClient,
@@ -28,6 +29,7 @@ import type { AztecDeps } from "./aztec"
 import type { ClaimSealer } from "./claim-s1"
 import type { DelegatingProver } from "./prover"
 import { type PageStorage, type SessionDeps, stackSessions } from "./session"
+import { hubStorage } from "../../test-utils/hub-tee"
 import { QUIET_WATCH } from "../../test-utils/signer"
 
 const A20 = (n: string) => `0x${n.repeat(20)}` as Address
@@ -133,8 +135,10 @@ async function rig(sealer?: ClaimSealer) {
 			getContract: async (a: unknown) => ({ address: a }),
 			getTxReceipt: async (txHash: unknown) => ({ ...mined, txHash }),
 			getNodeInfo: async () => ({ l1ChainId: 31337, rollupVersion: 5 }),
+			getPublicStorageAt: hubStorage(HUB),
 		} as never,
 		current: () => held,
+		hubTee: NO_HUB_TEE,
 	}
 	/** As bridge-core builds a claim: unpaid, with an output seed of its own for the token. */
 	const claimPart = (n: bigint) =>
@@ -341,7 +345,6 @@ describe("the stack session's batches", () => {
 			landed: vi.fn(),
 			forget: vi.fn(),
 			unsent: vi.fn(async () => undefined),
-			pinner: vi.fn(),
 			watch: QUIET_WATCH,
 		}
 		const r = await rig(sealer)
@@ -364,7 +367,6 @@ describe("the stack session's batches", () => {
 			landed: vi.fn(),
 			forget: vi.fn(),
 			unsent: vi.fn(),
-			pinner: vi.fn(),
 			watch: QUIET_WATCH,
 		}
 		const r = await rig(sealer)

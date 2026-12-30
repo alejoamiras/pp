@@ -18,6 +18,7 @@ import {
 import type { ValidityLink } from "@pp/bridge-core/validity-request"
 import { SealSpendResultSchema, SpendIntentV1Schema } from "@pp/bridge-core/wallet-schema"
 import { aspLeaf, buildLeanImt, combineRoots } from "@pp/bridge-spec"
+import { NO_HUB_TEE } from "@pp/bridge-spec/aztec/hub-address"
 import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
 import { type LabelState, pathFor, SPEND_WINDOW } from "@pp/label-paths"
 import type { Hex } from "viem"
@@ -36,6 +37,7 @@ import {
 	TRUST,
 	WINDOW,
 } from "../../test-utils/asp-record"
+import { hubStorage } from "../../test-utils/hub-tee"
 import { virtualTimer } from "../../test-utils/timer"
 import { type CapabilityTargets, stageManifest } from "../capabilities"
 import { AllowListError, codeOf, messageOf, NothingSent } from "../errors"
@@ -244,8 +246,9 @@ function rig(o: RigOptions = {}) {
 			sealer,
 			aztec: {
 				deployment: { hub: TARGETS.hub, token: TARGETS.token, chainId: 31337 },
-				node: node as never,
+				node: { ...node, getPublicStorageAt: hubStorage(TARGETS.hub, node.getPublicStorageAt) } as never,
 				current: log("epoch", held),
+				hubTee: NO_HUB_TEE,
 			},
 			targets: TARGETS,
 			notes: log("notes", async (_from: AztecAddress, label: bigint) => o.notesOf?.(label) ?? o.notes ?? [SEND.amount]),

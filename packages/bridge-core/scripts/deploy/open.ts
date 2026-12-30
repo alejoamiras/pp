@@ -36,7 +36,7 @@ import { type ClientTiming, clientTiming, LOCAL_TIMING } from "../../src/client/
 import { PORTAL_FACTORY_ABI } from "../../src/factory-abi"
 import { assertGenerationBindings, rollupEndpointsOf } from "../../src/generation-bindings"
 import { hubBindingAt, hubPortalAt } from "../../src/hub-l2"
-import { artifactClassIds, deriveHub, NO_ASP_REGISTRY, registryClassId } from "../generation"
+import { artifactClassIds, deriveHub, type HubTee, NO_ASP_REGISTRY, registryClassId } from "../generation"
 import { assertV1Hub } from "./v1-hub"
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
@@ -96,6 +96,8 @@ export interface OpenContext {
 		rollup: ExpectedRollup
 		/** The deploy's enclave registry input; absent, the implementation's need only hold code. */
 		teeRegistry?: Address
+		/** The TEE pair the hub was deployed with, both zero for an unchecked hub; its address commits to it. */
+		hubTee: HubTee
 		registryRoles?: RegistryRoles
 		/** The ASP key and window fixed before the deploy, which the recorded arguments must carry. */
 		asp?: AspTrust | undefined
@@ -168,9 +170,12 @@ async function checkLocked(c: OpenContext, check: string, instance: Hex): Promis
 	if (fault) throw new OpenRefusedError(check, fault)
 }
 
-/** The hub is salted with its factory and takes the registry and token class as constructor arguments. */
+/** The hub is salted with its factory and takes the token class, the registry and its TEE pair as constructor arguments. */
 async function checkHub(c: OpenContext, tokenClassId: string): Promise<void> {
-	same("hub address", (await deriveHub(tokenClassId, c.factory, c.registry)).address.toString(), c.hub)
+	const tee = c.expected.hubTee
+	if (BigInt(tee.teeRegistry) !== 0n && c.expected.teeRegistry !== undefined)
+		same("hub TEE registry", tee.teeRegistry, c.expected.teeRegistry)
+	same("hub address", (await deriveHub(tokenClassId, c.factory, c.registry, tee)).address.toString(), c.hub)
 	await assertV1Hub(c.node, AztecAddress.fromStringUnsafe(c.hub), tokenBridgeHubArtifact)
 	await checkLocked(c, "hub class lock", c.hub)
 }

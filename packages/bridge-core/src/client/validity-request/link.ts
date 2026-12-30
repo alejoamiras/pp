@@ -14,8 +14,11 @@ import type { StackManifest } from "../../stack-manifest"
 import { fail } from "./errors"
 import { isField, isLeafIndex, WORD } from "./ranges"
 
-/** `TokenBridgeHub`'s `constructor(ContractClassId, EthAddress, AztecAddress)`; a test pins it to the artifact. */
-export const HUB_CONSTRUCTOR = FunctionSelector.fromString("0x88522613")
+/**
+ * `TokenBridgeHub`'s `constructor(ContractClassId, EthAddress, AztecAddress, EthAddress, AztecAddress)`; a test pins it
+ * to the artifact.
+ */
+export const HUB_CONSTRUCTOR = FunctionSelector.fromString("0xb79b34bd")
 /**
  * `AspRootRegistry`'s `constructor(AztecAddress, AztecAddress, AztecAddress, EthAddress, u32)`; a test pins it to the
  * artifact.
@@ -72,9 +75,17 @@ async function preimageOf(instance: ContractInstanceWithAddress, selector: Funct
 	}
 }
 
-/** The hub's constructor arguments as `HUB_CONSTRUCTOR` takes them, which the hub's initialization hash commits to. */
-export function hubConstructorArgs(tokenClassId: Fr, factory: string, registry: AztecAddress): Fr[] {
-	return [tokenClassId, new Fr(BigInt(factory)), registry.toField()]
+/**
+ * The hub's constructor arguments as `HUB_CONSTRUCTOR` takes them, which the hub's initialization hash commits to: a
+ * checked hub's TEE registry and L2 recipient are the link's, an unchecked hub's are zero.
+ */
+export function hubConstructorArgs(
+	tokenClassId: Fr,
+	factory: string,
+	registry: AztecAddress,
+	tee: { teeRegistry: string; teeL2Recipient: string },
+): Fr[] {
+	return [tokenClassId, new Fr(BigInt(factory)), registry.toField(), new Fr(BigInt(tee.teeRegistry)), new Fr(BigInt(tee.teeL2Recipient))]
 }
 
 /** What the registry's constructor took, as a deploy records it once the registry takes the ASP key and window. */
@@ -90,7 +101,7 @@ export function aspRegistryArgs(r: AspRegistryArgs): Fr[] {
  * The link of every validity request on `c.manifest`'s deployment. `core` is the manifest's, with the pinned enclave
  * registry and its Aztec recipient. The factory's registration of the pool's asset, read on L1, gives the token's
  * words and the register message. The hub's preimage takes the token's class from the node's token instance and the
- * factory and ASP registry from the manifest; the ASP registry's takes the constructor arguments the manifest recorded
+ * factory, ASP registry and TEE pin from the manifest; the ASP registry's takes the constructor arguments the manifest recorded
  * at deploy (`registryArgs`), never its current roles. A record without the ASP key and window is incomplete: it is
  * from before the registry took them, and the policy binds no registry without them. Each preimage is checked against
  * the node's instance, which must derive its own address, so a wrong argument fails here, not in the enclave.
@@ -108,7 +119,8 @@ export async function validityLinkOf(c: ValidityLinkContext): Promise<ValidityLi
 		AztecAddress,
 	]
 	const tokenClassId = (await instanceAt(c, token)).originalContractClassId
-	const hubArgs = hubConstructorArgs(tokenClassId, b.factory, registry)
+	// A hub deployed without this pin's pair is not this link's, and its preimage fails.
+	const hubArgs = hubConstructorArgs(tokenClassId, b.factory, registry, { teeRegistry: b.teeRegistry, teeL2Recipient: b.teeL2Recipient })
 	const hubPreimage = await preimageOf(await instanceAt(c, hub), HUB_CONSTRUCTOR, hubArgs)
 	const registryArgs = aspRegistryArgs({ ...r, aspSigner: r.aspSigner, aspWindowSec: r.aspWindowSec })
 	const aspRegistryPreimage = await preimageOf(await instanceAt(c, registry), ASP_REGISTRY_CONSTRUCTOR, registryArgs)

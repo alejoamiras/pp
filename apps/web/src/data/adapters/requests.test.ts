@@ -2,6 +2,7 @@ import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
+import { NO_HUB_TEE } from "@pp/bridge-spec/aztec/hub-address"
 import { siloedRequestCompletion } from "@pp/bridge-spec/birth"
 import { noteCommitment } from "@pp/bridge-spec/note-commitment"
 import { BIRTH_INTAKE_SLOT } from "@pp/label-paths"
@@ -19,6 +20,7 @@ import { HISTORY_BUDGET_MS, MAX_PAID_PAGES, STATUS_WINDOW } from "./request-stat
 import { stackRequests } from "./requests"
 import { LEAN_TOKEN_MESSAGES as M, sdkFailure } from "../../test-utils/wallet-errors"
 import { handled } from "../../test-utils/handled"
+import { hubStorage } from "../../test-utils/hub-tee"
 
 /** The token's `RequestPaid` logs in chain order (each paying 1 unless it says), and the most a page holds (the node's cap). */
 type PaidLog = { commitment: bigint; block: number; tx?: number; log?: number; amount?: unknown }[]
@@ -193,7 +195,13 @@ function rig(o: { grant?: HeldWallet["grant"]; publicBalance?: bigint; tips?: Ti
 	const reconnect = () => {
 		connected = { ...held, wallet: { ...wallet } as unknown as Wallet }
 	}
-	const aztec: AztecDeps = { deployment: { hub: HUB, token: TOKEN, chainId: 31337 }, node: node as never, current: () => connected }
+	const aztec: AztecDeps = {
+		deployment: { hub: HUB, token: TOKEN, chainId: 31337 },
+		// The hub's reads answer an unchecked hub, so `node.getPublicStorageAt` sees only the registry's.
+		node: { ...node, getPublicStorageAt: hubStorage(HUB, node.getPublicStorageAt) } as never,
+		current: () => connected,
+		hubTee: NO_HUB_TEE,
+	}
 	const requests = stackRequests({
 		aztec,
 		sponsoredFpc: FPC,

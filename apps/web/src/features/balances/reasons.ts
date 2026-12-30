@@ -1,7 +1,7 @@
 import { useApp, useSignerVerdict } from "../../app/context"
 import type { AztecAction } from "../../data/capabilities"
 import { grantNeeds, pageOffers, sendNeedsSpendWallet } from "../../data/capabilities"
-import { messageOf, pageMessageOf, pinCodeOf } from "../../data/errors"
+import { pageMessageOf } from "../../data/errors"
 import { type LabelView, labelOpen } from "../../data/labels"
 import type { TxAction } from "../../data/tx"
 import { signerReason } from "../bridge/SignerStop"
@@ -12,12 +12,6 @@ import { signerReason } from "../bridge/SignerStop"
  */
 export const WALLET_READ_FAILED =
 	"Check that your Aztec wallet is open and unlocked. The page reads again by itself and shows them once your wallet answers, or try again now."
-
-/** A failed read's words when the wallet's discovery pin failed it, which no retry mends; `undefined` for any other. */
-export function pinFailure(error: unknown): string | undefined {
-	const code = pinCodeOf(error)
-	return code === null ? undefined : messageOf(code)
-}
 
 /**
  * Why an Aztec action is closed, first reason first: for the ragequit and Send, which go through the enclave signer

@@ -23,13 +23,13 @@ export interface CapabilityTargets {
 	 * its ragequit's and its private send's.
 	 */
 	readonly claimS1?: boolean
-	/** The wallet's discovery is pinned to S1s: the pin's scopes, and the actions refused for it. */
-	readonly pin?: PinPolicy
+	/** The hub is checked, so the token's discovery stores a protected output only under an S1: the actions refused for it. */
+	readonly checkedHub?: CheckedHubPolicy
 	/** The build bundles no exit co-signer, so no exit could settle: each is refused before any wallet request. */
 	readonly noExitCosigner?: true
 }
 
-/** Why the build refuses an action before any wallet request: its pinned discovery, or no exit co-signer. */
+/** Why the build refuses an action before any wallet request: its checked hub, or no exit co-signer. */
 export type BuildRefusal = BuildCode
 
 const BUILD_REFUSALS: Record<BuildRefusal, true> = { EXITS_UNAVAILABLE: true, UNSIGNED_OUTPUTS: true, REQUESTS_UNPAYABLE: true }
@@ -38,14 +38,12 @@ const BUILD_REFUSALS: Record<BuildRefusal, true> = { EXITS_UNAVAILABLE: true, UN
 export const isBuildRefusal = (code: string): code is BuildRefusal => Object.hasOwn(BUILD_REFUSALS, code)
 
 /**
- * A pinned deployment's rules, from `#discovery-pin`. Pinned, the wallet stores a protected output only under an S1 of
- * the pinned link, so a send whose transaction publishes none is refused: its outputs would never show.
+ * A checked hub's rules, from `#checked-hub`. Its token's discovery stores a protected output only under an S1 of the
+ * link the hub names, so a send whose transaction publishes none is refused: its outputs would never show.
  */
-export interface PinPolicy {
+export interface CheckedHubPolicy {
 	/** In this policy and in no build without one: the bundle check's positive control. */
 	readonly marker: string
-	/** The token's utility functions that write and read the pin; the connect request asks for both. */
-	readonly functions: readonly string[]
 	readonly refused: Readonly<Partial<Record<AztecAction, BuildRefusal>>>
 }
 
@@ -144,7 +142,7 @@ const EMIT_S1 = "emit_validity"
 /** The sends whose transaction publishes an S1 where claims publish one. */
 const WITH_S1: ReadonlySet<AztecAction> = new Set(["claim", "ragequit", "transferPrivate", "transferLabels"])
 
-/** The private sends a pin lets out only where the wallet seals them, which needs claims that publish an S1. */
+/** The private sends a checked hub lets out only where the wallet seals them, which needs claims that publish an S1. */
 const SEALED_SENDS: ReadonlySet<AztecAction> = new Set(["transferPrivate", "transferLabels"])
 
 /** The token calls `action`'s send adds beside its own: `emit_validity` for one of `WITH_S1` where claims publish an S1. */
@@ -156,22 +154,22 @@ export const inStage = (action: AztecAction, stage: Stage): boolean => STAGE_ORD
 const EXITS: ReadonlySet<AztecAction> = new Set(["ragequit", "exitPublic", "exitPrivate", "exitPrivatePair"])
 
 /**
- * Why the build refuses `action` outright, whatever the wallet grants; `undefined` when it does not. A pin lets a
- * private send out only where the wallet seals it, which needs claims that publish an S1.
+ * Why the build refuses `action` outright, whatever the wallet grants; `undefined` when it does not. A checked hub lets
+ * a private send out only where the wallet seals it, which needs claims that publish an S1.
  */
 export const buildRefusal = (
 	action: AztecAction,
-	t: Pick<CapabilityTargets, "pin" | "noExitCosigner" | "claimS1">,
+	t: Pick<CapabilityTargets, "checkedHub" | "noExitCosigner" | "claimS1">,
 ): BuildRefusal | undefined =>
-	t.pin?.refused[action] ??
-	(SEALED_SENDS.has(action) && t.pin && t.claimS1 !== true ? "UNSIGNED_OUTPUTS" : undefined) ??
+	t.checkedHub?.refused[action] ??
+	(SEALED_SENDS.has(action) && t.checkedHub && t.claimS1 !== true ? "UNSIGNED_OUTPUTS" : undefined) ??
 	(t.noExitCosigner && EXITS.has(action) ? "EXITS_UNAVAILABLE" : undefined)
 
 /**
- * Which spends a label's allow-list state opens the build offers: a pin refuses Unshield, and Send unless the wallet
- * seals it under the ASP's signed record.
+ * Which spends a label's allow-list state opens the build offers: a checked hub refuses Unshield, and Send unless the
+ * wallet seals it under the ASP's signed record.
  */
-export const labelSpendsOf = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner" | "claimS1">): LabelSpends => ({
+export const labelSpendsOf = (t: Pick<CapabilityTargets, "checkedHub" | "noExitCosigner" | "claimS1">): LabelSpends => ({
 	send: buildRefusal("transferPrivate", t) === undefined,
 	unshield: buildRefusal("unshield", t) === undefined,
 })
@@ -180,11 +178,11 @@ export const labelSpendsOf = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner
  * Whether the build's private send goes out only through a wallet that builds and seals each of its transactions
  * (`sealSpendRequest`): where its claims publish an S1.
  */
-export const sendNeedsSpendWallet = (t: Pick<CapabilityTargets, "claimS1" | "pin" | "noExitCosigner">): boolean =>
+export const sendNeedsSpendWallet = (t: Pick<CapabilityTargets, "claimS1" | "checkedHub" | "noExitCosigner">): boolean =>
 	t.claimS1 === true && labelSpendsOf(t).send
 
 /** What the build's page offers of the actions its sentences name (`pageMessageOf`). */
-export const pageOffers = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner" | "claimS1">): PageOffers => ({
+export const pageOffers = (t: Pick<CapabilityTargets, "checkedHub" | "noExitCosigner" | "claimS1">): PageOffers => ({
 	exits: offersExits(t),
 	ragequit: offersRagequit(t),
 	...labelSpendsOf(t),
@@ -199,29 +197,31 @@ export const grantNeeds = (action: AztecAction): readonly AztecAction[] =>
 	action === "openRequest" ? ["openRequest", "requestCodes"] : [action]
 
 /**
- * Whether the build offers the withdrawals, public and private: refused together, by its pin or for want of an exit
- * co-signer, never one by one. The ragequit is `offersRagequit`'s.
+ * Whether the build offers the withdrawals, public and private: refused together, by its checked hub or for want of an
+ * exit co-signer, never one by one. The ragequit is `offersRagequit`'s.
  */
-export const offersExits = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): boolean => buildRefusal("exitPublic", t) === undefined
+export const offersExits = (t: Pick<CapabilityTargets, "checkedHub" | "noExitCosigner">): boolean =>
+	buildRefusal("exitPublic", t) === undefined
 
-/** Whether the build offers the ragequit: a pin that refuses the withdrawals can still let it through. */
-export const offersRagequit = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): boolean => buildRefusal("ragequit", t) === undefined
+/** Whether the build offers the ragequit: a checked hub that refuses the withdrawals can still let it through. */
+export const offersRagequit = (t: Pick<CapabilityTargets, "checkedHub" | "noExitCosigner">): boolean =>
+	buildRefusal("ragequit", t) === undefined
 
 /**
  * Whether the build's ragequit goes out only through a wallet that builds and seals it (`sealSpendRequest`), from an
  * account the wallet holds for the bridge: where its claims publish an S1.
  */
-export const ragequitNeedsSpendWallet = (t: Pick<CapabilityTargets, "claimS1" | "pin" | "noExitCosigner">): boolean =>
+export const ragequitNeedsSpendWallet = (t: Pick<CapabilityTargets, "claimS1" | "checkedHub" | "noExitCosigner">): boolean =>
 	t.claimS1 === true && offersRagequit(t)
 
 /** Whether the build collects exits on Ethereum: wherever it offers one, since every exit it offers settles there. */
-export const offersCollect = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): boolean => offersExits(t) || offersRagequit(t)
+export const offersCollect = (t: Pick<CapabilityTargets, "checkedHub" | "noExitCosigner">): boolean => offersExits(t) || offersRagequit(t)
 
 /**
  * Whether the build's collects wait until Ethereum has finalized each exit's proof: where its claims publish an S1, its
  * co-signer is the enclave signer's policy, which co-signs only an archive L1 has finalized.
  */
-export const collectsAfterFinality = (t: Pick<CapabilityTargets, "claimS1" | "pin" | "noExitCosigner">): boolean =>
+export const collectsAfterFinality = (t: Pick<CapabilityTargets, "claimS1" | "checkedHub" | "noExitCosigner">): boolean =>
 	t.claimS1 === true && offersCollect(t)
 
 function actionsOf(stage: Stage): AztecAction[] {
@@ -262,14 +262,9 @@ function scopesIn(bucket: ScopeBucket, stage: Stage, t: CapabilityTargets): Func
 		if (kind === "send")
 			out.push(...ridersOf(a, t).filter((r) => !out.some((s) => s.contract === r.contract && s.function === r.function)))
 	}
-	if (bucket === "simulation.utilities") out.push(...(t.pin?.functions ?? []).map((f) => ({ contract: t.token, function: f })))
-	else out.push({ contract: t.sponsoredFpc, function: SPONSOR })
+	if (bucket !== "simulation.utilities") out.push({ contract: t.sponsoredFpc, function: SPONSOR })
 	return out
 }
-
-/** The scope keys the discovery pin's calls need, each as `scopeKey`; none where nothing is pinned. */
-export const pinScopes = (t: Pick<CapabilityTargets, "token" | "pin">): string[] =>
-	(t.pin?.functions ?? []).map((f) => scopeKey("simulation.utilities", t.token, f))
 
 /** The request a wallet sees at connect for `stage`. */
 export function stageManifest(stage: Stage, t: CapabilityTargets): Manifest {

@@ -9,7 +9,7 @@
 import type { ContractInstanceWithAddress } from "@aztec-labs/aztec.js/contracts"
 import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
-import { hubInstance } from "@pp/bridge-spec/aztec/hub-address"
+import { hubInstance, NO_HUB_TEE } from "@pp/bridge-spec/aztec/hub-address"
 import type { TestnetDeployment } from "./schema.ts"
 
 type Pinned = Pick<Required<TestnetDeployment>, "bridge" | "expected">
@@ -24,12 +24,13 @@ export function treeTokenClassId(): Promise<string> {
 	return tokenClass
 }
 
-/** The hub this tree's classes derive for `bridge`'s factory and registry. */
+/** The hub this tree's classes derive for `bridge`'s factory and registry: unchecked, as every testnet hub is deployed. */
 export async function treeHub(bridge: Pick<Pinned["bridge"], "factory" | "registry">): Promise<ContractInstanceWithAddress> {
 	return hubInstance(tokenBridgeHubArtifact, {
 		tokenClassId: await treeTokenClassId(),
 		factory: bridge.factory,
 		registry: bridge.registry,
+		...NO_HUB_TEE,
 	})
 }
 

@@ -71,9 +71,9 @@ const registryWith = (r: ValidityRequestV1, change: Partial<InstancePreimage>): 
 /** `r` under a registry deployed with the ASP key `signer` and window `window`, and its hub rehomed to name it. */
 async function underRegistry(r: ValidityRequestV1, signer: bigint, window: bigint): Promise<ValidityRequestV1> {
 	const preimage = { ...r.proof.aspRegistryPreimage, constructorArgs: registryArgs(new Fr(signer), new Fr(window)) }
-	const [tokenClass, factory] = r.proof.hubPreimage.constructorArgs as [Fr, Fr]
+	const [tokenClass, factory, , teeRegistry, teeL2Recipient] = r.proof.hubPreimage.constructorArgs as [Fr, Fr, Fr, Fr, Fr]
 	const registry = await preimageAddress(ASP_REGISTRY_CONSTRUCTOR, preimage)
-	const moved = await rehomed(r, { constructorArgs: [tokenClass, factory, registry.toField()] })
+	const moved = await rehomed(r, { constructorArgs: [tokenClass, factory, registry.toField(), teeRegistry, teeL2Recipient] })
 	return registryWith(moved, preimage)
 }
 
@@ -160,6 +160,12 @@ describe("checkValidity, claims", () => {
 			payee: "0x00000000000000000000000000000000000000ee" as Hex,
 			parts: [{ label: c0.label, amount: 1n }],
 		}
+		/** The hub's arguments with its TEE registry and recipient each XORed with the given bit. */
+		const withTee = (registryBit: bigint, recipientBit: bigint) => [
+			...w.hubArgs.slice(0, 3),
+			new Fr(w.hubArgs[3]!.toBigInt() ^ registryBit),
+			new Fr(w.hubArgs[4]!.toBigInt() ^ recipientBit),
+		]
 		const hubWith = (change: Partial<InstancePreimage>): ValidityRequestV1 => ({
 			...r,
 			proof: { ...r.proof, hubPreimage: { ...preimage, ...change } },
@@ -182,14 +188,26 @@ describe("checkValidity, claims", () => {
 			],
 			[
 				"a factory word past an L1 address, under the hub it derives",
-				await rehomed(r, { constructorArgs: [w.hubArgs[0]!, new Fr(factory.toBigInt() + (1n << 160n)), w.hubArgs[2]!] }),
+				await rehomed(r, { constructorArgs: [w.hubArgs[0]!, new Fr(factory.toBigInt() + (1n << 160n)), ...w.hubArgs.slice(2)] }),
+				"S1_LINK_HUB",
+			],
+			// Each under the hub its preimage derives, so only the pair the hub holds differs from the core's.
+			["a hub holding another TEE registry", await rehomed(r, { constructorArgs: withTee(1n, 0n) }), "S1_LINK_HUB"],
+			["a hub holding another TEE recipient", await rehomed(r, { constructorArgs: withTee(0n, 1n) }), "S1_LINK_HUB"],
+			[
+				"a hub holding no TEE pair",
+				await rehomed(r, { constructorArgs: [...w.hubArgs.slice(0, 3), Fr.ZERO, Fr.ZERO] }),
 				"S1_LINK_HUB",
 			],
 			["a hub preimage by another deployer", hubWith({ deployer: other }), "S1_LINK_HUB"],
 			["a hub preimage of another class", hubWith({ contractClassId: new Fr(0xc1a55n) }), "S1_LINK_HUB"],
 			["a hub preimage under other keys", hubWith({ publicKeys: await PublicKeys.random() }), "S1_LINK_HUB"],
-			["a hub for another token class", hubWith({ constructorArgs: [new Fr(1n), factory, w.hubArgs[2]!] }), "S1_LINK_HUB"],
-			["a hub for another registry", hubWith({ constructorArgs: [w.hubArgs[0]!, factory, new Fr(1n)] }), "S1_LINK_HUB"],
+			["a hub for another token class", hubWith({ constructorArgs: [new Fr(1n), ...w.hubArgs.slice(1)] }), "S1_LINK_HUB"],
+			[
+				"a hub for another registry",
+				hubWith({ constructorArgs: [w.hubArgs[0]!, factory, new Fr(1n), ...w.hubArgs.slice(3)] }),
+				"S1_LINK_HUB",
+			],
 			["a registry preimage under another salt", registryWith(r, { salt: new Fr(7n) }), "S1_LINK_REGISTRY"],
 			["another chain", { ...r, core: { ...r.core, chainId: 1n } }, "S1_LINK_REGISTER"],
 			["another rollup", { ...r, core: { ...r.core, rollupVersion: 2n } }, "S1_LINK_REGISTER"],

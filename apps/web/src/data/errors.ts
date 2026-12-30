@@ -23,7 +23,6 @@ export type AppCode =
 	| CollectCode
 	| AspRecordCode
 	| BuildCode
-	| PinCode
 	| "NOT_GRANTED"
 	| "SPONSOR_EMPTY"
 	| "AZTEC_NOT_CONNECTED"
@@ -138,26 +137,8 @@ export type AspRecordCode =
 /** The page's code for the wallet's refusal `r` of a spend. */
 export const spendRefusalCode = (r: SpendWalletRefusal): SpendCode => (r === "DEPLOYMENT_MISMATCH" ? "WALLET_DEPLOYMENT_MISMATCH" : r)
 
-/** An action the build refuses before any wallet request (`BuildRefusal`): it bundles no exit co-signer, or pins S1s. */
+/** An action the build refuses before any wallet request (`BuildRefusal`): it bundles no exit co-signer, or its hub is checked. */
 export type BuildCode = "EXITS_UNAVAILABLE" | "UNSIGNED_OUTPUTS" | "REQUESTS_UNPAYABLE"
-
-/**
- * The failures of the wallet's discovery pin to S1s (bridge-core's `DiscoveryPinFailure`). Pinning builds run on the
- * local chain alone, as the manifest's signer rule requires, so their copy speaks of a local network.
- */
-export type PinCode = "SYNCED_BEFORE_PIN" | "PIN_DIFFERS" | "PIN_NOT_READ_BACK"
-
-/** The pin's failures a read can meet: the wallet's state, which only clearing its data or reloading mends. */
-const PIN_FAILURES: ReadonlySet<string> = new Set<PinCode>(["SYNCED_BEFORE_PIN", "PIN_DIFFERS", "PIN_NOT_READ_BACK"])
-
-/** The pin's failure that failed `err`, or `null` when the wallet's discovery pin did not. */
-export function pinCodeOf(err: unknown): PinCode | null {
-	const code = codeOf(err)
-	return code !== null && PIN_FAILURES.has(code) ? (code as PinCode) : null
-}
-
-/** Whether the wallet's discovery pin failed `err`, so no retry or read on its own can mend it. */
-export const isPinFailure = (err: unknown): boolean => pinCodeOf(err) !== null
 
 /** Why a deposit was refused before any wallet prompt, or stopped at one of its steps. */
 export type DepositCode =
@@ -345,12 +326,6 @@ const MESSAGES: Record<UiCode, string> = {
 		"Requesting a payment isn't available on this page, and nothing was sent: a request is paid from a public balance, and this page offers no way to fund one.",
 	UNSIGNED_OUTPUTS:
 		"On this build your Aztec wallet keeps only private notes the bridge's enclave signed for, and this send would make private notes it has not signed, which your wallet would not show. Nothing was sent, and your notes stay as they are.",
-	SYNCED_BEFORE_PIN:
-		"Your Aztec wallet read this token on this local network before the bridge's enclave check was set, so the page uses nothing of it, and nothing was sent. Clear this wallet's data for the local network, then connect again.",
-	PIN_DIFFERS:
-		"Your Aztec wallet already checks this token against another enclave than this page's, so the page uses nothing of it, and nothing was sent. Clear this wallet's data for the local network, then connect again.",
-	PIN_NOT_READ_BACK:
-		"The page could not confirm that your Aztec wallet kept the bridge's enclave check it set, so it uses nothing of the wallet's notes for this token, and nothing was sent. Reload the page and connect again.",
 	NOT_GRANTED: "Your Aztec wallet did not allow this action. Connect again and allow it.",
 	SPONSOR_EMPTY: "The fee sponsor is out of funds right now, so this was not sent. Try again later.",
 	AZTEC_NOT_CONNECTED: "Connect your Aztec wallet first.",

@@ -3,7 +3,7 @@ import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import type { Address, Hex } from "viem"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { RECOVERY_PLAIN, RECOVERY_PRECISE, RECOVERY_PRECISE_NO_EXITS } from "../../app/copy"
-import { PIN_POLICY } from "../../data/adapters/discovery-pin"
+import { CHECKED_HUB } from "../../data/adapters/checked-hub"
 import { BridgeFailure, messageOf } from "../../data/errors"
 import { CONNECT_GRANT } from "./ConnectDialog"
 import { NETWORK_UNKNOWN, SIGNED_NOT_OPENED } from "./EthereumSignIn"
@@ -409,14 +409,14 @@ describe("the shell", () => {
 			refused: ["Leave to Ethereum (ragequit)", "Withdraw to Ethereum"],
 		},
 		{
-			build: "a pin, with claims that publish no S1",
-			b: { pin: PIN_POLICY },
+			build: "a checked hub, with claims that publish no S1",
+			b: { checkedHub: CHECKED_HUB },
 			refused: ["Send privately", "Send from several labels", "Unshield", "Withdraw to Ethereum", "Request a payment"],
 		},
 		// A send from several labels goes out sealed here, though the pair it never uses stays refused.
 		{
-			build: "a pin, with claims that publish an S1",
-			b: { pin: PIN_POLICY, claimS1: true as const },
+			build: "a checked hub, with claims that publish an S1",
+			b: { checkedHub: CHECKED_HUB, claimS1: true as const },
 			refused: ["Unshield", "Withdraw to Ethereum", "Request a payment"],
 		},
 	])("Details on a page with $build lists the build's refusals apart from what the wallet allows", async ({ b, refused }) => {
@@ -452,7 +452,7 @@ describe("the shell", () => {
 	// Fails if a page whose ragequit only a wallet that builds spend requests can make shows, on the page or in Details, a
 	// recovery sentence that leaves that wallet and the account it needs unsaid.
 	test("a page whose wallet builds its ragequit names that wallet and the account in both recovery sentences", async () => {
-		const app = renderApp({ build: { pin: PIN_POLICY, claimS1: true } })
+		const app = renderApp({ build: { checkedHub: CHECKED_HUB, claimS1: true } })
 		const needs = /a wallet that builds spend requests.*added (to it )?for the bridge/
 		expect(screen.getByText(/^You can leave from any device/).textContent).toMatch(needs)
 		await connectAztec(app.user)

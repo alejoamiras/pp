@@ -316,19 +316,15 @@ async function prove(c: Ctx, a: Attempt): Promise<Proved> {
 	return proved
 }
 
-/** Whether a spend waits on `beforeSpend`; with neither a sealer nor a pin, nothing is awaited before the take. */
-const checksBeforeSpend = (c: Ctx): boolean => c.sealer !== undefined || c.deps.aztec.pin !== undefined
-
 /**
  * Before anything is spent, whatever the client's preflight recorded: where claims need the enclave's S1, checks the
- * signer, since one that refuses this page would refuse the claim the spend pays for; then, where discovery is pinned,
- * pins the spend's wallet on connection `a.epoch`, a cached registration once the preflight pinned it. Called only for
- * proofs the spend would take, and before any is taken, so a failure, or a connection replaced while it ran, spends
- * nothing and keeps them.
+ * signer, since one that refuses this page would refuse the claim the spend pays for; then registers the token with the
+ * spend's wallet on connection `a.epoch`, which refuses a hub of the wrong kind, a cached registration once the
+ * preflight made it. Called only for proofs the spend would take, and before any is taken, so a failure, or a
+ * connection replaced while it ran, spends nothing and keeps them.
  */
 async function beforeSpend(c: Ctx, a: Attempt): Promise<void> {
 	await c.sealer?.ready()
-	if (!c.deps.aztec.pin) return
 	await registerScoped(c.deps.aztec, boundTo(c.deps.aztec, a.epoch), ["token"])
 	boundTo(c.deps.aztec, a.epoch)
 }
@@ -336,7 +332,7 @@ async function beforeSpend(c: Ctx, a: Attempt): Promise<void> {
 /** Refuses a proof made under another attempt, or spent already, before anything reaches the bridge client. */
 async function submit(c: Ctx, p: Proved, a: Attempt, on: SubmitHooks, o?: { acceptUncertain?: true }): Promise<BridgeRecordView> {
 	// A proof the spend refuses is refused before any check.
-	if (checksBeforeSpend(c) && c.proofs.get(p)?.attempt === a) await beforeSpend(c, a)
+	if (c.proofs.get(p)?.attempt === a) await beforeSpend(c, a)
 	const bound = c.proofs.get(p)
 	c.proofs.delete(p)
 	if (bound?.attempt !== a) throw new BridgeFailure("SPEND_MISMATCH")
@@ -435,7 +431,7 @@ async function outcomesOf(c: Ctx, items: readonly BatchItem[], notes: ReadonlyMa
 }
 
 async function submitBatch(c: Ctx, ps: readonly Proved[], attempts: readonly Attempt[], on: SubmitHooks): Promise<BatchOutcome[]> {
-	if (checksBeforeSpend(c) && takeable(c, ps, attempts)) await beforeSpend(c, attempts[0] as Attempt)
+	if (takeable(c, ps, attempts)) await beforeSpend(c, attempts[0] as Attempt)
 	const spends = boundSpends(c, ps, attempts)
 	const first = attempts[0] as Attempt
 	const wallet = c.deps.l1.spendWallet(first, on.handoff, on)
@@ -562,11 +558,11 @@ function stackSession(c: Ctx): Session {
 		async preflight(recipient, epoch) {
 			live()
 			await c.client.preflight({ recipient: sdk(recipient), wallet: preflightWallet(deps.aztec, epoch) })
-			// Before the Ethereum spend, since a claim needs both: a signer that answers this page, and a wallet pinned to
-			// show the claim. The pin comes after the client's checks, so a wallet they refuse (another network, a missing
-			// account) is never pinned.
+			// Before the Ethereum spend, since a claim needs both: a signer that answers this page, and a hub of the kind
+			// this build expects, which the token's registration checks. After the client's checks, so a wallet they
+			// refuse (another network, a missing account) learns nothing.
 			await c.sealer?.ready()
-			if (deps.aztec.pin) await registerScoped(deps.aztec, boundTo(deps.aztec, epoch), ["token"])
+			await registerScoped(deps.aztec, boundTo(deps.aztec, epoch), ["token"])
 		},
 		warmUp: c.warm,
 		async prove(a) {

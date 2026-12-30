@@ -164,7 +164,7 @@ jobs:
         run: |
           bun run --cwd packages/bridge-core test:hub --reporter=verbose --reporter=json --outputFile.json="$RUNNER_TEMP/hub.json"
           bash scripts/ci-cd/vitest-ran.sh "$RUNNER_TEMP/hub.json" "$GITHUB_WORKSPACE/packages/bridge-core" \
-            test/integration/hub/discovery-pin.network.test.ts test/integration/hub/hub.network.test.ts \
+            test/integration/hub/checked-hub.network.test.ts test/integration/hub/hub.network.test.ts \
             test/integration/hub/pairs.network.test.ts
 
       - name: Upload sandbox logs on failure

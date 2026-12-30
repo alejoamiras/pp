@@ -5,7 +5,7 @@
 import { type QueryClient, queryOptions, skipToken, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useCallback, useEffect, useReducer, useRef, useSyncExternalStore } from "react"
 import type { Address, Hash } from "viem"
-import { codeOf, isPinFailure } from "../data/errors"
+import { codeOf } from "../data/errors"
 import type { AztecAddress, ExitTicket } from "../data/stack-types"
 import { listPost } from "../data/list-post"
 import type { AllowListProgress, AllowListView, AztecPort, ExitRow, ExitView, LabelBalances, Session } from "../data/ports"
@@ -32,24 +32,6 @@ export function usePool(session: Session | null, recipients: readonly AztecAddre
 		queryFn: () => readPool(session as Session, recipients, page.submitting, page.wentThrough),
 		enabled: session !== null,
 	})
-}
-
-/** A read the wallet's discovery pin failed: only clearing the wallet's data or reloading mends it. */
-const pinFailed = (q: { state: { error: unknown } }) => isPinFailure(q.state.error)
-const aztecRetry = (failures: number, err: unknown) => failures < 1 && !isPinFailure(err)
-
-/**
- * An Aztec read's retry and its reads on its own (poll, focus, reconnect): the client's, none once the wallet's
- * discovery pin failed it. A send's refresh still reads again.
- */
-function useAztecRead() {
-	const poll = useQueryClient().getDefaultOptions().queries?.refetchInterval
-	return {
-		retry: aztecRetry,
-		refetchInterval: (q: { state: { error: unknown } }) => (pinFailed(q) || typeof poll !== "number" ? false : poll),
-		refetchOnWindowFocus: (q: { state: { error: unknown } }) => !pinFailed(q),
-		refetchOnReconnect: (q: { state: { error: unknown } }) => !pinFailed(q),
-	}
 }
 
 export const balancesKey = (account: AztecAddress | null) => ["aztec", account, "balances"] as const
@@ -108,7 +90,6 @@ export function useShowMore(aztec: AztecPort, list: LabelList, account: AztecAdd
 	// Renders again as the query's reads start, fail and end, which is when its Show more moves.
 	const { isFetching } = useQuery({
 		...listQuery(aztec, list, account, true),
-		...useAztecRead(),
 		notifyOnChangeProps: ["isFetching", "failureCount", "dataUpdatedAt"],
 	})
 	const [, rerender] = useReducer((n: number) => n + 1, 0)
@@ -128,22 +109,22 @@ export function useShowMore(aztec: AztecPort, list: LabelList, account: AztecAdd
 
 /** The labels read; a cut list is a prefix, which `useBalancesCut` tells. */
 export function useBalances(aztec: AztecPort, account: AztecAddress | null, enabled: boolean) {
-	return useQuery({ ...listQuery(aztec, "balances", account, enabled), ...useAztecRead(), select: (b) => b.rows })
+	return useQuery({ ...listQuery(aztec, "balances", account, enabled), select: (b) => b.rows })
 }
 
 /** Whether the account holds more labels than the page has read, from the read `useBalances` shares. */
 export function useBalancesCut(aztec: AztecPort, account: AztecAddress | null, enabled: boolean): boolean {
-	return useQuery({ ...listQuery(aztec, "balances", account, enabled), ...useAztecRead(), select: (b) => !b.complete }).data === true
+	return useQuery({ ...listQuery(aztec, "balances", account, enabled), select: (b) => !b.complete }).data === true
 }
 
 /** The account's public notes by label, as `useBalances` reads its private ones. */
 export function usePublicNotes(aztec: AztecPort, account: AztecAddress | null, enabled: boolean) {
-	return useQuery({ ...listQuery(aztec, "publicNotes", account, enabled), ...useAztecRead(), select: (b) => b.rows })
+	return useQuery({ ...listQuery(aztec, "publicNotes", account, enabled), select: (b) => b.rows })
 }
 
 /** Whether the account holds more labels of public notes than the page has read. */
 export function usePublicNotesCut(aztec: AztecPort, account: AztecAddress | null, enabled: boolean): boolean {
-	return useQuery({ ...listQuery(aztec, "publicNotes", account, enabled), ...useAztecRead(), select: (b) => !b.complete }).data === true
+	return useQuery({ ...listQuery(aztec, "publicNotes", account, enabled), select: (b) => !b.complete }).data === true
 }
 
 export function usePublicBalance(aztec: AztecPort, account: AztecAddress | null, enabled: boolean) {
@@ -151,7 +132,6 @@ export function usePublicBalance(aztec: AztecPort, account: AztecAddress | null,
 		queryKey: ["aztec", account, "public"],
 		queryFn: () => aztec.publicBalance(account as AztecAddress),
 		enabled: enabled && account !== null,
-		...useAztecRead(),
 	})
 }
 
@@ -169,7 +149,7 @@ export const requestCodesQuery = (aztec: AztecPort, account: AztecAddress | null
 	queryOptions({
 		queryKey: requestsKey(account),
 		queryFn: () => aztec.requestCodes(account as AztecAddress),
-		retry: (failures: number, err: unknown) => aztecRetry(failures, err) && codeOf(err) !== EVENTS_UNREADABLE,
+		retry: (failures: number, err: unknown) => failures < 1 && codeOf(err) !== EVENTS_UNREADABLE,
 	})
 
 /** Stops reading on its own (poll, focus, reconnect) once the wallet cannot decode the events; an action still reads again. */
@@ -178,9 +158,9 @@ export function useRequestCodes(aztec: AztecPort, account: AztecAddress | null, 
 	return useQuery({
 		...requestCodesQuery(aztec, account),
 		enabled: enabled && account !== null,
-		refetchInterval: (q) => (unreadable(q) || pinFailed(q) || typeof poll !== "number" ? false : poll),
-		refetchOnWindowFocus: (q) => !unreadable(q) && !pinFailed(q),
-		refetchOnReconnect: (q) => !unreadable(q) && !pinFailed(q),
+		refetchInterval: (q) => (unreadable(q) || typeof poll !== "number" ? false : poll),
+		refetchOnWindowFocus: (q) => !unreadable(q),
+		refetchOnReconnect: (q) => !unreadable(q),
 	})
 }
 
@@ -213,13 +193,12 @@ const labelNotes = (aztec: AztecPort, account: AztecAddress, label: bigint, enab
 	})
 
 export function useLabelNotes(aztec: AztecPort, account: AztecAddress, label: bigint, set: NoteSet = "private") {
-	return useQuery({ ...labelNotes(aztec, account, label, true, set), ...useAztecRead() })
+	return useQuery(labelNotes(aztec, account, label, true, set))
 }
 
 /** Each label's notes under the key `useLabelNotes` reads, so a dialog and a row share one read; `enabled[i]` gates label i. */
 export function useLabelsNotes(aztec: AztecPort, account: AztecAddress, labels: readonly bigint[], enabled: readonly boolean[]) {
-	const read = useAztecRead()
-	return useQueries({ queries: labels.map((label, i) => ({ ...labelNotes(aztec, account, label, enabled[i] ?? false), ...read })) })
+	return useQueries({ queries: labels.map((label, i) => labelNotes(aztec, account, label, enabled[i] ?? false)) })
 }
 
 export const ASP_RECORD_KEY = "asp-record"

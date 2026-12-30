@@ -24,7 +24,7 @@ import { shortHex } from "../../ui"
 import { AFTER_SEND, RESENDS_EARLIER, UNCERTAIN_CHECK_ONLY } from "./Failure"
 import { fromNote } from "./InFlight"
 import { initialBridge } from "../../data/bridge-machine"
-import { PIN_POLICY } from "../../data/adapters/discovery-pin"
+import { CHECKED_HUB } from "../../data/adapters/checked-hub"
 
 afterEach(cleanup)
 
@@ -211,15 +211,15 @@ describe("a page with no way back out of Aztec", () => {
 			send: true,
 		},
 		{
-			build: "a pin",
-			b: { pin: PIN_POLICY },
+			build: "a checked hub",
+			b: { checkedHub: CHECKED_HUB },
 			warns: ["can't send bridged funds or unshield them", "go back to Ethereum only by ragequit"],
 			back: true,
 			send: false,
 		},
 		{
-			build: "a pin, with claims that publish an S1",
-			b: { pin: PIN_POLICY, claimS1: true as const },
+			build: "a checked hub, with claims that publish an S1",
+			b: { checkedHub: CHECKED_HUB, claimS1: true as const },
 			warns: [
 				"can't unshield bridged funds",
 				"go back to Ethereum only by ragequit",
@@ -231,9 +231,12 @@ describe("a page with no way back out of Aztec", () => {
 			send: true,
 		},
 		{
-			build: "a pin that refuses Send, with claims that publish an S1",
+			build: "a checked hub that refuses Send, with claims that publish an S1",
 			b: {
-				pin: PIN_POLICY && { ...PIN_POLICY, refused: { ...PIN_POLICY.refused, transferPrivate: "UNSIGNED_OUTPUTS" as const } },
+				checkedHub: CHECKED_HUB && {
+					...CHECKED_HUB,
+					refused: { ...CHECKED_HUB.refused, transferPrivate: "UNSIGNED_OUTPUTS" as const },
+				},
 				claimS1: true as const,
 			},
 			warns: ["can't send bridged funds or unshield them", "a wallet that builds spend requests"],
@@ -248,7 +251,7 @@ describe("a page with no way back out of Aztec", () => {
 		expect(/can't move funds from Aztec back|stay in your Aztec wallet/.test(warning?.textContent ?? "")).toBe(!back)
 		expect(/spend requests/.test(warning?.textContent ?? "")).toBe(warns.includes("a wallet that builds spend requests"))
 		expect(/Sending privately/.test(warning?.textContent ?? "")).toBe(warns.includes("Sending privately needs the same."))
-		// A pin leaves Send open only where its private send publishes an S1, through the wallet's seal.
+		// A checked hub leaves Send open only where its private send publishes an S1, through the wallet's seal.
 		expect(/\bsend\b/.test(warning?.textContent ?? "")).toBe(!send)
 	})
 })

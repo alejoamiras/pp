@@ -1,4 +1,4 @@
-/** Reads of the L2 hub: its contract handle, its ERC-20 → token bindings and each token's portal. */
+/** Reads of the L2 hub: its contract handle, its ERC-20 → token bindings, each token's portal and its TEE pair. */
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { Contract, type ContractBase } from "@aztec-labs/aztec.js/contracts"
 import type { Fr } from "@aztec-labs/aztec.js/fields"
@@ -21,7 +21,7 @@ export interface PublicStorageReader {
 	getPublicStorageAt(block: "latest", contract: AztecAddress, slot: Fr): Promise<Fr>
 }
 
-function hubSlot(name: "token_of" | "portal_of" | "registry"): Fr {
+function hubSlot(name: "token_of" | "portal_of" | "registry" | "tee_registry" | "tee_l2_recipient"): Fr {
 	const slot = tokenBridgeHubArtifact.storageLayout[name]?.slot
 	if (!slot) throw new Error(`the hub artifact declares no ${name} storage`)
 	return slot
@@ -51,6 +51,29 @@ export async function hubBindingAt(node: PublicStorageReader, hub: string, erc20
 export async function hubRegistryAt(node: PublicStorageReader, hub: string): Promise<Fr> {
 	const slot = hubSlot("registry")
 	return node.getPublicStorageAt("latest", AztecAddress.fromStringUnsafe(hub), slot)
+}
+
+/** The words a hub keeps for its TEE registry and that registry's L2 recipient: both zero for a hub with no TEE. */
+export type HubTeeWords = { teeRegistry: Fr; teeL2Recipient: Fr }
+
+/**
+ * The TEE registry and L2 recipient a token's discovery reads from its hub, read as `hubBindingAt` reads a binding:
+ * each value sits first in its `PublicImmutable`'s `WithHash`. Words come back whole, so a word wider than an L1
+ * address equals none. Meaningful only for a hub of the committed artifact's class, whose layout names the slots.
+ */
+export async function hubTeeAt(node: PublicStorageReader, hub: string): Promise<HubTeeWords> {
+	const at = AztecAddress.fromStringUnsafe(hub)
+	const [teeRegistry, teeL2Recipient] = await Promise.all(
+		[hubSlot("tee_registry"), hubSlot("tee_l2_recipient")].map((slot) => node.getPublicStorageAt("latest", at, slot)),
+	)
+	return { teeRegistry: teeRegistry as Fr, teeL2Recipient: teeL2Recipient as Fr }
+}
+
+/** Whether `words` are the hub's TEE pair `expected` names, as hex; zero for both means a hub with no TEE. */
+export function hubTeeIs(words: HubTeeWords, expected: { teeRegistry: string; teeL2Recipient: string }): boolean {
+	return (
+		words.teeRegistry.toBigInt() === BigInt(expected.teeRegistry) && words.teeL2Recipient.toBigInt() === BigInt(expected.teeL2Recipient)
+	)
 }
 
 /**

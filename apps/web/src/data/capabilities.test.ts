@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest"
 import type { AztecAddress } from "./stack-types"
 import { offersCollect, offersExits, offersRagequit, requiredScopes, stageManifest } from "./capabilities"
-import { PIN_POLICY } from "./adapters/discovery-pin"
+import { CHECKED_HUB } from "./adapters/checked-hub"
 
 const at = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as AztecAddress
 const T = { hub: at(0xa1), token: at(0xb2), sponsoredFpc: at(0xc3) }
@@ -81,41 +81,42 @@ describe("claims that publish an S1", () => {
 	})
 })
 
-describe("a deployment whose wallet discovery is pinned", () => {
-	// Fails if a pinned build connects without the pin's calls, which the wallet would refuse before any token read, asks
-	// for a send it refuses or leaves out the ragequit it lets through, or if an unpinned build asks for either pin call.
-	test("asks for the token's two pin calls as utilities, the ragequit, the sends it seals, and no send it refuses", () => {
+describe("a deployment whose hub is checked", () => {
+	// Fails if a checked hub's build asks for a send it refuses or leaves out the ragequit it lets through.
+	test("asks for the ragequit, the sends it seals, and no send it refuses", () => {
 		const emit = fn(T.token, "emit_validity")
-		const pinned = stageManifest("2e", { ...T, claimS1: true, pin: PIN_POLICY })
+		const checked = stageManifest("2e", { ...T, claimS1: true, checkedHub: CHECKED_HUB })
 		const kept = [A[0], emit, fn(T.hub, "ragequit")]
-		const pins = [fn(T.token, "store_discovery_pin"), fn(T.token, "discovery_pin")]
 		const payable = [B[0], B[1], ...C.filter((s) => s.function !== "open_request")]
-		expect(pinned).toEqual(manifest([...kept, PUBLIC, ...payable], [...kept, ...payable], [events], [...publicNoteViews, ...pins]))
-		expect(JSON.stringify(stageManifest("2e", { ...T, claimS1: true }))).not.toMatch(/discovery_pin/)
+		expect(checked).toEqual(manifest([...kept, PUBLIC, ...payable], [...kept, ...payable]))
 	})
 })
 
 describe("a build that bundles no exit co-signer", () => {
-	// Fails if such a build asks for an exit it refuses, the ragequit a pin lets through included, or drops any other scope.
-	test("asks for every scope but the four exits, and a pinned one asks what the pin asks but the ragequit", () => {
+	// Fails if such a build asks for an exit it refuses, the ragequit a checked hub lets through included, or drops any
+	// other scope.
+	test("asks for every scope but the four exits, and one with a checked hub asks what the hub asks but the ragequit", () => {
 		expect(stageManifest("2e", { ...T, noExitCosigner: true })).toEqual(manifest([A[0], PUBLIC, ...B, ...C], [A[0], ...B, ...C]))
 		const kept = [A[0], fn(T.token, "emit_validity")]
-		const pins = [fn(T.token, "store_discovery_pin"), fn(T.token, "discovery_pin")]
 		const payable = [B[0], B[1], ...C.filter((s) => s.function !== "open_request")]
-		expect(stageManifest("2e", { ...T, claimS1: true, pin: PIN_POLICY, noExitCosigner: true })).toEqual(
-			manifest([...kept, PUBLIC, ...payable], [...kept, ...payable], [events], [...publicNoteViews, ...pins]),
+		expect(stageManifest("2e", { ...T, claimS1: true, checkedHub: CHECKED_HUB, noExitCosigner: true })).toEqual(
+			manifest([...kept, PUBLIC, ...payable], [...kept, ...payable]),
 		)
 	})
 })
 
 describe("what a build offers", () => {
-	// Fails if a pin's refusal of the withdrawals takes the ragequit or Collect with it, or a build without an exit
-	// co-signer offers either.
+	// Fails if a checked hub's refusal of the withdrawals takes the ragequit or Collect with it, or a build without an
+	// exit co-signer offers either.
 	test.each([
 		{ build: "an exit co-signer", t: {}, offers: [true, true, true] },
 		{ build: "no exit co-signer", t: { noExitCosigner: true as const }, offers: [false, false, false] },
-		{ build: "a pin", t: { pin: PIN_POLICY }, offers: [false, true, true] },
-		{ build: "a pin and no exit co-signer", t: { pin: PIN_POLICY, noExitCosigner: true as const }, offers: [false, false, false] },
+		{ build: "a checked hub", t: { checkedHub: CHECKED_HUB }, offers: [false, true, true] },
+		{
+			build: "a checked hub and no exit co-signer",
+			t: { checkedHub: CHECKED_HUB, noExitCosigner: true as const },
+			offers: [false, false, false],
+		},
 	])("a build with $build offers the withdrawals, the ragequit and Collect: $offers", ({ t, offers }) => {
 		expect([offersExits(t), offersRagequit(t), offersCollect(t)]).toEqual(offers)
 	})

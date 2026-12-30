@@ -83,6 +83,8 @@ await main(async () => {
 		registry: { poster: d.expected.botPoster, birthIntake: d.expected.birthIntake, ...asp },
 		teeRegistry: tee.registry,
 		teeKey: tee.keyRequired ? "required" : "optional",
+		// A page seals S1s only to a local signer, so a testnet hub's tokens take every protected output as a note.
+		hubTee: "unchecked",
 		factoryBytecode: build.factory,
 		dataDir,
 		l2Deployer: { secret: l2Secret, salt: SANDBOX_ACTOR_SALT },

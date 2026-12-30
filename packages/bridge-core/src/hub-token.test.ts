@@ -12,7 +12,7 @@ import { deriveHubTokenInstance } from "./hub-token"
 
 const HUB = AztecAddress.fromBigIntUnsafe(0x1234000000000000000000000000000000000000000000000000000000000abcn)
 const ERC20 = "0x00000000000000000000000000000000000e2c20"
-const TOKEN_CLASS_ID = "0x25ea6a316a4b471c2ec45fe8e77946ffed50ab97501a38363325c287e7c4e04f"
+const TOKEN_CLASS_ID = "0x01695c936c8815f0beec3e760446468d2ddf0c74485f78202389a917dcf7b804"
 const WORDS = {
 	nameWord: "0x005465737420546f6b656e000000000000000000000000000000000000000000",
 	symbolWord: "0x0054535400000000000000000000000000000000000000000000000000000000",
@@ -22,8 +22,8 @@ const REGISTRY = AztecAddress.fromBigIntUnsafe(0x7e57n)
 
 describe("hub token keystone", () => {
 	it.each([
-		["no registry", AztecAddress.ZERO, "0x1ed1caffeb98d6d9456c4a4584936e041b6ec56b7053c82f54907bdd3f0f057e"],
-		["a registry", REGISTRY, "0x08f40843990a0a4231f488edf0a90ef6674e081cdead727ba2fd212e7724b7fe"],
+		["no registry", AztecAddress.ZERO, "0x107dd67534f05b1de8260b9e3799aacc9ee15411be36b6f1075cd46a2607bd99"],
+		["a registry", REGISTRY, "0x27717a94b1e24f0bad5f9c54b0c4db7b3948e2bbe1d8a02578b1b1d9c77f3018"],
 	])("matches the hub's in-circuit derivation with %s", async (_, registry, address) => {
 		const inst = await deriveHubTokenInstance(HUB, ERC20, WORDS, TOKEN_CLASS_ID, registry)
 		expect(inst.currentContractClassId.toString()).toBe(TOKEN_CLASS_ID)

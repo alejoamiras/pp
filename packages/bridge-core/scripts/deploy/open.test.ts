@@ -31,6 +31,7 @@ import { UPDATE_DELAY } from "../../src/class-lock"
 import { PORTAL_FACTORY_ABI } from "../../src/factory-abi"
 import { ASP_REGISTRY_CONSTRUCTOR } from "../../src/client/validity-request/link"
 import { hubTokenOfSlot } from "../../src/hub-l2"
+import { NO_HUB_TEE } from "@pp/bridge-spec/aztec"
 import { artifactClassIds, deriveHub, registryClassId } from "../generation"
 import {
 	checkBeforeOpen,
@@ -85,7 +86,7 @@ beforeAll(async () => {
 		tokenClassId,
 		hubClassId,
 		registryClassId: await registryClassId(),
-		hub: (await deriveHub(tokenClassId, FACTORY, REGISTRY)).address.toString() as Hex,
+		hub: (await deriveHub(tokenClassId, FACTORY, REGISTRY, NO_HUB_TEE)).address.toString() as Hex,
 		registryInit: await computeInitializationHashFromEncodedArgs(
 			ASP_REGISTRY_CONSTRUCTOR,
 			[ROLES.admin, ROLES.poster, ROLES.birthIntake, ASP.aspSigner, ASP.aspWindowSec].map((v) => new Fr(BigInt(v))),
@@ -199,7 +200,7 @@ async function world(): Promise<World> {
 		hub: ids.hub,
 		registry: REGISTRY,
 		registryArgs: REGISTRY_ARGS,
-		expected: { guardian: GUARDIAN, pool: a(0x9001), rollup: ROLLUP, registryRoles: ROLES, asp: ASP },
+		expected: { guardian: GUARDIAN, pool: a(0x9001), rollup: ROLLUP, registryRoles: ROLES, asp: ASP, hubTee: NO_HUB_TEE },
 	}
 	return { ctx, l1Reads, code, storage, classes, inits, head, pins }
 }
@@ -239,7 +240,7 @@ describe("checkBeforeOpen", () => {
 		await expect(checkBeforeOpen({ ...none.ctx, portals: [] })).rejects.toEqual(refusedAt(/portals/))
 
 		const zero = await world()
-		const zeroHub = (await deriveHub(ids.tokenClassId, FACTORY, w(0))).address.toString()
+		const zeroHub = (await deriveHub(ids.tokenClassId, FACTORY, w(0), NO_HUB_TEE)).address.toString()
 		zero.l1Reads[`${FACTORY}.L2_HUB`] = zeroHub
 		zero.l1Reads[`${IMPL}.L2_HUB`] = zeroHub
 		zero.classes.set(zeroHub, ids.hubClassId)
@@ -328,6 +329,13 @@ describe("checkBeforeOpen", () => {
 	it("refuses a hub that is not the factory's derived one, a legacy hub class, a token not bound, and a reorged head", async () => {
 		const otherHub = await world()
 		await expect(checkBeforeOpen({ ...otherHub.ctx, registry: w(0xe8) })).rejects.toEqual(refusedAt(/hub address/))
+		// The unchecked hub, expected as a checked one: its address commits to the pair, and the pair to the enclave registry.
+		const tee = { teeRegistry: a(0x7ee), teeL2Recipient: w(0x2e) }
+		const checked = { ...otherHub.ctx, expected: { ...otherHub.ctx.expected, hubTee: tee } }
+		await expect(checkBeforeOpen(checked)).rejects.toEqual(refusedAt(/hub address/))
+		await expect(checkBeforeOpen({ ...checked, expected: { ...checked.expected, teeRegistry: TEE } })).rejects.toEqual(
+			refusedAt(/hub TEE registry/),
+		)
 		const legacy = await world()
 		legacy.classes.set(ids.hub, w(0x1e9))
 		await expect(checkBeforeOpen(legacy.ctx)).rejects.toThrow(/v1 class/)

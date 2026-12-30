@@ -2,8 +2,9 @@
  * The link check of a validity request: the hub, token and portal `core` names are one deployment of our classes, as
  * L1 made it. L1 authenticates `core.hub` (S2's `messageHash` names it as the exit's sender), so the hub's preimage
  * gives its constructor arguments; the factory among them sent the `register` message naming the ERC-20, its metadata
- * and `core.portal`; and the hub derives the token from that message, as `_bind` does. The hub's last argument names
- * the ASP registry, whose preimage gives the ASP key and window it was deployed with.
+ * and `core.portal`; and the hub derives the token from that message, as `_bind` does. The hub's third argument names
+ * the ASP registry, whose preimage gives the ASP key and window it was deployed with; its last two are the TEE registry
+ * and L2 recipient a token's discovery reads from it, which must be `core`'s.
  */
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
@@ -23,8 +24,11 @@ import { type ValidityRefusal, ValidityRefusedError } from "./refusals"
 
 type Hex = `0x${string}`
 
-/** `TokenBridgeHub`'s `constructor(ContractClassId, EthAddress, AztecAddress)`; a test pins it to the artifact. */
-export const HUB_CONSTRUCTOR = FunctionSelector.fromString("0x88522613")
+/**
+ * `TokenBridgeHub`'s `constructor(ContractClassId, EthAddress, AztecAddress, EthAddress, AztecAddress)`; a test pins it
+ * to the artifact.
+ */
+export const HUB_CONSTRUCTOR = FunctionSelector.fromString("0xb79b34bd")
 /**
  * `AspRootRegistry`'s `constructor(AztecAddress, AztecAddress, AztecAddress, EthAddress, u32)`; a test pins it to the
  * artifact.
@@ -109,9 +113,12 @@ export async function checkLink(core: LinkCore, proof: LinkProof, anchor: BlockH
 		return refuse("S1_LINK_MALFORMED")
 	}
 	const hub = AztecAddress.fromStringUnsafe(core.hub)
-	const [tokenClassId, factory, registry] = proof.hubPreimage.constructorArgs as [Fr, Fr, Fr]
+	const [tokenClassId, factory, registry, teeRegistry, teeL2Recipient] = proof.hubPreimage.constructorArgs as [Fr, Fr, Fr, Fr, Fr]
 	if (factory.toBigInt() >= L1_ADDRESS_LIMIT) refuse("S1_LINK_HUB")
 	if (!(await addressOf(HUB_CONSTRUCTOR, proof.hubPreimage, proof.hubPreimage.constructorArgs)).equals(hub)) refuse("S1_LINK_HUB")
+	// A token's discovery takes outputs under the link these two name, so an S1 for another link is one it never shows.
+	if (!(teeRegistry.toBigInt() === BigInt(core.teeRegistry) && teeL2Recipient.toBigInt() === BigInt(core.teeL2Recipient)))
+		refuse("S1_LINK_HUB")
 	const named = await registryOf(proof.aspRegistryPreimage, registry)
 
 	const chainId = Number(core.chainId)

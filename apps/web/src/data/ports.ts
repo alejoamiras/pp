@@ -22,7 +22,7 @@ import type {
 	SignedAspRecordV1,
 	StaleRootCode,
 } from "./stack-types"
-import type { PinPolicy } from "./capabilities"
+import type { CheckedHubPolicy } from "./capabilities"
 import type { PagesRead } from "./paging"
 import type { AllowListCode, UiCode } from "./errors"
 import type { ReceiptId } from "./receipt"
@@ -773,8 +773,8 @@ export interface Deployment {
 	readonly symbol: string
 	/** Its claims publish an S1 the page seals to the enclave signer; absent where they publish none. */
 	readonly claimS1?: true
-	/** The wallet's discovery is pinned to S1s; absent where it is not. */
-	readonly pin?: PinPolicy
+	/** Its hub is checked, so the token's discovery stores a protected output only under an S1; absent where it is not. */
+	readonly checkedHub?: CheckedHubPolicy
 	/** The build bundles no exit co-signer, so it refuses every exit; absent where it bundles one. */
 	readonly noExitCosigner?: true
 }

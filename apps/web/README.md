@@ -102,22 +102,22 @@ claim's messages at that anchor. A web wallet behind the anchor fails the claim 
 any other wallet the same failure holds the claim as pending. Every other build bundles
 `claim-s1.stub.ts` behind `#claim-s1`.
 
-The same build pins the wallet's discovery of the token to that S1's link (`#discovery-pin`): before the
-wallet first reads the token, the page writes the link's pin into its PXE, which from then on keeps a
-protected note only under an S1 of that link, and only one a later spend can use: its transaction holds it
-once, the S1's anchor is a block of the PXE's own chain, and a screened S1's transaction landed within its
-window. The link is read before the wallet learns the token, so a
-failed read leaves nothing registered. The connect request asks for the pin's two utility calls, and a
-grant without them closes every token action. A wallet that cannot be pinned stops at the bridge's
-preflight, after its own checks, and again at the spend, before anything is spent; a read the pin failed shows the pin's
-words in place of what an earlier read showed, and is not read again on its own. A spend whose notes no S1 covers (an
+The same build's hub is checked (`#checked-hub`): the token's discovery reads a TEE registry and its L2
+recipient from the hub, and under a hub that holds them a wallet keeps a protected note only under an S1
+of the link they name, and only one a later spend can use: its transaction holds it once, the S1's anchor
+is a block of the PXE's own chain, and a screened S1's transaction landed within its window. Every build
+reads that pair from the hub through the node before the wallet first learns the token, and refuses a hub
+whose pair is not the one the build expects, the manifest's `teeRegistry` and `teeL2Recipient` here and
+zero on every other build, as a deployment mismatch with nothing registered. The token is registered at
+the bridge's preflight, after its own checks, and again at the spend, so a build facing a hub of the
+other kind spends nothing on Ethereum. A spend whose notes no S1 covers (an
 unshield) would leave notes the wallet never shows, so it is closed before any wallet
 request, with the reason in words, and so are both withdrawals to Ethereum, since of the hub's exits only
 the ragequit goes out through the enclave here; the connect request leaves them all out. A private send, from
 one label or from several in one transaction, publishes an S1, and stays open (below). That leaves nothing on the page that funds a public balance, which is
-what pays a payment request, so Request a payment is closed the same way. The pin is per token address, which a restarted local stack derives
-anew, so a restart never meets an earlier pin. Every other build bundles `discovery-pin.stub.ts`, which
-pins nothing and closes nothing.
+what pays a payment request, so Request a payment is closed the same way. Every other build bundles
+`checked-hub.stub.ts`, which closes nothing: its hub is unchecked, so the token stores every protected
+output as a standard note.
 
 The same build's ragequit goes out through the enclave (`#ragequit-s1`). The wallet builds the hub's
 sponsored ragequit for the page's intent (payee, amount, label and an output seed the page draws) and
@@ -375,7 +375,7 @@ Run from the repository root with `bun run --cwd apps/web <script>`.
 | `dev` | Vite dev server on fixtures and the fixture wallet, on a port claimed from the host registry |
 | `build` | Production build on fixtures and the fixture wallet, plus `dist/security-headers.json` |
 | `build:local` | The build the e2e kit runs, with the real wallet connector: against a stack manifest (`PP_STACK_MANIFEST`), or fixtures from a sandbox run's artifacts (`PP_SANDBOX_ARTIFACTS`) |
-| `check:stack-build` | Builds against a synthetic local stack manifest, the same manifest naming the enclave signer, a synthetic remote one, the testnet fixture file and fixtures; fails on any fixture or build-only module or bot account in a stack build, on an `expected` value in the testnet build or any origin beyond its node and L1 RPC, unless the demo sender is in both local stack builds alone, the in-process enclave's co-signer and key in the local one without the signer alone, and the policy co-signer, the sealing of the claims S1's, the ragequit and the private send, and the discovery pin's policy in the one naming the signer alone, and if any build holds the demo sender's key |
+| `check:stack-build` | Builds against a synthetic local stack manifest, the same manifest naming the enclave signer, a synthetic remote one, the testnet fixture file and fixtures; fails on any fixture or build-only module or bot account in a stack build, on an `expected` value in the testnet build or any origin beyond its node and L1 RPC, unless the demo sender is in both local stack builds alone, the in-process enclave's co-signer and key in the local one without the signer alone, and the policy co-signer, the sealing of the claims S1's, the ragequit and the private send, and the checked hub's policy in the one naming the signer alone, and if any build holds the demo sender's key |
 | `preview` | Serves a fixture build with its security headers |
 | `serve` | Serves a build with its security headers and the proving files of `transact_1x1` and, except for an operator's pool, `deposit` at `/<cid>`, read from `PP_CIRCUITS_DIR`; with `--deployment <file>`, a testnet build on 127.0.0.1 with `/asp` and `/bot` proxied |
 | `typecheck` | `tsc --noEmit` |

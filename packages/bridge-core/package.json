@@ -44,6 +44,7 @@
 		"./asp-record": "./src/client/validity-request/asp-record.ts",
 		"./tee-pin": "./src/client/tee-pin.ts",
 		"./generation-bindings": "./src/generation-bindings.ts",
+		"./hub-l2": "./src/hub-l2.ts",
 		"./wallet-schema": "./src/wallet-schema.ts"
 	},
 	"scripts": {
@@ -58,7 +59,7 @@
 		"test:registry": "BRIDGE_INTEGRATION=1 bun --bun vitest run --config vitest.registry.config.ts",
 		"test:hub": "bun --bun vitest run --config vitest.hub.config.ts",
 		"test:integration:stack": "bun scripts/stack-tests.ts",
-		"test:integration:recovery": "bun scripts/stack-tests.ts --config vitest.recovery.config.ts",
+		"test:integration:recovery": "bun scripts/stack-tests.ts --experimental --config vitest.recovery.config.ts",
 		"stack:durations": "bun scripts/record-stack-durations.ts",
 		"record-fixtures": "bun scripts/record-fixtures.ts"
 	},

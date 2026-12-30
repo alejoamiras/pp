@@ -4,12 +4,12 @@
  * holds, from both labels in one transaction. The page reads the ASP's signed record from the bot in the background under
  * its CSP and CORS, never at Send; the send takes the last record read, the wallet builds and seals the labels'
  * `transfer_private_labels` under it, the stack's enclave signer signs it through the front, and the page sends the
- * wallet's payload with the S1; the other account's tab then reads both parts, which its pinned wallet stores only under
- * that S1. The mined transaction carries the enclave's screened S1, and the kit's wallet refuses the same payload a second
+ * wallet's payload with the S1; the other account's tab then reads both parts, which its wallet's discovery under the
+ * checked hub stores only under that S1. The mined transaction carries the enclave's screened S1, and the kit's wallet refuses the same payload a second
  * time. First, a record with one signature digit changed, served to the page's background read, stops the send with no
  * seal, consent or send in the wallet. No cheaper layer shows these: the bot's real record read by the bundled page, the
  * SDK's iframe transport carrying the multi-label intent and its answer, the enclave's record checks against a real
- * record for both labels, and the recipient's pinned wallet keeping both notes. Payer: anvil's dev accounts and the
+ * record for both labels, and the recipient's wallet keeping both notes under the checked hub. Payer: anvil's dev accounts and the
  * SponsoredFPC. Its own pool user, so the seeded notes other specs pin stay as they are. Measured 2.7 min on CI's local
  * stack (29 Dec 2026), the stack's boot aside; the send, with its wait for the page's next background read, took 73 s.
  */
@@ -131,7 +131,7 @@ async function serveRecord(page: Page, s: Seeded, text: string): Promise<() => P
 // Fails if the page cannot read the bot's record under its CSP and CORS, has the wallet seal, approve or send anything
 // under a record the ASP's key did not sign, cannot have the wallet build and seal a screened transfer through the SDK's
 // transport, sends the transfer more than once, publishes an S1 other than the enclave's screened one for the transfer,
-// or if the recipient's pinned wallet does not keep the note.
+// or if the recipient's wallet does not keep the note under the checked hub.
 test("sends from two bridged labels in one transaction to the other account under the ASP's signed record, after a record the ASP did not sign stopped it", async ({
 	page,
 	run,

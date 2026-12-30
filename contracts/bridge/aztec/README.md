@@ -1,7 +1,10 @@
 # Bridge L2 contracts (Noir)
 
 L2 contracts for the any-ERC-20 bridge: `token_bridge_hub` — one hub per generation, bound
-at construction to `[token_class_id, l1_factory, registry]`. It consumes the factory's `register`
+at construction to `[token_class_id, l1_factory, registry, tee_registry, tee_l2_recipient]`. A checked
+hub names an enclave registry and its L2 recipient, and its tokens' discovery takes a protected output
+only under an S1 of the link they name; an unchecked hub holds zero for both, and its tokens store every
+protected output as a note. It consumes the factory's `register`
 message (sender-keyed to the factory, the portal inside the content), derives and publishes the
 token's L2 `LabelledToken` (`deployer = hub`, `salt = erc20`, minter = hub, the hub's ASP registry
 in its constructor) and mints into it from a pool withdrawal's bridge message (`claim_from_pool`:

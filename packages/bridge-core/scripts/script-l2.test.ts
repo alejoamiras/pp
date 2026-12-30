@@ -12,11 +12,17 @@ import { deployAccountIfAbsent, deriveInstance, registerHub, registerHubToken } 
 const FACTORY = "0x3333333333333333333333333333333333333333"
 const ASP_REGISTRY = `0x${"0".repeat(61)}ab1`
 /** The committed LabelledToken class — the same pin as noir-artifact-classids.test.ts. */
-const TOKEN_CLASS_ID = "0x25ea6a316a4b471c2ec45fe8e77946ffed50ab97501a38363325c287e7c4e04f"
+const TOKEN_CLASS_ID = "0x01695c936c8815f0beec3e760446468d2ddf0c74485f78202389a917dcf7b804"
 const ERC20 = "0x00000000000000000000000000000000000e2c20"
 const HUB_SALT = `0x${"0".repeat(24)}${FACTORY.slice(2)}`
 
-const hubArgs = [Fr.fromHexString(TOKEN_CLASS_ID), EthAddress.fromString(FACTORY), AztecAddress.fromStringUnsafe(ASP_REGISTRY)]
+const hubArgs = [
+	Fr.fromHexString(TOKEN_CLASS_ID),
+	EthAddress.fromString(FACTORY),
+	AztecAddress.fromStringUnsafe(ASP_REGISTRY),
+	EthAddress.ZERO,
+	AztecAddress.ZERO,
+]
 
 const manifestToken = (l2Token: string): ManifestToken => ({
 	erc20: ERC20,
@@ -66,7 +72,13 @@ describe("script-l2", () => {
 			address: expected.address.toString(),
 			salt: HUB_SALT,
 			constructorArtifact: "constructor",
-			constructorArgs: [TOKEN_CLASS_ID, FACTORY, ASP_REGISTRY],
+			constructorArgs: [
+				TOKEN_CLASS_ID,
+				FACTORY,
+				ASP_REGISTRY,
+				"0x0000000000000000000000000000000000000000",
+				"0x0000000000000000000000000000000000000000000000000000000000000000",
+			],
 		}
 		const { wallet, registered } = fakeWallet()
 		const hub = await registerHub(wallet, record)
