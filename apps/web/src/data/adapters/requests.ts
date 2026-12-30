@@ -151,7 +151,7 @@ async function openingsOf(
 
 export function stackRequests(
 	d: RequestDeps,
-): Pick<AztecPort, "openRequest" | "payRequest" | "requestCodes"> & Pick<ReceiptPort, "requestStatus"> {
+): Pick<AztecPort, "openRequest" | "payRequest" | "requestCodes"> & Pick<ReceiptPort, "requestStatus" | "forgetRequestStatuses"> {
 	const fee = { paymentMethod: new SponsoredFeePaymentMethod(sdk(d.sponsoredFpc)) }
 	const { token } = d.aztec.deployment
 	const tokenOn = (wallet: Wallet) => Contract.at(sdk(token), labelledTokenArtifact, wallet)
@@ -225,5 +225,6 @@ export function stackRequests(
 			}
 		},
 		requestStatus: (commitment) => statuses.status(commitment),
+		forgetRequestStatuses: () => statuses.forget(),
 	}
 }
