@@ -27,8 +27,7 @@ its own, so a front that serves the public must hold one that meets these requir
 - For `cosignSettle`, the deployment's own registry and portal only, never the addresses a request names; an archive
   root the rollup proved recently, read at L1's finalized block; and an exit the deployment's pinned portal has not
   paid (`exitPaid`). The front checks the root before the request reaches the enclave, whose settle memo keeps one
-  entry per digest it signs, so an exit asked under roots nobody checked would add an entry, and spend a signature,
-  for each root.
+  entry per digest it signs.
 - Room in the bound by rate or by caller for an unpaid exit to be asked again at each newly finalized
   checkpoint: a client takes a co-signature only at the checkpoint it asked for.
 - A budget of its own. S1 and S2 spend one budget, and the first signature past it ends the process, so the

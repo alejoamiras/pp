@@ -179,14 +179,15 @@ describe("a bot over a payment scan in windows", () => {
 	}
 	const root = (l: bigint[]) => buildLeanImt(l).root
 
-	// Fails if a scan short of the pin hands the loop a list: the bot would post, and sign, the births of the windows
-	// read so far.
+	// Fails if a scan short of the pin hands the loop a list, which the bot would post with only the births of the
+	// windows read so far, or if a removal keeps the record's root.
 	it("holds every post until the windows reach the pin, posts a removal after them, and does the same after a restart", async () => {
-		// Seven requests paid one to a block, in blocks 2 to 8, read three payments a window: four ticks to the pin.
+		// Seven requests paid one to a block, in blocks 2 to 8, served in windows that end before the third payment's
+		// block: two, two, two and one payments, four ticks to the pin.
 		const payments = await Promise.all([2, 3, 4, 5, 6, 7, 8].map((block, i) => paid(BigInt(i + 1), block)))
 		const all = sorted(payments.map((p) => p.leaf)) as bigint[]
 		const node = windowed(payments, 3)
-		const s = { record: { ...EMPTY_RECORD } as RootRecord, pool: [1n, 2n, 3n].map(aspLeaf), time: 1_000n, l1: 10n }
+		const s = { record: { ...EMPTY_RECORD } as RootRecord, pool: [1n, 2n, 3n].map(aspLeaf), time: 1_000n, l1: 10n, keep: -1n }
 		const ports = (r: BirthReader): Ports => ({
 			tip: async () => ({ number: PIN.number, hash: PIN.hash as `0x${string}`, time: s.time, checkpoint: PIN }),
 			record: async () => s.record,
@@ -199,6 +200,7 @@ describe("a bot over a payment scan in windows", () => {
 			birthLeaves: (tip) => r.leaves(tip),
 			post: async (a, sent) => {
 				sent()
+				s.keep = a.keepPrior
 				s.record = recordAfter(s.record, a)
 				return { inclusionTime: s.time + 72n }
 			},
@@ -220,19 +222,23 @@ describe("a bot over a payment scan in windows", () => {
 			return out.map((r) => (r.post ? "posted" : r.reason))
 		}
 		const held = ["births_pending", "births_pending", "births_pending"]
+		const posted = () => [s.record.poolRoot, s.record.priorRoot, s.keep, s.record.birthRoot]
 
 		const first = bot()
 		expect(await ticks(first.p, 4)).toEqual([...held, "posted"])
 		expect([s.record.birthRoot, s.record.birthSize]).toEqual([root(all), 7n])
+		expect(await ticks(first.p, 1)).toEqual(["unchanged"])
+		expect(first.signed.map((x) => x.lists.birth)).toEqual([[], all])
 		s.pool = [1n, 2n].map(aspLeaf)
 		expect(await ticks(first.p, 1)).toEqual(["posted"])
+		expect(posted()).toEqual([root(s.pool), 0n, 0n, root(all)])
 
 		const fresh = bot()
 		s.pool = [1n].map(aspLeaf)
 		expect(await ticks(fresh.p, 3)).toEqual(held)
 		expect(fresh.signed).toEqual([])
 		expect(await ticks(fresh.p, 1)).toEqual(["posted"])
-		expect([s.record.poolRoot, s.record.birthRoot]).toEqual([root([1n].map(aspLeaf)), root(all)])
+		expect(posted()).toEqual([root(s.pool), 0n, 0n, root(all)])
 		expect(fresh.signed.map((x) => x.lists.birth)).toEqual([all])
 	})
 })

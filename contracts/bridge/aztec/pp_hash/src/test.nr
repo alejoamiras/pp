@@ -359,16 +359,24 @@ unconstrained fn a_message_log_under_the_tag_at_a_length_no_header_has_voids_the
     for k in 1..PRIVATE_LOG_SIZE_IN_FIELDS {
         delivered[k] = 0x6000 + k as Field;
     }
-    for before in [true, false] {
+    // Before the header, then between the header and its chunks.
+    for between in [false, true] {
         let mut logs = [PrivateLog::empty(); MAX_PRIVATE_LOGS_PER_TX];
-        let at = if before { 1 } else { 0 };
-        let next = put_s1(&mut logs, at, tag, long);
-        logs[if before { 0 } else { next }] = PrivateLog::new(delivered, message);
+        let _ = put_s1(&mut logs, 1, tag, long);
+        if between {
+            logs[0] = logs[1];
+        }
+        logs[if between { 1 } else { 0 }] = PrivateLog::new(delivered, message);
         assert(validity_payload_from_logs(logs, tag).is_none(), "a message log beside the S1");
     }
-    // The header's own words at a message log's length: only the length check refuses it.
-    let mut logs = [PrivateLog::empty(); MAX_PRIVATE_LOGS_PER_TX];
-    let _ = put_s1(&mut logs, 0, tag, long);
-    logs[0] = PrivateLog::new(logs[0].fields, message);
-    assert(validity_payload_from_logs(logs, tag).is_none(), "a header at a message log's length");
+    // The header's own words, then the short last chunk's, at a message log's length: only that log's length check
+    // refuses it.
+    for last in [false, true] {
+        let mut logs = [PrivateLog::empty(); MAX_PRIVATE_LOGS_PER_TX];
+        let next = put_s1(&mut logs, 0, tag, long);
+        assert(validity_payload_from_logs(logs, tag).is_some());
+        let i = if last { next - 1 } else { 0 };
+        logs[i] = PrivateLog::new(logs[i].fields, message);
+        assert(validity_payload_from_logs(logs, tag).is_none(), "an S1 log at a message log's length");
+    }
 }
