@@ -25,10 +25,12 @@ interface Props {
 }
 
 export function Amount({ value, decimals, symbol, exact = false, size = "row", qualifier }: Props) {
+	// A total's words go under it: beside it, the longest outgrows a 360 px header next to its title.
+	const under = size === "total" && qualifier !== undefined
 	return (
-		<span className={amount({ size, exact })}>
+		<span className={`${amount({ size, exact })}${under ? " text-right" : ""}`}>
 			{exact ? plainAmount(value, decimals) : formatAmount(value, decimals)}
-			<small className="ml-1 text-cap font-semibold tracking-normal text-ink-3">
+			<small className={`${under ? "block" : "ml-1"} text-cap font-semibold tracking-normal text-ink-3`}>
 				{qualifier ? `${symbol} ${qualifier}` : symbol}
 			</small>
 		</span>
