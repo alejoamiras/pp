@@ -41,6 +41,17 @@ import { attached, l1Client } from "./stack"
 /** Each status poll waits this long; the heartbeat ticks every 2 s. */
 const POLL_MS = 1_000
 const STATUS_TIMEOUT_MS = 180_000
+/** A bridge's message is claimable a few checkpoints after its L1 block; waiting this long means the stack stopped. */
+const CLAIMABLE_TIMEOUT_MS = 120_000
+
+/** `c.waitClaimable(r)`, failing with what it waited for once `CLAIMABLE_TIMEOUT_MS` passes. */
+async function claimable(c: BridgeClient, r: BridgeReceipt): Promise<void> {
+	const signal = AbortSignal.timeout(CLAIMABLE_TIMEOUT_MS)
+	await c.waitClaimable(r, { signal }).catch((e: unknown) => {
+		if (!signal.aborted) throw e
+		throw new Error(`the bridge's L1→L2 message ${r.messageKey} was not claimable within ${CLAIMABLE_TIMEOUT_MS / 1000} s`)
+	})
+}
 
 /** A fresh payee that holds nothing, so its balance is exactly what settles to it. */
 export const freshPayee = (): Address => privateKeyToAccount(generatePrivateKey()).address
@@ -190,7 +201,7 @@ export function kitOn(m: Stack, dev: () => Device, timings: Record<string, numbe
 			receipts.push(await c.submit(spend, await sender(m), session))
 			note = spend.change.commitment
 		}
-		for (const r of receipts) await c.waitClaimable(r)
+		for (const r of receipts) await claimable(c, r)
 		if (!to) await holder.deploy()
 		return { o, session, client: c, holder, receipts, label: o.notes[0]!.label }
 	}
