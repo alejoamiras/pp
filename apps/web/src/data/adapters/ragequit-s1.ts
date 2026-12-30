@@ -9,9 +9,8 @@ import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import type { Fr } from "@aztec-labs/aztec.js/fields"
 import { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import { withOneOutputSeed } from "@pp/bridge-core"
-import { PolicySignerRefused } from "@pp/bridge-core/policy-signer"
 import { ragequitCalls } from "@pp/bridge-core/ragequit-payload"
-import { type SpendS1Expectation, type ValidityLink, withS1 } from "@pp/bridge-core/validity-request"
+import type { SpendS1Expectation, ValidityLink } from "@pp/bridge-core/validity-request"
 import { ragequitContentV1 } from "@pp/bridge-spec"
 import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
 import { l2ToL1MessageHash } from "@pp/bridge-spec/cosign"
@@ -22,18 +21,19 @@ import { ragequitChunks } from "../chunks"
 import { BridgeFailure } from "../errors"
 import type { AztecPort, Deployment } from "../ports"
 import type { AztecAddress } from "../stack-types"
-import { type AztecDeps, boundTo, feePayerEmpty, registerScoped, sendThroughWallet } from "./aztec"
+import { type AztecDeps, boundTo, feePayerEmpty, registerScoped } from "./aztec"
 import { asSealFailure, type EnclaveSealer, type SealerEnclave } from "./claim-s1"
 import {
 	AnchorStale,
 	anchorHeader,
+	cappedAs,
+	type SealedReady,
 	type SealedSpend,
+	type SendSeams,
 	type SpendAttempt,
-	type SpendSeams,
 	sealedSpend,
 	seedKeeper,
-	signedS1,
-	spendUnsent,
+	sendSealed,
 	wireOf,
 	word,
 } from "./spend-s1"
@@ -68,16 +68,10 @@ export interface SealedRagequit {
 }
 
 /** Tests replace the signing request, the S1's check, its publication and the send. */
-export type RagequitSeams = SpendSeams & {
-	withS1?: typeof withS1
-	send?: typeof sendThroughWallet
-}
+export type RagequitSeams = SendSeams
 
 /** A pre-send failure as the page names it: the enclave's limit for these notes in a ragequit's words, else as a seal's. */
-function asSpendFailure(err: unknown): unknown {
-	if (err instanceof PolicySignerRefused && err.code === "CAP_REACHED") return new BridgeFailure("RAGEQUIT_CAP_REACHED")
-	return asSealFailure(err)
-}
+const asSpendFailure = (err: unknown): unknown => asSealFailure(cappedAs(err, "RAGEQUIT_CAP_REACHED"))
 
 /** The intent `SpendIntentV1Schema` reads: one exit, and the seed the page keeps for it. */
 const intentOf = (from: AztecAddress, exit: Exit, seed: Fr): string =>
@@ -145,7 +139,7 @@ export function ragequitS1(d: RagequitDeps & { sealer: Pick<EnclaveSealer, "encl
 	const seeds = seedKeeper()
 	const token = SdkAddress.fromStringUnsafe(d.targets.token)
 
-	async function prepared(from: AztecAddress, exit: Exit, epoch: number, attempt: SpendAttempt): Promise<ExecutionPayload> {
+	async function prepared(from: AztecAddress, exit: Exit, epoch: number, attempt: SpendAttempt): Promise<SealedReady> {
 		const { tee, link } = await admitted(d, enclave, from, exit, epoch)
 		// No await between this and the wallet's seal, so an attempt `forget` ended meanwhile asks the wallet nothing.
 		const seed = attempt.seed()
@@ -155,28 +149,14 @@ export function ragequitS1(d: RagequitDeps & { sealer: Pick<EnclaveSealer, "encl
 			if (err instanceof AnchorStale) attempt.drop()
 			throw err
 		})
-		const s1 = await signedS1(enclave, sealed, link, expectation(link, tee, sealed.anchor.hash, exit), d.reads, attempt, o)
-		boundTo(d.aztec, epoch)
-		return (o.withS1 ?? withS1)(built, token, s1, header)
+		return { sealed, built, header, link, expect: expectation(link, tee, sealed.anchor.hash, exit) }
 	}
 
 	const ragequit: Ragequit = async (from, exit, on) => {
 		const attempt = seeds.attempt([on.epoch, from, exit.payee, exit.label, exit.amount].join(":"), on.live)
-		const payload = await prepared(from, exit, on.epoch, attempt).catch((err: unknown) => Promise.reject(asSpendFailure(err)))
-		return (o.send ?? sendThroughWallet)(d.aztec, {
-			epoch: on.epoch,
-			from,
-			payload,
-			contracts: registeredBy("ragequit"),
-			handoff() {
-				// Before the page's own hook, so an attempt dropped after its signing request reads as nothing sent.
-				attempt.check()
-				on.handoff()
-				attempt.drop()
-			},
-			sent: () => on.sent?.(),
-			unsent: spendUnsent,
-		})
+		const ready = await prepared(from, exit, on.epoch, attempt).catch((err: unknown) => Promise.reject(asSpendFailure(err)))
+		const to = { epoch: on.epoch, from, contracts: registeredBy("ragequit"), token, on, refused: asSpendFailure }
+		return sendSealed(d, enclave, ready, to, attempt, o)
 	}
 	return { ragequit, forget: () => seeds.clear() }
 }

@@ -55,7 +55,7 @@ describe("wallet schema", () => {
 			{ ...wire, payload: `${payload}a` },
 			{ ...wire, responseKey: `0x${"cd".repeat(15)}` },
 			{ ...wire, responseKey: `0x${"cd".repeat(17)}` },
-			// What a wallet answered to the method this schema no longer has: no anchor, no payload.
+			// What a wallet answered to the method this schema no longer has: no anchor, no transaction.
 			{ ok: true, payload, responseKey },
 			{ ...wire, ok: "true" },
 		]

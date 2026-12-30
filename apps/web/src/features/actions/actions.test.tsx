@@ -26,7 +26,7 @@ import { signerReason } from "../bridge/SignerStop"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 import { exitDone } from "./ExitDialogs"
 import type { HomeAction } from "../balances/AztecPanel"
-import { heldNames, PAYEE_HINT, UNREAD, unshieldDone } from "./shared"
+import { heldNames, PAYEE_HINT, SPEND_WINDOW_LINE, UNREAD, unshieldDone } from "./shared"
 
 afterEach(cleanup)
 
@@ -520,6 +520,8 @@ describe("the action dialogs", () => {
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
 		const dialog = await openDialog(app, LABELS.active, "Send from this label")
+		// No S1 dates this build's send out.
+		expect(dialog.queryByText(SPEND_WINDOW_LINE)).toBeNull()
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		const to = dialog.getByLabelText("Recipient on Aztec")
 		for (const bad of [0n, 3n]) {
@@ -556,7 +558,7 @@ describe("the action dialogs", () => {
 
 	// Fails if the label's own send, where the wallet seals it, hides that the signed record is behind the posted list, or
 	// names no label. The browser suite cannot reach this: the bot signs a list that holds a label as it posts it.
-	test("a label's send that the signed record leaves behind the posted list says so with the label, and sends nothing", async () => {
+	test("a label's send where the wallet seals it states its window, and one the signed record leaves behind the posted list says so with the label, and sends nothing", async () => {
 		const facts = { label: "0x0000…0002" }
 		const app = renderApp({
 			build: { pin: PIN_POLICY, claimS1: true },
@@ -573,6 +575,7 @@ describe("the action dialogs", () => {
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
 		const dialog = await openDialog(app, LABELS.active, "Send from this label")
+		dialog.getByText(SPEND_WINDOW_LINE)
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))
