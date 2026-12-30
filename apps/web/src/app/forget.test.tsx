@@ -7,7 +7,7 @@ import { BridgeFailure } from "../data/errors"
 import { createFixtureSource } from "../data/fixtures"
 import { ACCOUNTS } from "../data/fixtures/seed"
 import type { AztecReceipt, Sent } from "../data/ports"
-import type { DataSource } from "../data/source"
+import type { DataSource, SeedHold } from "../data/source"
 import type { AztecAddress } from "../data/stack-types"
 import { type App, AppProvider, type CollectFailure, useApp } from "./context"
 import type { SendHooks } from "./useTx"
@@ -127,6 +127,30 @@ test("Forget this device drops failed collects, left-out turns, notices and requ
 		false,
 		undefined,
 	])
+})
+
+/** A seed hold as the stack's: each `forget` ends the attempts taken before it. */
+function seedHold(): SeedHold {
+	let forgets = 0
+	return {
+		forget: () => void forgets++,
+		attempt: () => {
+			const at = forgets
+			return () => at === forgets
+		},
+	}
+}
+
+test("Forget this device ends every sealed send's and ragequit's attempt before it awaits anything", async () => {
+	const { at, source } = mount((s) => ({ ...s, sendSeed: seedHold(), ragequitSeed: seedHold() }))
+	const live = [source.sendSeed?.attempt(), source.ragequitSeed?.attempt()]
+	let seen: (boolean | undefined)[] = []
+	await act(async () => {
+		const forgetting = at.app.forget()
+		seen = live.map((l) => l?.())
+		await forgetting
+	})
+	expect(seen).toEqual([false, false])
 })
 
 const DISCONNECT_FAILED = new Error("the wallet did not answer the disconnect")
