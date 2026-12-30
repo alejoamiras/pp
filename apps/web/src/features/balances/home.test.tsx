@@ -9,7 +9,7 @@ import { LABELS } from "../../data/fixtures/seed"
 import { clickSignIn, connectAztec, labelRow, noteRow, publicNoteRow, renderApp, signIn } from "../../test-utils/app"
 import { PUBLIC_NOTES_LINE } from "./PublicNotes"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
-import { RECOVERY_PLAIN, RECOVERY_PLAIN_NO_EXITS } from "../../app/copy"
+import { RECOVERY_PLAIN, RECOVERY_PLAIN_NO_EXITS, RECOVERY_PLAIN_SPEND_WALLET } from "../../app/copy"
 
 afterEach(cleanup)
 
@@ -200,17 +200,19 @@ describe("home", () => {
 		expect(reasonOf(request())).toMatch(/public balance/)
 	})
 
-	// Fails if a pinned page, which refuses Unshield, promises Unshield in its legend or a label row, or names Send other
-	// than where its wallet seals it: only claims that publish an S1 let a pinned page's private send out.
+	// Fails if a pinned page, which refuses Unshield, promises Unshield in its legend or a label row, or names Send or the
+	// withdrawal other than where its wallet seals them: only claims that publish an S1 let a pinned page's private
+	// spends out.
 	test.each([
-		{ build: "whose wallet seals Send", b: { pin: PIN_POLICY, claimS1: true as const }, send: true },
+		{ build: "whose wallet seals Send and the withdrawal", b: { pin: PIN_POLICY, claimS1: true as const }, send: true },
 		{ build: "whose claims publish no S1", b: { pin: PIN_POLICY }, send: false },
-	])("a pinned page $build names Send in its legend and label rows only there", async ({ b, send }) => {
+	])("a pinned page $build names Send and the withdrawal in its legend and label rows only there", async ({ b, send }) => {
 		const app = renderApp({ build: b })
 		await connectAztec(app.user)
 		await waitFor(() => labelRow(LABELS.revoked).getByText("Not enabled yet"))
 		const legend = screen.getByRole("region", { name: "Label states" }).textContent
-		expect(/Send works\./.test(legend ?? "")).toBe(send)
+		expect(/Send and Withdraw to Ethereum work\./.test(legend ?? "")).toBe(send)
+		expect(/\bSend\b|Withdraw to Ethereum/.test(legend ?? "")).toBe(send)
 		expect(legend).not.toMatch(/Unshield/)
 		for (const row of screen.getAllByTestId("label-row")) expect(row.textContent).not.toMatch(/Send and Unshield (work|open|wait)/)
 		// A fresh read of a label not yet in would open nothing where neither spend is offered.
@@ -219,12 +221,35 @@ describe("home", () => {
 
 	// Fails if a page that offers no exit describes leaving, ragequit or a withdrawal as something it does, or if a page
 	// that offers exits loses those words; a pin that refuses the withdrawals still offers the ragequit, and with it the
-	// way back to Ethereum the header and the recovery sentence promise.
+	// way back to Ethereum the header and the recovery sentence promise, and where its wallet seals the label's
+	// withdrawal, that withdrawal's words too, never the public balance's.
 	test.each([
-		{ build: "exits", b: {}, exits: true, ragequit: true },
-		{ build: "no exit co-signer", b: { noExitCosigner: true as const }, exits: false, ragequit: false },
-		{ build: "a pin that refuses the withdrawals", b: { pin: PIN_POLICY }, exits: false, ragequit: true },
-	])("a page with $build describes leaving only where it offers it", async ({ b, exits, ragequit }) => {
+		{ build: "exits", b: {}, exits: true, privateExits: true, ragequit: true, recovery: RECOVERY_PLAIN },
+		{
+			build: "no exit co-signer",
+			b: { noExitCosigner: true as const },
+			exits: false,
+			privateExits: false,
+			ragequit: false,
+			recovery: RECOVERY_PLAIN_NO_EXITS,
+		},
+		{
+			build: "a pin that refuses the withdrawals",
+			b: { pin: PIN_POLICY },
+			exits: false,
+			privateExits: false,
+			ragequit: true,
+			recovery: RECOVERY_PLAIN,
+		},
+		{
+			build: "a pin whose wallet seals the label's withdrawal",
+			b: { pin: PIN_POLICY, claimS1: true as const },
+			exits: false,
+			privateExits: true,
+			ragequit: true,
+			recovery: RECOVERY_PLAIN_SPEND_WALLET,
+		},
+	])("a page with $build describes leaving only where it offers it", async ({ b, exits, privateExits, ragequit, recovery }) => {
 		const app = renderApp({ build: b })
 		const page = () => document.body.textContent ?? ""
 		screen.getByText(
@@ -232,23 +257,23 @@ describe("home", () => {
 				? "Move labelled funds between the pool on Ethereum and Aztec."
 				: "Move labelled funds from the pool on Ethereum to Aztec.",
 		)
-		screen.getByText(ragequit ? RECOVERY_PLAIN : RECOVERY_PLAIN_NO_EXITS)
+		screen.getByText(recovery)
 		await connectAztec(app.user)
 		await waitFor(() => labelRow(LABELS.active).getByText("Enabled"))
 		await waitFor(() => screen.getByTestId("public-row"))
 		await waitFor(() => screen.getByText(/^Usable on Aztec/))
 		const leaving = [
-			/Withdraw to Ethereum does not show the label/,
-			/Withdrawing from here shows no label/,
-			/protected exit to Ethereum/,
-		]
-		for (const words of leaving) expect(words.test(page()), String(words)).toBe(exits)
+			[/Withdraw to Ethereum does not show the label/, privateExits],
+			[/Withdrawing from here shows no label/, exits],
+			[/protected exit to Ethereum/, privateExits],
+		] as const
+		for (const [words, shown] of leaving) expect(words.test(page()), String(words)).toBe(shown)
 		expect(/Ragequit is public/.test(page())).toBe(ragequit)
 		const shield = () => within(screen.getByTestId("public-row")).getByRole<HTMLButtonElement>("button", { name: "Shield" })
 		await waitFor(() => expect(shield().disabled).toBe(false))
 		await app.user.click(shield())
 		const dialog = await screen.findByTestId("action-dialog")
-		expect(/protected exit to Ethereum/.test(dialog.textContent ?? "")).toBe(exits)
+		expect(/protected exit to Ethereum/.test(dialog.textContent ?? "")).toBe(privateExits)
 	})
 
 	// Fails if a page that refuses opening a payment request says, when the wallet can't list request codes, that the

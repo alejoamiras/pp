@@ -199,8 +199,9 @@ async function openForm(app: Awaited<ReturnType<typeof demoApp>>) {
 
 describe("a page with no way back out of Aztec", () => {
 	// Fails if a page that cannot move bridged funds back out lets the Ethereum spend start without saying so first, if a
-	// page whose ragequit moves them back says they stay on Aztec, or if a page whose ragequit only a wallet that builds
-	// spend requests can make leaves that wallet, and the account it needs, unsaid; or says it where the ragequit needs neither.
+	// page whose ragequit moves them back says they stay on Aztec, if a page whose ragequit only a wallet that builds
+	// spend requests can make leaves that wallet, and the account it needs, unsaid, or says it where the ragequit needs
+	// neither; or if a page whose wallet seals a withdrawal from a label says the ragequit is the only way back.
 	test.each([
 		{ build: "exits", b: undefined, warns: [] as string[], back: true, send: true },
 		{
@@ -222,7 +223,7 @@ describe("a page with no way back out of Aztec", () => {
 			b: { pin: PIN_POLICY, claimS1: true as const },
 			warns: [
 				"can't unshield bridged funds",
-				"go back to Ethereum only by ragequit",
+				"go back to Ethereum only from their label, by Withdraw to Ethereum or by ragequit, each of which needs",
 				"a wallet that builds spend requests",
 				"the account added to it for the bridge",
 				"Sending privately needs the same.",
@@ -236,7 +237,11 @@ describe("a page with no way back out of Aztec", () => {
 				pin: PIN_POLICY && { ...PIN_POLICY, refused: { ...PIN_POLICY.refused, transferPrivate: "UNSIGNED_OUTPUTS" as const } },
 				claimS1: true as const,
 			},
-			warns: ["can't send bridged funds or unshield them", "a wallet that builds spend requests"],
+			warns: [
+				"can't send bridged funds or unshield them",
+				"only from their label, by Withdraw to Ethereum or by ragequit",
+				"a wallet that builds spend requests",
+			],
 			back: true,
 			send: false,
 		},

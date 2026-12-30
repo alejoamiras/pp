@@ -5,7 +5,10 @@ import { messageOf, pageMessageOf } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { STAGE_COPY } from "../../data/pending"
 import type { AztecPort } from "../../data/ports"
+import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 import { connectAztec, FIXTURE_PAGE, labelRow, receiptsReading, renderApp, signIn } from "../../test-utils/app"
+import { REPEAT_EXIT_LINE } from "./ExitDialogs"
+import { SPEND_WINDOW_LINE } from "./shared"
 
 afterEach(cleanup)
 
@@ -36,6 +39,46 @@ async function review(app: ReturnType<typeof renderApp>, dialog: ReturnType<type
 	await app.user.click(await dialog.findByRole("button", { name: "Review" }))
 	return within(await dialog.findByTestId("exit-review"))
 }
+
+describe("the label's withdrawal where the wallet seals it", () => {
+	// Fails if a build whose wallet seals the withdrawal keeps the label's Withdraw closed, reviews it without its window,
+	// the repeat warning or the wait for Ethereum's finality, keeps a seed past an edit of the form, or hands the port an
+	// attempt that does not end when the hold the Confirm took is dropped.
+	test("opens, reviews its window, its repeat and its finality, and sends under the hold the Confirm took", async () => {
+		let holding = true
+		const exitSeed = { forget: vi.fn(), attempt: vi.fn(() => () => holding) }
+		let live: (() => boolean) | undefined
+		const app = renderApp({
+			build: { pin: PIN_POLICY, claimS1: true },
+			patch: (s) => ({
+				...s,
+				exitSeed,
+				aztec: {
+					...s.aztec,
+					exitPrivate: (from, a, on) => {
+						live = on.live
+						return s.aztec.exitPrivate(from, a, on)
+					},
+				},
+			}),
+		})
+		await signIn(app.user)
+		await connectAztec(app.user)
+		const dialog = await openWithdraw(app)
+		const confirm = await review(app, dialog, "1")
+		expect(exitSeed.forget).toHaveBeenCalled()
+		expect([...confirm.getByTestId("exit-sealed-notes").children].map((p) => p.textContent)).toEqual([
+			SPEND_WINDOW_LINE,
+			REPEAT_EXIT_LINE,
+			"Once it is on Aztec, collect its ticket on Ethereum from Exits after its epoch is proven and Ethereum has finalized that proof.",
+		])
+		await app.user.click(confirm.getByRole("button", { name: WITHDRAW }))
+		await waitFor(() => expect(live?.()).toBe(true))
+		expect(exitSeed.attempt).toHaveBeenCalledTimes(1)
+		holding = false
+		expect(live?.()).toBe(false)
+	})
+})
 
 describe("the label's withdrawal to Ethereum", () => {
 	test("the confirm shows the exact amount and what is public; the payee is on Exits once the wallet holds the send", async () => {

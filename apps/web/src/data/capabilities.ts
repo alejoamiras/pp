@@ -184,12 +184,13 @@ export const buildRefusal = (
 	(t.noExitCosigner && EXITS.has(action) ? "EXITS_UNAVAILABLE" : undefined)
 
 /**
- * Which spends a label's allow-list state opens the build offers: a pin refuses Unshield, and Send unless the wallet
- * seals it under the ASP's signed record.
+ * Which spends a label's allow-list state opens the build offers: a pin refuses Unshield, and Send and the private
+ * withdrawal unless the wallet seals them under the ASP's signed record.
  */
 export const labelSpendsOf = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner" | "claimS1">): LabelSpends => ({
 	send: buildRefusal("transferPrivate", t) === undefined,
 	unshield: buildRefusal("unshield", t) === undefined,
+	exit: offersPrivateExits(t),
 })
 
 /**
@@ -200,13 +201,17 @@ export const sendNeedsSpendWallet = (t: Pick<CapabilityTargets, "claimS1" | "pin
 	t.claimS1 === true && labelSpendsOf(t).send
 
 /** What the build's page offers of the actions its sentences name (`pageMessageOf`). */
-export const pageOffers = (t: Pick<CapabilityTargets, "pin" | "noExitCosigner" | "claimS1">): PageOffers => ({
-	exits: offersExits(t),
-	privateExits: offersPrivateExits(t),
-	ragequit: offersRagequit(t),
-	...labelSpendsOf(t),
-	requests: buildRefusal("openRequest", t) === undefined,
-})
+export function pageOffers(t: Pick<CapabilityTargets, "pin" | "noExitCosigner" | "claimS1">): PageOffers {
+	const { send, unshield, exit } = labelSpendsOf(t)
+	return {
+		exits: offersExits(t),
+		privateExits: exit,
+		ragequit: offersRagequit(t),
+		send,
+		unshield,
+		requests: buildRefusal("openRequest", t) === undefined,
+	}
+}
 
 /**
  * What the grant must allow for `action`'s button to open, first refusal first: its own action, and for Request a

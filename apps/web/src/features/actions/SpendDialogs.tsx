@@ -1,5 +1,5 @@
 import { useApp } from "../../app/context"
-import { offersExits } from "../../data/capabilities"
+import { offersPrivateExits } from "../../data/capabilities"
 import type { AztecAddress } from "../../data/stack-types"
 import { changesOf } from "../../data/pending"
 import type { LabelBalance } from "../../data/ports"
@@ -188,7 +188,7 @@ export function ShieldDialog({ account, amount: available, onClose }: { account:
 		<ActionShell
 			title="Shield"
 			description={`Moves public balance into a public note under a new label. Unshield moves it back to a public balance${
-				offersExits(source.deployment) ? "; it cannot leave through the protected exit to Ethereum" : ""
+				offersPrivateExits(source.deployment) ? "; it cannot leave through the protected exit to Ethereum" : ""
 			}.`}
 			action="shield"
 			state={act.state}
