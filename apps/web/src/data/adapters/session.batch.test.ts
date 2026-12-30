@@ -339,6 +339,7 @@ describe("the stack session's batches", () => {
 			ready: vi.fn(async () => {}),
 			seal: vi.fn(seal),
 			landed: vi.fn(),
+			forget: vi.fn(),
 			unsent: vi.fn(async () => undefined),
 			pinner: vi.fn(),
 			watch: QUIET_WATCH,
@@ -352,6 +353,37 @@ describe("the stack session's batches", () => {
 		expect(asked.claims.calls.map((c) => c.name)).toEqual(["sponsor_unconditionally", "claim_from_pool", "claim_from_pool"])
 		expect(r.sends).toEqual([sealed])
 		expect(sealer.landed.mock.calls).toEqual([[RECIPIENT, asked.receipts]])
+	})
+
+	// Fails if a chunk whose session closed while its claims were read, as Forget this device closes it, still asks the
+	// enclave for its S1.
+	test("where claims publish an S1, a chunk whose session closes while its claims are read seals and sends nothing", async () => {
+		const sealer = {
+			ready: vi.fn(),
+			seal: vi.fn(),
+			landed: vi.fn(),
+			forget: vi.fn(),
+			unsent: vi.fn(),
+			pinner: vi.fn(),
+			watch: QUIET_WATCH,
+		}
+		const r = await rig(sealer)
+		let reach = () => {}
+		const reached = new Promise<void>((x) => (reach = x))
+		let release = () => {}
+		const read = new Promise<void>((x) => (release = x))
+		const part = r.client.claimCall.getMockImplementation() as (s: unknown, x: BridgeReceipt) => Promise<unknown>
+		r.client.claimCall.mockImplementationOnce(async (s: unknown, x: BridgeReceipt) => {
+			reach()
+			await read
+			return part(s, x) as never
+		})
+		const run = r.batch.claim(["r1", "r2"], on, checked(70n, 70n))
+		await reached
+		r.session.close()
+		release()
+		await expect(run).rejects.toMatchObject({ code: "SESSION_CLOSED" })
+		expect([sealer.seal.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([0, 0])
 	})
 
 	test("a chunk an empty sponsor cannot pay for fails before the wallet sees it; only emptiness is checked", async () => {

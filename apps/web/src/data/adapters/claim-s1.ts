@@ -80,6 +80,11 @@ export interface ClaimSealer {
 	seal(c: ClaimToSeal): Promise<ExecutionPayload>
 	/** Forgets the seed and anchor of the claims of `receipts` to `recipient`, once a send of them landed. */
 	landed(recipient: AztecAddress, receipts: readonly BridgeReceipt[]): void
+	/**
+	 * Forgets every kept seed and anchor, as Forget this device does: a seal under way keeps the one it took, and a
+	 * later seal of the same claims draws new ones.
+	 */
+	forget(): void
 	/** For `sendThroughWallet`: `staleAnchor`. */
 	unsent(err: unknown, kind: WalletKind): Promise<BridgeFailure | undefined>
 	/**
@@ -317,6 +322,7 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 		ready: () => asSealing(checked()).then(() => undefined),
 		seal: (c) => asSealing(seal(c)),
 		landed: (recipient, receipts) => kept.delete(claimKey(recipient, receipts)),
+		forget: () => kept.clear(),
 		unsent: staleAnchor,
 		watch,
 		pinner: () => pinLink().then((l) => (wallet: DiscoveryPinWallet) => pinDiscovery(wallet, token, l.core)),

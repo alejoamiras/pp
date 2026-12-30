@@ -244,18 +244,31 @@ const loadSends = loadOnce(
 		),
 )
 
-type RequestSide = Pick<AztecPort, "openRequest" | "payRequest" | "requestCodes"> & Pick<ReceiptPort, "requestStatus">
+type RequestSide = Pick<AztecPort, "openRequest" | "payRequest" | "requestCodes"> &
+	Pick<ReceiptPort, "requestStatus" | "forgetRequestStatuses">
+/** Set once the requests load, so forgetting their statuses before then loads nothing. */
+let loadedRequests: RequestSide | null = null
+let requestForgets = 0
 const loadRequests = loadOnce(
 	(): Promise<RequestSide> =>
-		Promise.all([importChunk(import("./requests")), loadAztec()]).then(([m, side]) =>
-			m.stackRequests({
+		Promise.all([importChunk(import("./requests")), loadAztec()]).then(([m, side]) => {
+			loadedRequests = m.stackRequests({
 				aztec: side.deps,
 				sponsoredFpc: deployment.sponsoredFpc,
 				publicBalance: (owner) => side.port.publicBalance(owner),
 				registry,
-			}),
-		),
+			})
+			return loadedRequests
+		}),
 )
+/** As `exitRead`, for a listing or status read of the requests. */
+async function requestRead<T>(read: (r: RequestSide) => Promise<T>): Promise<T> {
+	const at = requestForgets
+	const requests = await loadRequests()
+	const started = read(requests)
+	if (at !== requestForgets) requests.forgetRequestStatuses()
+	return started
+}
 
 const sessions: SessionPort = {
 	open: async (a) => (await loadSessions()).open(a),
@@ -292,7 +305,7 @@ const aztec: AztecPort = {
 	},
 	openRequest: async (from, on) => (await loadRequests()).openRequest(from, on),
 	payRequest: async (from, a, on) => (await loadRequests()).payRequest(from, a, on),
-	requestCodes: async (owner) => (await loadRequests()).requestCodes(owner),
+	requestCodes: (owner) => requestRead((r) => r.requestCodes(owner)),
 	publicNotesByLabel: async (owner, read) => (await loadAztec()).port.publicNotesByLabel(owner, read),
 	publicNoteValues: async (owner, label) => (await loadAztec()).port.publicNoteValues(owner, label),
 	unshieldPublicNotes: async (from, a, on) => (await loadSends()).unshieldPublicNotes(from, a, on),
@@ -371,7 +384,11 @@ const ports: Omit<DataSource, "deployment"> = {
 	receipts: {
 		aztec: async (txHash) => (await aztecChunk()).readReceipt((await loadAztec()).deps.node, txHash),
 		aztecRevertView: async (txHash, blockHash) => (await aztecChunk()).readRevertView(target.nodeUrl, txHash, blockHash),
-		requestStatus: async (commitment) => (await loadRequests()).requestStatus(commitment),
+		requestStatus: (commitment) => requestRead((r) => r.requestStatus(commitment)),
+		forgetRequestStatuses: () => {
+			requestForgets++
+			loadedRequests?.forgetRequestStatuses()
+		},
 	},
 	timer: browserTimer,
 	walletWaits: waits,
