@@ -27,6 +27,7 @@ import {
 	provesBridge,
 	verifiedOf,
 } from "../data/bridge-machine"
+import { buildRefusal } from "../data/capabilities"
 import { BridgeFailure, type UiCode } from "../data/errors"
 import { pickActions } from "../data/model"
 import type { Session } from "../data/ports"
@@ -375,6 +376,8 @@ interface HeldDeps {
 	subject: BridgeSubject | null
 	picking: boolean
 	verdict: SignerVerdict | null
+	/** Where its build refuses the claim, whatever the wallet, the screen offers nothing that sends. */
+	source: DataSource
 	/** The screen's own Check again. */
 	check(): Promise<unknown>
 	/** Opens a note as the pool showed it, then reads (`useCheck`'s `recheck`). */
@@ -383,8 +386,12 @@ interface HeldDeps {
 }
 
 /** The screen's mode, and what the pool's rows may do to a note whose bridge the screen holds verified (`verifiedOf`). */
-function useHeld({ machine, subject, picking, verdict, check, openAndCheck, checkPick }: HeldDeps) {
-	const screen = useMemo(() => screenMode(machine, subject, picking, verdict), [machine, subject, picking, verdict])
+function useHeld({ machine, subject, picking, verdict, source, check, openAndCheck, checkPick }: HeldDeps) {
+	const buildRefused = buildRefusal("claim", source.deployment) !== undefined
+	const screen = useMemo(
+		() => screenMode(machine, subject, picking, verdict, buildRefused),
+		[machine, subject, picking, verdict, buildRefused],
+	)
 	return {
 		screen,
 		/**
@@ -550,7 +557,7 @@ export function useBridgeFlow({ settled, ...deps }: Deps) {
 	const { submit, resend, retry } = useSingle({ dispatch, machine, subject, setSubject, run, fresh, send, shownNow, bound })
 	const { check, recheck: openAndCheck } = useCheck({ driver, dispatch, settled, fresh, run, subject, machine, setSubject, shownNow })
 	const batch = useBatch({ driver, dispatch, machine, subject, setSubject, run, fresh, send, settled, following, setPicking, shownNow })
-	const held = useHeld({ machine, subject, picking, verdict, check, openAndCheck, checkPick: batch.checkPick })
+	const held = useHeld({ machine, subject, picking, verdict, source, check, openAndCheck, checkPick: batch.checkPick })
 
 	const claim = useCallback(async () => {
 		if (!driver || !machine.record) return

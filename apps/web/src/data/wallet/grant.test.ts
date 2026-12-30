@@ -97,6 +97,19 @@ describe("the grant of the token's private events", () => {
 	})
 })
 
+describe("the request of a build that sends nothing", () => {
+	// Fails if the SDK's request of a build without an exit co-signer carries a transaction capability, or reads its
+	// capabilities by place, which puts the token's events under another type once the transaction is left out.
+	test("carries no transaction capability, and a wallet's grant of it still reads the token's events", () => {
+		const T = { hub: address(0xa1) as AztecAddress, token: address(0xb2) as AztecAddress, sponsoredFpc: address(0xc3) as AztecAddress }
+		const request = stageManifest("2e", { ...T, noExitCosigner: true })
+		const caps = toSdkManifest(request).capabilities as unknown as Record<string, unknown>[]
+		expect(caps.map((c) => c.type)).toEqual(["accounts", "contracts", "simulation", "data"])
+		const granted = caps.map((c) => (c.type === "accounts" ? { ...c, accounts: [{ item: address(0x1c4f) }] } : c))
+		expect(parseGrant(request, { granted }).privateEvents).toEqual([T.token])
+	})
+})
+
 describe("the granted accounts", () => {
 	test("read the wallet's answer as untrusted input", () => {
 		const hostile = {

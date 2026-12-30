@@ -2,13 +2,14 @@
 
 This runbook opens the app in your own browser against Sepolia and the public Aztec testnet, on the
 own pool's deployment or the operator's pool1 ("The operator's pool" below). Everything runs on one
-host. Your laptop reaches it through one forwarded port.
+host. Your laptop reaches it through one forwarded port. The page shows balances only ("Balances
+only" below).
 
 The app and its build need no key: the build reads only the deployment file, which holds public
 addresses and URLs. The operator's commands named here (`bot`, `asp`, `seed`, `open` and `pause`) each
 read their keys from the key file inside the command; none takes a key as an argument or prints one. A
 key never goes on a command line, into a log or a message, or into any file but the key file. The only
-keys you handle are the two you read yourself from the key file and import into MetaMask ("What you
+key you handle is the one you read yourself from the key file and import into MetaMask ("What you
 need").
 
 ## What you need
@@ -41,18 +42,11 @@ need").
   the chain without those leaves, then dry-run your change again. These and the other commands
   named here (`verify-deployment`, `open`, `seed`) are `@pp/testnet`'s:
   `bun packages/testnet/src/cli/<command>.ts <deployment file>`; see `packages/testnet/README.md`.
-  On pool1 a bridge also needs the entries open, which the operator does ("Entries", under "The
-  operator's pool").
 - **On your laptop:** Chrome with two extensions.
-  - **MetaMask** on Sepolia, with two accounts:
-    - the **owner**, who holds the pool note;
-    - a **sender**, funded with Sepolia ETH, which pays for the bridge.
-    The bridge refuses the owner as the sender: that would link the owner to the bridge.
-    Where a build offers Collect, collect from a third account: collecting from the sender ties its
-    bridge to the exit in public.
-    For the hand test these are the file's demo owner and demo sender. You read their keys,
-    `DEMO_OWNER_KEY` and `DEMO_SENDER_KEY`, from the key file in your own terminal and import them into
-    MetaMask; no command prints or hands over either ([Keys](../../packages/testnet/README.md#keys)).
+  - **MetaMask** on Sepolia, with the **owner**'s account, which holds the pool note. For the hand
+    test it is the file's demo owner. You read its key, `DEMO_OWNER_KEY`, from the key file in your own
+    terminal and import it into MetaMask; no command prints or hands it over
+    ([Keys](../../packages/testnet/README.md#keys)).
   - **Nulo** v1.3.0, switched to its built-in **Testnet** network (Settings → Networks → Switch).
 
 ## Start the app on the host
@@ -143,7 +137,7 @@ file path it is given is absolute.
    ```
 
 2. Open `http://localhost:28600` in Chrome. Always use this exact address. Your wallets' permissions
-   and the page's saved bridge progress belong to it. Another port or `127.0.0.1` is a new site to both.
+   belong to it. Another port or `127.0.0.1` is a new site to them.
 3. In MetaMask, select the owner account, then press **Sign in with Ethereum** on the page. MetaMask
    asks to connect this site, then to sign.
 4. Press **Connect Aztec wallet** and choose Nulo. The page shows nine symbols: press **They match** only
@@ -157,15 +151,10 @@ A balance needs two things:
   Sepolia transactions from the owner, paid in its ETH, one MetaMask prompt each: the key that
   authorises its spends, then the key senders encrypt its notes to. The notes show once both have
   mined.
-- **A pool note deposited for the owner.** On the own pool, a registered owner presses **Mint and
-  deposit** on Balances and enters at most 1,000 tUSD. The page proves the deposit, then sends from
-  the owner, one MetaMask prompt each: a mint of the test token it lacks, the entrypoint's approval
-  (a reset to 0 first when an old allowance is left) and the deposit. The mock ASP approves the note
-  within about 3 minutes (a 12 s scan, one post per 120 s, then a Sepolia block), until others' approved deposits reach the file's totals; the owners' are
-  always approved. The dialog states both totals: past either, a deposit still lands in the pool and
-  is never approved, and the page cannot tell how much of either is left. pool1 has no such button:
-  the operator's ASP decides its approvals.
-  The operator can also deposit: for the demo owner, `seed --demo` registers it (paid by its own key)
+- **A pool note deposited for the owner.** On the own pool the mock ASP approves the note within
+  about 3 minutes (a 12 s scan, one post per 120 s, then a Sepolia block), until others' approved
+  deposits reach the file's totals; the owners' are always approved. On pool1 the operator's ASP
+  decides its approvals. The operator deposits: for the demo owner, `seed --demo` registers it (paid by its own key)
   and deposits for it; for any other registered owner, `seed --recipient <owner address>`;
   `--recipient` refuses the canary owner. Do not sign in as the
   canary owner: its notes (`seed` without a flag) are the canary's. Each canary run takes the first
@@ -173,7 +162,7 @@ A balance needs two things:
   of it, which in both committed deployment files is the whole note.
 
 A note deposited while the page is open reads "Not approved yet" until the ASP approves it, then
-"Approved", with **Bridge to Aztec**, without a reload: the page reads its notes again every few
+"Approved", without a reload: the page reads its notes again every few
 seconds. If the page failed to read the deposit's time from Sepolia, which is rare, the note can stay
 missing or unapproved; reload the page and sign in again.
 
@@ -216,8 +205,7 @@ entries differ:
   the cadence like an addition, up to about 10 minutes. No list ages out, so the bot sends no
   heartbeat and posts nothing while the lists stay the same. While the operator's root moves faster
   than the bot can match, a due change goes out with the last root it matched, which can leave a newer
-  approval for a later post. Until that post, a deposit approved since the last one shows as "Not found in the latest list",
-  and Send and Unshield stay closed for it.
+  approval for a later post. Until that post, a deposit approved since the last one shows as "Not found in the latest list".
 - The own pool's bot batches the same way, at most once every 2 minutes of Aztec chain time
   (`botListCadenceSec: 120` in `testnet-own-g7.json`): a label approved or shielded within 2 minutes of
   its last change post waits for the next. Chain time moves in 72-second slots, so a shield's label
@@ -227,8 +215,8 @@ entries differ:
 
 ### Entries
 
-pool1's entries stay paused until the deployment's operator opens them: ask the operator to run `open`
-before you bridge, and `pause` once you are done. Opening and pausing each take the guardian's key from
+pool1's entries stay paused until the deployment's operator opens them with `open` before a bridge,
+and pauses them with `pause` once it is done. Opening and pausing each take the guardian's key from
 the key file. The operator runs them from the repository's root, with `<factory>` the file's
 `bridge.factory`. To open:
 
@@ -299,7 +287,7 @@ systemd-run --user --unit=pp-pool1-app --description="pp pool1 app server" \
 
 It claims port 28601, beside the own pool's 28600, and refuses to start for the reasons in step 4.
 Forward and open `localhost:28601` the way "Open it on your laptop" does for 28600. It is a different
-site to your wallets and to the page's saved progress.
+site to your wallets.
 
 To see either one, run `systemctl --user status pp-pool1-bot` (or `pp-pool1-app`): it shows the
 state and the main pid. Then read the end of its log (`serve.log` for the app):
@@ -331,19 +319,15 @@ A restart costs this:
 - **The app** forgets its request windows, so the first request of each kind that a page makes goes to
   the operator straight away. Leave 5 minutes between restarts here too.
 
-## Leave the pool
+## Balances only
 
-A page built from this repository offers no exit on testnet. Its testnet build bundles no exit
-co-signer, and an exit's burn on Aztec would land with nothing to co-sign its settle on Ethereum. So
-**Withdraw to Ethereum** and **Leave to Ethereum (ragequit)** stay disabled and say why before any
-wallet request, and your funds stay in your Aztec wallet. The connect request leaves both out.
-**Collect on Ethereum** stays disabled too, for an exit made elsewhere, which the page leaves
-unchanged. Before **Bridge to Aztec**, the form says that this page can't move the funds back to
-Ethereum.
+A page built from this repository for testnet shows balances only, because it was built without the
+link to the enclave, and money sent through it could not leave to Ethereum.
 
 ## What to expect
 
-The times below come from three sources:
+The times below are the canary's: the page sends none of these steps ("Balances only"). They come
+from three sources:
 - two canary runs per pool, on 2026-11-28 and 2026-11-29
   (`packages/testnet/reports/testnet-own-canary-2026-11-28.json`,
   `testnet-own-canary-2026-11-29.json`, `testnet-pool1-canary-2026-11-28.json` and
@@ -357,12 +341,10 @@ The times below come from three sources:
 A canary row gives each run's time, 2026-11-28's first. Two runs give no worst case; the one
 exception is pool1's shield, whose first run waited through a burst of root updates. The canary
 collects its exits one after another, 2 in the first run and 4 in the second, so a collect's time is
-the run's total divided by that count. The canary runs in Node and makes every proof itself; in the
-browser, Nulo proves the claim (the page offers no exit on testnet), and no browser run has been
-timed. None of the rows counts the time you spend in your wallets.
+the run's total divided by that count. The canary runs in Node and makes every proof itself.
 
 One wait is the allow list on Aztec. Until the bot posts a root that holds a newly approved label,
-Send and Unshield stay closed for it, and it reads "Not found in the latest list". The allow-list rows below were measured while the bot waited for Sepolia finality:
+it reads "Not found in the latest list". The allow-list rows below were measured while the bot waited for Sepolia finality:
 about 18 minutes after an approval, longer on pool1 while the operator's root kept changing. The bot
 no longer waits, and should post within about 10 minutes of the operator's last root update (an
 estimate; no canary run has timed it yet); while updates come faster than the selected block's lag
@@ -375,12 +357,10 @@ Every run below predates the two live roots. The page then read a label as "List
 the posted root was more than 25 minutes old, and with the finality wait the root was 14 to 21 minutes
 old while the bot posted, about every 6 minutes. Now no list ages out: "List out of date" means only
 that the list the page read is not the posted one, and it clears once the page reads the posted list.
-A gap in posts or a burst of root updates no longer closes Send and Unshield for a label already
-enabled.
 
-The exit figures below are the canary's own, from its 2026-11-28 and 2026-11-29 runs, which collected
-their exits; the page offers none on testnet ("Leave the pool"). The other long wait comes after an
-exit, **Withdraw to Ethereum** or **Leave to Ethereum**: "Ready to collect" comes only once the proof of the exit's epoch lands on Sepolia. An epoch is 32 slots of
+The exit figures below come from the canary's 2026-11-28 and 2026-11-29 runs, which collected their
+exits. The other long wait comes after an
+exit, Withdraw to Ethereum or Leave to Ethereum: "Ready to collect" comes only once the proof of the exit's epoch lands on Sepolia. An epoch is 32 slots of
 72 seconds, 38.4 minutes. In each of the four canary runs, the epoch of its exits got a single root,
 over the whole epoch, 4.8 to 5.6 minutes after the epoch ended. So an exit waits for the rest of its
 epoch and about 5 minutes more: about 5 minutes from an epoch's last slot, about 44 minutes from its
@@ -395,18 +375,17 @@ How soon the page shows a deposit as approved is in "Get a test balance" and in 
 
 | Step | Typical | Worst seen |
 |---|---|---|
-| **Bridge to Aztec**: the proof, then the Sepolia transaction until mined | 34 s, then 27 s | — |
+| Bridge to Aztec: the proof, then the Sepolia transaction until mined | 34 s, then 27 s | — |
 | From mined to "Ready to claim" | 7 s, then 9 s | — |
-| **Claim on Aztec**, until the claim is checkpointed | 1.7 min, then 1.4 min | — |
+| Claim on Aztec, until the claim is checkpointed | 1.7 min, then 1.4 min | — |
 | A newly approved label becomes usable on Aztec | about 18 min (15 to 21 min) | 90 min, around a 76-minute gap in posts |
 | A usable label reads "List out of date" | not while the bot posts | 65 min once, in that gap |
 | After a shield, until the new label reads "Enabled" | 32 s, then 16 s (it waits for the bot's next post) | — |
-| **Withdraw to Ethereum**, until the exit is checkpointed | 1.2 min, from the public balance or a label (second run only) | — |
+| Withdraw to Ethereum, until the exit is checkpointed | 1.2 min, from the public balance or a label (second run only) | — |
 | After an exit, until "Ready to collect" (the epoch proof) | 8.6 min, then 34.3 min; 5 to 44 min by where the exit falls in its epoch | — |
-| **Collect on Ethereum** | 12 s, then 23 s | — |
+| Collect on Ethereum | 12 s, then 23 s | — |
 
-The three exit rows are the canary's; the page offers no exit on testnet ("Leave the pool"). These
-own-pool rows predate its bot's 2-minute cadence for list changes: a new label, approved or
+These own-pool rows predate its bot's 2-minute cadence for list changes: a new label, approved or
 shielded, can now wait up to about 2.5 minutes more for its post. They also predate the two live
 roots, so the "List out of date" row, which followed the gap in posts, would not recur.
 
@@ -414,18 +393,17 @@ roots, so the "List out of date" row, which followed the gap in posts, would not
 
 | Step | Typical | Worst seen |
 |---|---|---|
-| **Bridge to Aztec**: the proof, then the Sepolia transaction until mined | 53 s, then 51 s | — |
+| Bridge to Aztec: the proof, then the Sepolia transaction until mined | 53 s, then 51 s | — |
 | From mined to "Ready to claim" | under 1 s, then 2 s | — |
-| **Claim on Aztec**, until the claim is checkpointed | 2.0 min, then 1.3 min | — |
+| Claim on Aztec, until the claim is checkpointed | 2.0 min, then 1.3 min | — |
 | A newly approved label becomes usable on Aztec | about 18 min while the operator's root is quiet; 25 min (median) after 12 root updates measured on 2026-11-28, all in bursts | 41 min, in a burst of 9 root updates |
 | A usable label reads "List out of date" | not while the operator's root is quiet | 22 min, during a 26-minute burst of root updates |
 | After a shield, until the new label reads "Enabled" | 33 s (second run) | 24.5 min, during a burst (first run) |
-| **Withdraw to Ethereum**, until the exit is checkpointed | 1.2 min, from the public balance or a label (second run only) | — |
+| Withdraw to Ethereum, until the exit is checkpointed | 1.2 min, from the public balance or a label (second run only) | — |
 | After an exit, until "Ready to collect" (the epoch proof) | 10.0 min, then 36.9 min; 5 to 44 min by where the exit falls in its epoch | — |
-| **Collect on Ethereum** | 16 s, both runs | — |
+| Collect on Ethereum | 16 s, both runs | — |
 
-The three exit rows are the canary's; the page offers no exit on testnet ("Leave the pool"). These
-pool1 rows predate its bot's 10-minute cadence for list changes: a new label, approved or
+These pool1 rows predate its bot's 10-minute cadence for list changes: a new label, approved or
 shielded, can now wait up to about 10 minutes more for its post. They also predate the two live
 roots: the bot no longer posts on a heartbeat, and the "List out of date" row, which followed the
 burst of root updates, would not recur.
@@ -437,23 +415,19 @@ burst of root updates, would not recur.
 | The page does not load | The forward is down, or `serve` stopped | Restart the `ssh` line; check `serve` on the host, or ask its operator |
 | "Connect your Ethereum wallet first." | MetaMask has shared no account with this site | Press **Sign in with Ethereum** and approve MetaMask's request ("Open it on your laptop", step 3) |
 | "Your Ethereum wallet is on another network. …" | MetaMask is not on Sepolia | Switch MetaMask to Sepolia |
-| "The bridge would fail on Ethereum, so nothing was sent." | The bridge's check on Sepolia failed after the proof; paused entries give this | Ask the deployment's operator whether the entries are open ("Entries"), then bridge again |
-| "Switch your Ethereum wallet to a separate account: …" | The owner is selected to pay for a bridge | Select the sender account in MetaMask |
 | "Select your signed-in account in your Ethereum wallet: the keystore registers …" | Another account is selected while registering | Select the owner account in MetaMask, then press **Register** |
 | "The pool's keystore holds other keys for this account, …" | The owner registered with another app's keys | Sign in with an owner this app registered, or a fresh one |
 | A note still shows "Not approved yet" well after its approval | On pool1 the page can lag (next row); rarely, the page failed to read the deposit's time from Sepolia | Reload the page and sign in again |
 | On pool1, a deposit the operator approved still shows as unapproved | `serve` asks the operator's ASP for the root and the leaves at most once every 5 minutes each | Wait up to 10 minutes, then press Refresh |
 | "Allow list #… being reset: wait for its next post" | The registry's poster was replaced, which clears the list until the new poster posts | Wait for the next post, then press Refresh |
-| **Withdraw to Ethereum**, **Leave to Ethereum** and **Collect on Ethereum** are disabled, each with its reason (`EXITS_UNAVAILABLE`, `COSIGNER_MISSING`) | A testnet build bundles no exit co-signer, so it offers no exit and collects none ("Leave the pool") | Nothing on this page: your funds stay in your Aztec wallet, which this page can't move back to Ethereum, and an exit made elsewhere is unchanged |
 | "The Aztec node does not answer. …" | The public testnet node is unreachable | Wait, then try again |
 | "The Aztec node serves L1 chain …; this app is built for …" | The node is on another network or rollup | Report it: the deployment file is out of date |
 | "That wallet is no longer available. Search again." | The wallet you chose is not in the page's latest search | Open Nulo, unlock it, search again |
 | "The wallet has not authorized this app. Unlock it, then try again." | The wallet refused the request as unauthorized | Unlock Nulo, then connect again |
 | "The wallet disconnected. Open it, then try again." | The wallet reported that it disconnected | Open Nulo, then connect again |
-| "Connect your Aztec wallet first." | No Aztec wallet is connected to the page: none was, or Nulo disconnected or locked during a bridge | Open Nulo and press **Connect Aztec wallet**, then press the button again |
+| "Connect your Aztec wallet first." | No Aztec wallet is connected to the page: none was, or Nulo disconnected or locked | Open Nulo and press **Connect Aztec wallet** |
 | "A network request failed, and this step sent nothing. Try again." | A request to the node, Sepolia or the services failed | Run the two `curl` checks ("Start the app on the host", step 5); a `502` names the service, and `serve`'s log says why. The public node and RPC also rate-limit: wait a minute |
 | "Your transaction went through, but the page could not read its result yet. …" | The transaction mined with success, then reading what it did from Sepolia failed or came back incomplete | Do not send it again; wait a minute, then reload |
-| "The bridge stopped. The proving files did not load or did not match what this app expects, …" | `serve` could not verify the proving files: it answers them `503 proving files unavailable` and logs `serve: <cid>: <reason>` | Check `PP_CIRCUITS_DIR`, and run `fetch` again |
 
 ## Stopping
 

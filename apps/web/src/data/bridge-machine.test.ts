@@ -522,3 +522,48 @@ describe("the single screen's events, in every state", () => {
 		}
 	})
 })
+
+describe("a build that refuses the claim", () => {
+	const READS: readonly string[] = ["check", "switch-chain", "start-again"]
+	// Fails if, where the build refuses the claim, the form, a stop, a sent bridge or a batch offers anything but a read:
+	// every action that is not listed as one counts as a send, a new one included, so the screen closes it unnamed.
+	test("leaves every screen its reads alone, across screens that together offer every action", () => {
+		const offers = ["prove-again", "send-again", "prepare-again", "claim", "switch-chain", "switch-account", "check", "none"] as const
+		const stops = offers.flatMap((offer) =>
+			(["preparing", "prepared", "claiming"] as const).map((during) =>
+				bridgeReducer(S.starting(), fail("RPC_FAILED", offer, during)),
+			),
+		)
+		const batch = run(
+			{ type: "batch", attempts: [attempt, { ...attempt, seq: 2, note: 8n }, { ...attempt, seq: 3, note: 9n }] },
+			{
+				type: "batch-settled",
+				picks: [
+					{ note: 7n, state: "bridged", record: record("claimable"), claim: "ready" },
+					{ note: 8n, state: "unconfirmed", code: "UNCERTAIN" },
+					{ note: 9n, state: "open" },
+				],
+			},
+		)
+		const screens = [S.idle(), S.claimable(), ...stops, batch]
+		const offered = new Set(screens.flatMap((m) => screenMode(m, null, false, null).actions))
+		expect([...offered].sort()).toEqual(
+			[
+				"submit",
+				"check",
+				"send-again",
+				"prove-again",
+				"try-again",
+				"switch-chain",
+				"start-again",
+				"claim",
+				"send-rest",
+				"retry",
+			].sort(),
+		)
+		for (const m of screens) {
+			const all = screenMode(m, null, false, null).actions
+			expect(screenMode(m, null, false, null, true).actions).toEqual(all.filter((a) => READS.includes(a)))
+		}
+	})
+})
