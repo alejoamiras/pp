@@ -25,14 +25,22 @@ export interface CapabilityTargets {
 	readonly claimS1?: boolean
 	/** The wallet's discovery is pinned to S1s: the pin's scopes, and the actions refused for it. */
 	readonly pin?: PinPolicy
-	/** The build bundles no exit co-signer, so no exit could settle: each is refused before any wallet request. */
+	/**
+	 * The build bundles no exit co-signer, so nothing it sends could leave to Ethereum: it reads only, and refuses every
+	 * send before any wallet request.
+	 */
 	readonly noExitCosigner?: true
 }
 
 /** Why the build refuses an action before any wallet request: its pinned discovery, or no exit co-signer. */
 export type BuildRefusal = BuildCode
 
-const BUILD_REFUSALS: Record<BuildRefusal, true> = { EXITS_UNAVAILABLE: true, UNSIGNED_OUTPUTS: true, REQUESTS_UNPAYABLE: true }
+const BUILD_REFUSALS: Record<BuildRefusal, true> = {
+	READ_ONLY: true,
+	EXITS_UNAVAILABLE: true,
+	UNSIGNED_OUTPUTS: true,
+	REQUESTS_UNPAYABLE: true,
+}
 
 /** Whether `code` is a refusal of the build's own, which no grant changes. */
 export const isBuildRefusal = (code: string): code is BuildRefusal => Object.hasOwn(BUILD_REFUSALS, code)
@@ -169,19 +177,24 @@ const ridersOf = (action: AztecAction, t: CapabilityTargets): FunctionScope[] =>
 
 export const inStage = (action: AztecAction, stage: Stage): boolean => STAGE_ORDER[ACTIONS[action].stage] <= STAGE_ORDER[stage]
 
-const EXITS: ReadonlySet<AztecAction> = new Set(["ragequit", "exitPublic", "exitPrivate", "exitPrivatePair"])
-
 /**
- * Why the build refuses `action` outright, whatever the wallet grants; `undefined` when it does not. A pin lets a
- * private send or a private exit out only where the wallet seals it, which needs claims that publish an S1.
+ * Why the build refuses `action` outright, whatever the wallet grants; `undefined` when it does not. Without an exit
+ * co-signer it refuses every send. A pin lets a private send or a private exit out only where the wallet seals it,
+ * which needs claims that publish an S1.
  */
 export const buildRefusal = (
 	action: AztecAction,
 	t: Pick<CapabilityTargets, "pin" | "noExitCosigner" | "claimS1">,
 ): BuildRefusal | undefined =>
+	(t.noExitCosigner && ACTIONS[action].kind === "send" ? "READ_ONLY" : undefined) ??
 	t.pin?.refused[action] ??
-	(t.pin && t.claimS1 !== true ? SEALED_SPENDS.get(action) : undefined) ??
-	(t.noExitCosigner && EXITS.has(action) ? "EXITS_UNAVAILABLE" : undefined)
+	(t.pin && t.claimS1 !== true ? SEALED_SPENDS.get(action) : undefined)
+
+/**
+ * Whether the build only reads: one without an exit co-signer could let no money out, so it takes none in. It refuses
+ * every send (`buildRefusal`), and with them the bridge's claim, which closes the bridge itself, and the pool deposit.
+ */
+export const readsOnly = (t: Pick<CapabilityTargets, "noExitCosigner">): boolean => t.noExitCosigner === true
 
 /**
  * Which spends a label's allow-list state opens the build offers: a pin refuses Unshield, and Send and the private
@@ -291,17 +304,21 @@ const inBucket = (bucket: ScopeBucket, kind: ActionSpec["kind"]): boolean =>
 
 function scopesIn(bucket: ScopeBucket, stage: Stage, t: CapabilityTargets): FunctionScope[] {
 	const out: FunctionScope[] = []
+	let sends = false
 	// The build refuses some actions outright, so it never asks for them.
 	for (const a of actionsOf(stage).filter((a) => buildRefusal(a, t) === undefined)) {
 		const { contract, fn, kind } = ACTIONS[a]
 		if (!inBucket(bucket, kind)) continue
 		out.push({ contract: t[contract], function: fn })
 		// A rider two sends share is asked for once.
-		if (kind === "send")
+		if (kind === "send") {
+			sends = true
 			out.push(...ridersOf(a, t).filter((r) => !out.some((s) => s.contract === r.contract && s.function === r.function)))
+		}
 	}
 	if (bucket === "simulation.utilities") out.push(...(t.pin?.functions ?? []).map((f) => ({ contract: t.token, function: f })))
-	else out.push({ contract: t.sponsoredFpc, function: SPONSOR })
+	// The sponsor rides in each send, so a build that asks for none asks for it neither.
+	else if (sends) out.push({ contract: t.sponsoredFpc, function: SPONSOR })
 	return out
 }
 

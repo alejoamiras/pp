@@ -141,7 +141,7 @@ export type AspRecordCode =
 export const spendRefusalCode = (r: SpendWalletRefusal): SpendCode => (r === "DEPLOYMENT_MISMATCH" ? "WALLET_DEPLOYMENT_MISMATCH" : r)
 
 /** An action the build refuses before any wallet request (`BuildRefusal`): it bundles no exit co-signer, or pins S1s. */
-export type BuildCode = "EXITS_UNAVAILABLE" | "UNSIGNED_OUTPUTS" | "REQUESTS_UNPAYABLE"
+export type BuildCode = "READ_ONLY" | "EXITS_UNAVAILABLE" | "UNSIGNED_OUTPUTS" | "REQUESTS_UNPAYABLE"
 
 /**
  * The failures of the wallet's discovery pin to S1s (bridge-core's `DiscoveryPinFailure`). Pinning builds run on the
@@ -374,6 +374,8 @@ const MESSAGES: Record<UiCode, string> = {
 	ASP_LABEL_BEHIND: ASP_RECORD_SENTENCES.ASP_LABEL_BEHIND({}),
 	ASP_LABEL_UNCHECKED: ASP_RECORD_SENTENCES.ASP_LABEL_UNCHECKED({}),
 	WALLET_LABEL_REFUSED: ASP_RECORD_SENTENCES.WALLET_LABEL_REFUSED({}),
+	READ_ONLY:
+		"This page shows balances only, because it was built without the link to the enclave, and money sent through it could not leave to Ethereum.",
 	EXITS_UNAVAILABLE:
 		"Withdrawing to Ethereum, ragequit included, isn't available on this page, and nothing was sent. Your funds stay in your Aztec wallet, and this page can't move them back to Ethereum.",
 	REQUESTS_UNPAYABLE:

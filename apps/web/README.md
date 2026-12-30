@@ -49,12 +49,11 @@ paid by the SponsoredFPC. On the local stack
 (chain 31337 over a loopback RPC) the build can also send a bridge and collect an exit from anvil's
 dev account, so the demo needs no second wallet account. A build whose manifest names the experimental
 generation's enclave signer bundles that signer's policy co-signer behind `#exit-cosigner` (see below); of the
-others, only the local stack's bundles one there, its in-process enclave. Every other stack build bundles
-`exit-cosigner.stub.ts` and closes **Withdraw to Ethereum** and **Leave to Ethereum** before any wallet
-request, with the reason in words: an exit's burn would land on Aztec with nothing to co-sign its settle.
-The connect request leaves them out, and Collect is closed with its own reason. Such a page says
-before Bridge to Aztec that it can't move the funds back to Ethereum, describes no exit in its standing
-copy, and lists in Details the actions the build refuses apart from what the wallet allows. The fixture builds
+others, only the local stack's bundles one there, its in-process enclave. Every other stack build, a testnet build among them, bundles
+`exit-cosigner.stub.ts` and reads only. Its header says that it shows balances only, and why; it refuses every
+send before any wallet request, the Ethereum step of Bridge to Aztec, the claim and Mint and deposit among them;
+its connect request asks for no send and no fee sponsor; and Details lists the actions the build refuses apart
+from what the wallet allows. Collect is closed with its own reason. The fixture builds
 simulate exits in memory. It is served by `serve`, which also serves
 the three proving files of each circuit the app proves, from `PP_CIRCUITS_DIR`, the pool checkout's
 circuit builds that the stack's CLI prints; they are never part of a build. Those are `transact_1x1`,
@@ -168,8 +167,8 @@ so its payee is worth a look on Exits first, and that each ticket is collected o
 epoch's proof. Every other build bundles `screened-exit-s1.stub.ts`, and its withdrawal goes out through the
 withdraw adapter.
 
-A stack build whose target carries a deposit (the local stack, and the own pool on testnet when its
-deployment file bounds its mock ASP) offers Mint and deposit to a registered owner: one dialog that
+A stack build whose target carries a deposit (the local stack; a testnet build, whose own pool carries one
+when its deployment file bounds its mock ASP, reads only) offers Mint and deposit to a registered owner: one dialog that
 proves the deposit, mints the test token the owner lacks, approves the entrypoint and deposits, one
 wallet prompt per step. Before it proves, it checks the amount against the pool's minimum and the
 file's maximum and reads that the pool, its token and the bridge on chain agree with the build; it

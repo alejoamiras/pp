@@ -8,6 +8,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react"
 import { isAddressEqual } from "viem"
 import { useApp, usePageMessage } from "../../app/context"
 import { useLive } from "../../app/live"
+import { readsOnly } from "../../data/capabilities"
 import { type DepositResult, runDeposit } from "../../data/deposit"
 import { codeOf, messageOf, type UiCode } from "../../data/errors"
 import { inputPrompt, parseAmount } from "../../data/parse"
@@ -414,12 +415,17 @@ export function DepositDialog({ session, port, onClose }: Props) {
  */
 export function useDepositDialog(session: Session): { open(): void; dialog: ReactNode } {
 	const [openIn, setOpenIn] = useState<Session | null>(null)
-	const port = session.deposit
+	const port = usePageDeposit(session)
 	const dialog = openIn === session && port ? <DepositDialog session={session} port={port} onClose={() => setOpenIn(null)} /> : null
 	return { open: () => setOpenIn(session), dialog }
 }
 
-/** Mint and deposit; nothing where the session offers no deposit. */
+/** The session's deposit where the page takes one: none where the build only reads (`readsOnly`). */
+export function usePageDeposit(session: Session): DepositPort | undefined {
+	return readsOnly(useApp().source.deployment) ? undefined : session.deposit
+}
+
+/** Mint and deposit; nothing where the page takes no deposit. */
 export function DepositEntry({
 	session,
 	onOpen,
@@ -429,7 +435,7 @@ export function DepositEntry({
 	onOpen(): void
 	variant?: "primary" | "secondary"
 }) {
-	if (!session.deposit) return null
+	if (!usePageDeposit(session)) return null
 	return (
 		<ActionButton variant={variant} onClick={onOpen}>
 			Mint and deposit

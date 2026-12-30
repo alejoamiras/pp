@@ -163,31 +163,20 @@ function wayBack(d: Parameters<typeof offersRagequit>[0] & Parameters<typeof off
 const refusedSpends = (s: LabelSpends): string[] => [...(s.send ? [] : ["send"]), ...(s.unshield ? [] : ["unshield"])]
 
 /**
- * What the page can't do with bridged funds, said before the spend: with no way out from a label, move them back to
- * Ethereum; where it refuses Send or Unshield, those too, and with a way out, that the label's withdrawal or ragequit
- * is their only way back and, where the wallet builds it, what that takes, which a Send it offers there takes too.
- * Nothing where it offers the ragequit, Send and Unshield.
+ * What the page can't do with bridged funds, said before the spend: where it refuses Send or Unshield, those, and that
+ * the label's withdrawal or ragequit is their only way back and, where the wallet builds it, what that takes, which a
+ * Send it offers there takes too. Nothing where it offers them all, nor where it offers no way out: such a build
+ * refuses the bridge itself, and Submit says why.
  */
 function NoWayBack() {
 	const { deployment } = useApp().source
 	const refused = refusedSpends(labelSpendsOf(deployment))
-	if (offersRagequit(deployment) || offersPrivateExits(deployment)) {
-		if (refused.length === 0) return null
-		return (
-			<Callout tone="attn" title="Bridged funds leave only from their label">
-				<span data-testid="no-way-back">
-					This page can't {refused.length > 1 ? "send bridged funds or unshield them" : `${refused[0]} bridged funds`}. They go
-					back to Ethereum {wayBack(deployment)}.{sendNeedsSpendWallet(deployment) ? " Sending privately needs the same." : ""}
-				</span>
-			</Callout>
-		)
-	}
+	if (refused.length === 0 || !(offersRagequit(deployment) || offersPrivateExits(deployment))) return null
 	return (
-		<Callout tone="attn" title="Bridged funds stay on Aztec">
+		<Callout tone="attn" title="Bridged funds leave only from their label">
 			<span data-testid="no-way-back">
-				This page can't move funds from Aztec back to Ethereum
-				{refused.length > 0 ? `, ${refused.map((v) => `${v} them`).join(" or ")}` : ""}. Once bridged, they stay in your Aztec
-				wallet.
+				This page can't {refused.length > 1 ? "send bridged funds or unshield them" : `${refused[0]} bridged funds`}. They go back
+				to Ethereum {wayBack(deployment)}.{sendNeedsSpendWallet(deployment) ? " Sending privately needs the same." : ""}
 			</span>
 		</Callout>
 	)

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { RECOVERY_PLAIN, RECOVERY_PRECISE, RECOVERY_PRECISE_NO_EXITS } from "../../app/copy"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 import { BridgeFailure, messageOf } from "../../data/errors"
-import { CONNECT_GRANT } from "./ConnectDialog"
+import { CONNECT_GRANT, READ_GRANT } from "./ConnectDialog"
 import { NETWORK_UNKNOWN, SIGNED_NOT_OPENED } from "./EthereumSignIn"
 import { FAKE_SIGNATURE } from "../../data/fixtures/l1"
 import { ACCOUNTS } from "../../data/fixtures/seed"
@@ -80,6 +80,14 @@ describe("connect", () => {
 		expect(
 			["private balances and notes", "private events", "register", "simulate", "fees"].filter((w) => !CONNECT_GRANT.includes(w)),
 		).toEqual([])
+	})
+
+	// Fails if a build that asks for no send still says its wallet is asked to send or to have the fees paid.
+	test("the connect step of a build that reads only says it asks for no send", async () => {
+		const app = renderApp({ build: { noExitCosigner: true } })
+		await app.user.click(screen.getByTestId("connect-button"))
+		within(await screen.findByTestId("connect-dialog")).getByText(READ_GRANT)
+		expect([/\bsend transactions\b/, /fees/].filter((w) => w.test(READ_GRANT))).toEqual([])
 	})
 
 	test("a wallet on another chain is asked to switch and never to sign; a failed sign-in says what to do; signing in again works", async () => {
@@ -409,7 +417,20 @@ describe("the shell", () => {
 		{
 			build: "no exit co-signer",
 			b: { noExitCosigner: true as const },
-			refused: ["Leave to Ethereum (ragequit)", PUBLIC_EXIT, LABEL_EXIT],
+			// It reads only: every send is refused, the claim of a bridge among them.
+			refused: [
+				"Claim a bridge",
+				"Leave to Ethereum (ragequit)",
+				"Send privately",
+				"Send from several labels",
+				"Unshield",
+				PUBLIC_EXIT,
+				LABEL_EXIT,
+				"Shield",
+				"Request a payment",
+				"Pay a request",
+				"Unshield public notes",
+			],
 		},
 		{
 			build: "a pin, with claims that publish no S1",
