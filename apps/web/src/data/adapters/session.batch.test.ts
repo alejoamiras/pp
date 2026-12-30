@@ -164,6 +164,7 @@ async function rig(sealer?: ClaimSealer) {
 		aztec,
 		storage: storage(),
 		open: (async () => ({ l1Address: OWNER, pool: { notes: async () => [] } })) as unknown as typeof openBridgeSession,
+		checkPool: async () => {},
 		prepare: (async (_s: unknown, r: { note: bigint }) => ({
 			nullifier: r.note + 84n,
 			amount: 70n,

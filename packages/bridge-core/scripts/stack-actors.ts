@@ -5,6 +5,7 @@
  * afresh per process, so a re-run on a kept stack never meets a registered owner or a used nonce.
  * Local stack only: funding goes through anvil's own methods.
  */
+import { bridgeKeysTypedData } from "@pp/bridge-spec"
 import { anvilAccount, circuitsDir, type Seeder, seeder } from "@pp/pool-client/testing"
 import { createTestClient, createWalletClient, type Hex, http, parseEther, type Transport, type WalletClient } from "viem"
 import { foundry } from "viem/chains"
@@ -74,9 +75,19 @@ export async function owner(m: BridgeStack, seed: Seeder, values: readonly bigin
 	return { index, address: user.address, signature: user.signature, notes, register: user.register, deposit: user.deposit }
 }
 
-export const sessionOf = (m: BridgeStack, o: Pick<Owner, "address" | "signature">) =>
+/** The owner's bridge-keys signature for `m`, made with its mnemonic key as its wallet would. */
+export const bridgeSignatureOf = (m: BridgeStack, o: Pick<Owner, "index" | "address">): Promise<Hex> =>
+	anvilAccount(o.index).signTypedData(bridgeKeysTypedData({ l1Address: o.address, chainId: m.chainId, portal: m.bridge.portal }))
+
+export const sessionOf = async (m: BridgeStack, o: Pick<Owner, "index" | "address" | "signature">) =>
 	// Resolved per session, not at import: a module that only imports this one needs no pool checkout.
-	openBridgeSession({ manifest: m, l1Address: o.address, signature: o.signature, artifacts: { kind: "dir", path: circuitsDir() } })
+	openBridgeSession({
+		manifest: m,
+		l1Address: o.address,
+		signature: o.signature,
+		bridgeSignature: await bridgeSignatureOf(m, o),
+		artifacts: { kind: "dir", path: circuitsDir() },
+	})
 
 /** An Ethereum sender that signs locally, over `transport` (plain HTTP by default). */
 export async function sender(m: BridgeStack, transport?: Transport): Promise<WalletClient> {

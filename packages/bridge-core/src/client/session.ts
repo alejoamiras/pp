@@ -1,6 +1,14 @@
-import { deriveClaimKey } from "@pp/bridge-spec"
-import { type ArtifactSource, type IGroth16Prover, openPoolClient, type PoolClient, type PoolConfig } from "@pp/pool-client"
-import { type Address, getAddress, type Hex } from "viem"
+import { bridgeKeysTypedData, deriveClaimKey } from "@pp/bridge-spec"
+import {
+	type ArtifactSource,
+	type IGroth16Prover,
+	normaliseSignature,
+	openPoolClient,
+	type PoolClient,
+	type PoolConfig,
+	verifySigner,
+} from "@pp/pool-client"
+import { type Address, getAddress, type Hex, verifyTypedData } from "viem"
 import type { StackManifest } from "../stack-manifest"
 import { guarded } from "./boundary"
 import { BridgeClientError } from "./errors"
@@ -97,12 +105,17 @@ export class BridgeSession {
 }
 
 /**
- * Builds a session from a pool client that has already verified `signature` for `l1Address`.
- * Module-internal: the package exports `openBridgeSession` only.
+ * Builds a session from a pool client opened for `l1Address`, and a bridge-keys signature already checked by
+ * `checkBridgeSignature`. Module-internal: the package exports `openBridgeSession` only.
  */
-export async function sessionFromPool(pool: SessionPool, m: StackManifest, l1Address: Address, signature: Hex): Promise<BridgeSession> {
+export async function sessionFromPool(
+	pool: SessionPool,
+	m: StackManifest,
+	l1Address: Address,
+	bridgeSignature: Hex,
+): Promise<BridgeSession> {
 	const bridge = bridgeOf(m)
-	const claimKey = deriveClaimKey(signature, l1Address)
+	const claimKey = deriveClaimKey(bridgeSignature, l1Address)
 	const journal = await deriveJournalKeys(claimKey)
 	return new BridgeSession(CONSTRUCT, {
 		pool: bindPool(pool),
@@ -113,23 +126,60 @@ export async function sessionFromPool(pool: SessionPool, m: StackManifest, l1Add
 }
 
 /**
- * Opens the pool client from the owner's secret-derivation signature (pool-client verifies it
- * against `secretDerivationTypedData` and `l1Address`), then derives the claim key and the journal
- * keys from the same signature. Never log or persist `signature`.
+ * Whether `signature` is `l1Address`'s over the pool's sign-in payload (`secretDerivationTypedData`), in the 65- or
+ * the 64-byte form. Only an account's own key can make one: a contract account's signature is refused.
+ * @throws BridgeClientError `POOL_SIGNATURE_INVALID`
+ */
+export function checkPoolSignature(l1Address: Address, signature: Hex): Promise<void> {
+	return guarded(async () => {
+		try {
+			await verifySigner(getAddress(l1Address), normaliseSignature(signature))
+		} catch {
+			throw new BridgeClientError("POOL_SIGNATURE_INVALID")
+		}
+	})
+}
+
+/**
+ * Whether `signature` is `l1Address`'s over the bridge-keys payload of `m`'s chain and portal
+ * (`bridgeKeysTypedData`), in the 65- or the 64-byte form; viem recovers from 65 bytes only.
+ * @throws BridgeClientError `BRIDGE_SIGNATURE_INVALID`; `DEPLOYMENT_MISMATCH` when `m` carries no bridge
+ */
+export function checkBridgeSignature(m: StackManifest, l1Address: Address, signature: Hex): Promise<void> {
+	return guarded(async () => {
+		const { portal } = bridgeOf(m)
+		// A malformed or zero address, like a malformed signature, is a signature that cannot be this account's.
+		const valid = await Promise.resolve()
+			.then(() => {
+				const payload = bridgeKeysTypedData({ l1Address, chainId: m.chainId, portal })
+				return verifyTypedData({ address: l1Address, signature: normaliseSignature(signature), ...payload })
+			})
+			.catch(() => false)
+		if (!valid) throw new BridgeClientError("BRIDGE_SIGNATURE_INVALID")
+	})
+}
+
+/**
+ * Checks both sign-in signatures, then opens the pool client from the pool's (`signature`) and derives the claim
+ * key and the journal keys from the bridge-keys one (`bridgeSignature`) alone. Never log or persist either.
+ * @throws BridgeClientError `POOL_SIGNATURE_INVALID`, `BRIDGE_SIGNATURE_INVALID`, each before the pool client opens
  */
 export function openBridgeSession(a: {
 	manifest: StackManifest
 	l1Address: Address
 	signature: Hex
+	bridgeSignature: Hex
 	artifacts: ArtifactSource
 	prover?: IGroth16Prover
 }): Promise<BridgeSession> {
 	return guarded(async () => {
 		// Read once, before any await and inside the boundary: the keys must derive from the very
-		// signature pool-client verified, and a throwing getter must leave as a client error.
-		const { l1Address, signature, artifacts, prover } = a
+		// signatures checked here, and a throwing getter must leave as a client error.
+		const { l1Address, signature, bridgeSignature, artifacts, prover } = a
 		const manifest = structuredClone(a.manifest)
 		bridgeOf(manifest)
+		await checkPoolSignature(l1Address, signature)
+		await checkBridgeSignature(manifest, l1Address, bridgeSignature)
 		const pool = await openPoolClient({
 			pool: poolConfigOf(manifest),
 			l1Address,
@@ -137,7 +187,7 @@ export function openBridgeSession(a: {
 			artifacts,
 			...(prover ? { prover } : {}),
 		})
-		return sessionFromPool(pool, manifest, l1Address, signature)
+		return sessionFromPool(pool, manifest, l1Address, bridgeSignature)
 	})
 }
 
