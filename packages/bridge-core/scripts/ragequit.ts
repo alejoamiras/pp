@@ -85,8 +85,9 @@ const parseFlags = (argv: string[]) =>
 	})
 
 /**
- * The manifest at `path`, refused unless it is the local chain's, settles through the dev enclave key (not
- * `settlesThroughPolicy`) and carries a bridge; its schema refuses non-loopback URLs there.
+ * The manifest at `path`, refused unless it is the local chain's, names no signer (not `settlesThroughPolicy`) and
+ * carries a bridge; its schema refuses non-loopback URLs there. It is trusted to name its signer, as the local stack
+ * writes it, so the dev enclave key that settles here is not read from the chain.
  */
 export function localManifest(path: string | undefined) {
 	if (!path) throw new UsageError("PP_STACK_MANIFEST is not set: start a stack with `bun run demo --keep`")
