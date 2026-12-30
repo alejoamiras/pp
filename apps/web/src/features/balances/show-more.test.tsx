@@ -138,4 +138,27 @@ describe("labels past the first batch", () => {
 		await waitFor(() => expect(total("private")).toMatch(/^47/))
 		expect(screen.queryByText("Not every label is listed")).toBeNull()
 	})
+
+	test("a send across labels says it pays from the labels read so far, and Show more in it reads on until that goes", async () => {
+		const app = renderApp({
+			store: seededStore((s) => {
+				s.aztecNotes.push({ owner: ACCOUNTS.aztec, label: PAST, value: 1_000_000n })
+			}),
+			patch: (s) => ({ ...s, aztec: { ...s.aztec, balancesByLabel: cutAfterOne(s.aztec.balancesByLabel) } }),
+		})
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		await app.user.click(screen.getByRole("button", { name: "Send" }))
+		const dialog = within(await screen.findByTestId("action-dialog"))
+		// Label 1,025 is on no allow list: once read, the send names it among those it leaves out.
+		const leftOut = () =>
+			within(dialog.getByTestId("send-room"))
+				.queryAllByTestId("left-out")
+				.map((r) => BigInt(r.querySelector<HTMLElement>("[data-label]")?.dataset.label ?? ""))
+		await dialog.findByText("Not every label is listed")
+		expect(leftOut()).not.toContain(PAST)
+		await app.user.click(dialog.getByRole("button", { name: "Show more" }))
+		await waitFor(() => expect(leftOut()).toContain(PAST), { timeout: 3000 })
+		expect(dialog.queryByText("Not every label is listed")).toBeNull()
+	})
 })

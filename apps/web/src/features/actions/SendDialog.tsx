@@ -86,7 +86,7 @@ function AmountPart({ form, from, recipient }: { form: Dialog["form"]; from: Azt
 	return (
 		<>
 			<AmountField field={form.amount} />
-			<RoomNote funds={funds} room={room} limits={form.limits} />
+			<RoomNote account={from} funds={funds} room={room} limits={form.limits} />
 			{form.plan ? <SendPreview plan={form.plan} from={from} recipient={recipient} /> : null}
 		</>
 	)
