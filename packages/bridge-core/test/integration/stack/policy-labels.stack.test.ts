@@ -7,7 +7,6 @@ import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { SPEND_WINDOW } from "@pp/bridge-spec"
 import { checkValidity } from "@pp/tee-policy/validity"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
-import { account, owner } from "./support/actors"
 import { exitKit } from "./support/exit-kit"
 import { claimBridgedWithS1, type claimedWithS1, type PolicySigner, suiteSigner } from "./support/policy-kit"
 import { s1Checks } from "./support/s1-checks"
@@ -26,8 +25,8 @@ afterAll(async () => {
 
 const { signerS1In, expectListedHeldOnce } = s1Checks(k.m.aztecNode, () => signer)
 
-// The case takes about 415 s on CI's runner, 250 s of it in pool proofs that no order shortens; a slow runner took
-// 1.45 times as long, about 600 s.
+// The case took 436 to 502 s on CI's runner, half of it in pool proofs; one runner took 1.45 times as long, which
+// projects to about 730 s.
 const CASE_TIMEOUT_MS = 900_000
 
 describe("the policy signer, out of process, at the widest send", () => {
@@ -37,23 +36,14 @@ describe("the policy signer, out of process, at the widest send", () => {
 			await k.timed("TP1 labels", async () => {
 				// The nullifier rule's ceiling at eight labels, with each part's change and the recipient's handshake.
 				const counts = [6, 6, 6, 6, 6, 6, 6, 1]
+				// Each label's bridges and claims timed apart, the first to a fresh account and the rest to it.
 				const labels = await k.timed("TP1 labels setup", async () => {
-					const at = (i: number) => `TP1 label ${i + 1} of ${counts.length}, ${counts[i]} notes`
-					// One owner at a time: each approval moves the ASP root, and a spend proves against the latest one only.
-					const owners: Awaited<ReturnType<typeof owner>>[] = []
-					for (const i of counts.keys()) owners.push(await k.timed(`${at(i)}: owner`, () => owner(k.m, k.seed, [100n])))
-					const holder = await account(k.dev())
-					await k.timed("TP1 labels: holder deployed", () => holder.deploy())
-					// A label's bridges each spend the change of the one before, but the labels' owners, senders and
-					// notes are their own, so the eight chains run side by side; the claims share the one device, in order.
-					const bridging = counts.map((n, i) =>
-						k.timed(`${at(i)}: bridges`, () => k.bridgedFrom(owners[i]!, Array(n).fill(10n), holder)),
-					)
-					// Every chain's failure is handled: the first in label order fails the case, and none goes unhandled.
-					void Promise.allSettled(bridging)
 					const claimed: Awaited<ReturnType<typeof claimedWithS1>>[] = []
-					for (const [i, bridged] of bridging.entries())
-						claimed.push(await k.timed(`${at(i)}: claims`, async () => claimBridgedWithS1(k, signer, await bridged)))
+					for (const [i, n] of counts.entries()) {
+						const at = `TP1 label ${i + 1} of ${counts.length}, ${n} notes`
+						const bridged = await k.timed(`${at}: bridges`, () => k.bridged(100n, Array(n).fill(10n), claimed[0]?.holder))
+						claimed.push(await k.timed(`${at}: claims`, () => claimBridgedWithS1(k, signer, bridged)))
+					}
 					return claimed
 				})
 				const holder = labels[0]!.holder

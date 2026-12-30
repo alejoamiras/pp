@@ -41,7 +41,7 @@ import { attached, l1Client } from "./stack"
 /** Each status poll waits this long; the heartbeat ticks every 2 s. */
 const POLL_MS = 1_000
 const STATUS_TIMEOUT_MS = 180_000
-/** A bridge's message is claimable a few checkpoints after its L1 block; waiting this long means the stack stopped. */
+/** A bridge's message is claimable a few checkpoints after its L1 block, far less than this. */
 const CLAIMABLE_TIMEOUT_MS = 120_000
 
 /** `c.waitClaimable(r)`, failing with what it waited for once `CLAIMABLE_TIMEOUT_MS` passes. */
@@ -198,7 +198,7 @@ export function kitOn(m: Stack, dev: () => Device, timings: Record<string, numbe
 			await c.preflight({ recipient: holder.address, wallet: dev().wallet })
 			const spend = await prepareBridgeSpend(session, { note, amount, portal: m.bridge.portal, recipient: holder.address })
 			expect(spend.change.label).toBe(o.notes[0]!.label)
-			// Logged, as submit re-proves a stale root without failing, and side-by-side bridges move one another's state root.
+			// Logged, as submit re-proves a stale root without failing.
 			const onReprove = (code: string) => console.log(`[reprove] bridge of ${amount} from ${o.address}: ${code}`)
 			receipts.push(await c.submit(spend, await sender(m), session, { onReprove }))
 			note = spend.change.commitment
