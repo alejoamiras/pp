@@ -95,8 +95,8 @@ const SHARES =
 /** What the connect request lets the page do, as `stageManifest` asks for it: reads of private data included. */
 export const CONNECT_GRANT = `${SHARES} It also lets the page register the bridge and token contracts, simulate and send transactions to them, and have the deployment pay their fees.`
 
-/** What a build that reads only asks instead: no send, and so no fee sponsor. */
-export const READ_GRANT = `${SHARES} It also lets the page register the bridge and token contracts and simulate transactions to them. It asks for no send.`
+/** What a build that reads only asks instead: one simulated read, its public balance's, and no send or fee sponsor. */
+export const READ_GRANT = `${SHARES} It also lets the page register the bridge and token contracts and simulate the read of your public balance at the token. It asks for no send.`
 
 /** The connect request's text for the build `t`. */
 export const connectGrant = (t: Pick<CapabilityTargets, "noExitCosigner">): string => (readsOnly(t) ? READ_GRANT : CONNECT_GRANT)

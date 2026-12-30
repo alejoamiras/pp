@@ -170,10 +170,12 @@ describe("home", () => {
 		await connectAztec(app.user)
 		await waitFor(() => labelRow(LABELS.active).getByText("Enabled"))
 		await waitFor(() => screen.getByTestId("public-row"))
-		const sends = screen.getAllByRole("button", {
-			name: /^(Bridge to Aztec|Withdraw to Ethereum|Leave to Ethereum|Send|Send from this label|Unshield|Shield|Request a payment|Pay a request)$/,
-		})
-		expect(sends.length).toBeGreaterThanOrEqual(9)
+		// Every button but the page's navigation and its reads, so a send this list does not name is checked too.
+		const open = ["Balances", "Exits", "Details", "Refresh", "Copy address", "Disconnect", "Sign out"]
+		const sends = screen.getAllByRole("button").filter((b) => !open.includes(b.textContent ?? ""))
+		const names = ["Bridge to Aztec", "Withdraw to Ethereum", "Leave to Ethereum (ragequit)", "Send", "Send from this label"]
+		const shown = [...names, "Unshield", "Shield", "Request a payment", "Pay a request"]
+		expect(shown.filter((name) => !sends.some((b) => b.textContent?.startsWith(name)))).toEqual([])
 		for (const button of sends) {
 			expect(isDisabled(button), button.textContent ?? "").toBe(true)
 			expect(reasonOf(button), button.textContent ?? "").toBe(why)

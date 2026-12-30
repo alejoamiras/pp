@@ -197,6 +197,51 @@ async function openForm(app: Awaited<ReturnType<typeof demoApp>>) {
 	await app.user.type(screen.getByLabelText(/Amount to bridge/), "70")
 }
 
+describe("a page that reads only, over bridges a page that sends left in the journal", () => {
+	async function readOnly(store: ReturnType<typeof memoryStore>, patch?: (s: DataSource) => DataSource) {
+		const app = renderApp({ store, build: { noExitCosigner: true }, ...(patch ? { patch } : {}) })
+		act(() => app.control.selectL1Account("owner"))
+		await signIn(app.user)
+		await connectAztec(app.user)
+		act(() => app.control.selectL1Account("sender"))
+		return app
+	}
+
+	// Fails if such a page closes Check again, which only reads, with the refusal of the sends, or leaves Send again open.
+	test("keeps Check again open on an uncertain bridge, and it reads; Send again is closed with the page's reason", async () => {
+		const store = memoryStore()
+		const first = await openBridge(store)
+		first.control.hangNext("send")
+		await submit(first)
+		await screen.findByText(WALLET_HAS_IT)
+		first.unmount()
+		const seen = submitsOf()
+		const second = await readOnly(store, seen.patch)
+		await waitFor(() => noteRow(NOTE).getByText("We can't see your transaction yet"))
+		const again = noteRow(NOTE).getByRole<HTMLButtonElement>("button", { name: "Send again" })
+		expect([again.disabled, reasonOf(again)]).toEqual([true, messageOf("READ_ONLY")])
+		await waitFor(() => expect(noteRow(NOTE).getByRole<HTMLButtonElement>("button", { name: "Check again" }).disabled).toBe(false))
+		await checkAgain(second, seen, noteRow(NOTE))
+		expect([seen.proves, seen.options.length, second.control.state().sent.l1]).toEqual([0, 0, 0])
+	})
+
+	// Fails if such a page shows a resumed bridge's Claim on Aztec open, as if a wallet would be asked.
+	test("closes a resumed bridge's Claim on Aztec with the page's reason", async () => {
+		const store = memoryStore()
+		const first = await openBridge(store)
+		await submit(first)
+		await landed()
+		act(() => first.control.advance(6))
+		await screen.findByText("Next, you")
+		first.unmount()
+		const second = await readOnly(store)
+		await second.user.click(within(await screen.findByTestId("bridge-record")).getByRole("button", { name: "Open" }))
+		const claim = await screen.findByRole<HTMLButtonElement>("button", { name: "Claim on Aztec" })
+		expect([claim.disabled, reasonOf(claim)]).toEqual([true, messageOf("READ_ONLY")])
+		expect(second.control.state().sent.aztec).toBe(0)
+	})
+})
+
 describe("a page with no way back out of Aztec", () => {
 	// Fails if a page that cannot send bridged funds lets the Ethereum spend start without saying so first, if a page
 	// whose ragequit only a wallet that builds spend requests can make leaves that wallet, and the account it needs,

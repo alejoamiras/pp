@@ -61,8 +61,8 @@ function useScreenBusy(): string | undefined {
 
 /**
  * Why this note's bridge, or the main one, cannot start, or `undefined`; `unavailable`: the session has no bridge part.
- * For a button that `sends` or claims, the page's verdict on the enclave signer comes first. A build that refuses the
- * claim refuses it whatever the wallet, so it says so before asking for one.
+ * For a button that `sends` or claims, the page's verdict on the enclave signer comes first, then a build's refusal of
+ * the claim, which no wallet changes; Check again reads only, so neither closes it.
  */
 function useBridgeBlock(unavailable = false, sends = true): string | undefined {
 	const { connection, refusal } = useApp()
@@ -70,11 +70,12 @@ function useBridgeBlock(unavailable = false, sends = true): string | undefined {
 	const busy = useScreenBusy()
 	const signer = signerReason(useSignerVerdict().verdict)
 	const claim = refusal("claim")
+	const built = claim !== null && isBuildRefusal(claim)
 	if (sends && signer !== undefined) return signer
-	if (claim !== null && isBuildRefusal(claim)) return pageMessageOf(claim, page)
+	if (sends && built) return pageMessageOf(claim, page)
 	if (unavailable) return messageOf("BRIDGE_UNAVAILABLE")
 	if (!connection) return messageOf("AZTEC_NOT_CONNECTED")
-	if (claim !== null) return "Your Aztec wallet did not allow claiming. Connect again and allow it."
+	if (claim !== null && !built) return "Your Aztec wallet did not allow claiming. Connect again and allow it."
 	return busy
 }
 

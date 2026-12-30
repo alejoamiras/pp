@@ -67,18 +67,23 @@ export interface DataScope {
 	privateEvents: { contracts: AztecAddress[] }
 }
 
-type BaseCapabilities = [
-	{ type: "accounts"; canGet: true; canCreateAuthWit: false },
-	{ type: "contracts"; contracts: AztecAddress[]; canRegister: true; canGetMetadata: true },
-	{ type: "simulation"; transactions: { scope: FunctionScope[] }; utilities: { scope: FunctionScope[] } },
-	{ type: "transaction"; scope: FunctionScope[] },
-]
+export interface TransactionScope {
+	type: "transaction"
+	scope: FunctionScope[]
+}
+
+export type Capability =
+	| { type: "accounts"; canGet: true; canCreateAuthWit: false }
+	| { type: "contracts"; contracts: AztecAddress[]; canRegister: true; canGetMetadata: true }
+	| { type: "simulation"; transactions: { scope: FunctionScope[] }; utilities: { scope: FunctionScope[] } }
+	| TransactionScope
+	| DataScope
 
 export interface Manifest {
 	version: "1.0"
 	metadata: { name: "pp"; version: string }
-	/** `data` only from a stage with a private-event read. */
-	capabilities: BaseCapabilities | [...BaseCapabilities, DataScope]
+	/** `transaction` only where the build sends, `data` only from a stage with a private-event read. */
+	capabilities: Capability[]
 }
 
 /** Everything the app does on Aztec; dispatch refuses an action whose scopes were not all granted. */
@@ -328,20 +333,22 @@ export const pinScopes = (t: Pick<CapabilityTargets, "token" | "pin">): string[]
 
 /** The request a wallet sees at connect for `stage`. */
 export function stageManifest(stage: Stage, t: CapabilityTargets): Manifest {
-	const base: BaseCapabilities = [
-		{ type: "accounts", canGet: true, canCreateAuthWit: false },
-		{ type: "contracts", contracts: [t.hub, t.token], canRegister: true, canGetMetadata: true },
-		{
-			type: "simulation",
-			transactions: { scope: scopesIn("simulation.transactions", stage, t) },
-			utilities: { scope: scopesIn("simulation.utilities", stage, t) },
-		},
-		{ type: "transaction", scope: scopesIn("transaction", stage, t) },
-	]
+	const sends = scopesIn("transaction", stage, t)
 	const events = [...new Set(actionsOf(stage).flatMap((a) => requiredEvents(a, t)))]
 	return {
 		version: "1.0",
 		metadata: { name: "pp", version: "0.1.0" },
-		capabilities: events.length === 0 ? base : [...base, { type: "data", privateEvents: { contracts: events } }],
+		capabilities: [
+			{ type: "accounts", canGet: true, canCreateAuthWit: false },
+			{ type: "contracts", contracts: [t.hub, t.token], canRegister: true, canGetMetadata: true },
+			{
+				type: "simulation",
+				transactions: { scope: scopesIn("simulation.transactions", stage, t) },
+				utilities: { scope: scopesIn("simulation.utilities", stage, t) },
+			},
+			// A build that sends nothing asks for no transaction at all: what an empty scope allows is the wallet's reading.
+			...(sends.length === 0 ? [] : [{ type: "transaction", scope: sends } as const]),
+			...(events.length === 0 ? [] : [{ type: "data", privateEvents: { contracts: events } } as const]),
+		],
 	}
 }

@@ -67,6 +67,7 @@ describe("claims that publish an S1", () => {
 			const plain = stageManifest(stage, T)
 			const sealing = stageManifest(stage, s1)
 			const [, , sim, sent] = plain.capabilities
+			if (sim?.type !== "simulation" || sent?.type !== "transaction") throw new Error("a sending build's request lists both")
 			expect(sealing.capabilities).toEqual(
 				plain.capabilities.map((c) =>
 					c === sim
@@ -97,7 +98,8 @@ describe("a deployment whose wallet discovery is pinned", () => {
 })
 
 describe("a build that bundles no exit co-signer", () => {
-	// Fails if such a build asks for any send, the sponsor that rides in each included, or drops a read.
+	// Fails if such a build asks for any send, the sponsor that rides in each included, or a transaction capability,
+	// whose empty scope a wallet could read as it likes; or if it drops a read.
 	test.each([
 		["unpinned", {}, publicNoteViews],
 		[
@@ -105,7 +107,7 @@ describe("a build that bundles no exit co-signer", () => {
 			{ claimS1: true, pin: PIN_POLICY },
 			[...publicNoteViews, fn(T.token, "store_discovery_pin"), fn(T.token, "discovery_pin")],
 		],
-	])("asks for its reads alone, %s: no send, no sponsor and an empty transaction scope", (_, build, utilities) => {
+	])("asks for its reads alone, %s: no send, no sponsor and no transaction capability", (_, build, utilities) => {
 		const [accounts, contracts] = manifest([], []).capabilities
 		expect(stageManifest("2e", { ...T, ...build, noExitCosigner: true })).toEqual({
 			...manifest([], []),
@@ -113,7 +115,6 @@ describe("a build that bundles no exit co-signer", () => {
 				accounts,
 				contracts,
 				{ type: "simulation", transactions: { scope: [PUBLIC] }, utilities: { scope: utilities } },
-				{ type: "transaction", scope: [] },
 				events,
 			],
 		})

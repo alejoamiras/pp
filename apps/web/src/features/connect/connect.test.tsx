@@ -82,12 +82,14 @@ describe("connect", () => {
 		).toEqual([])
 	})
 
-	// Fails if a build that asks for no send still says its wallet is asked to send or to have the fees paid.
-	test("the connect step of a build that reads only says it asks for no send", async () => {
+	// Fails if a build that asks for no send still says its wallet is asked to send or to have the fees paid, or names a
+	// simulation beyond the one read it asks for.
+	test("the connect step of a build that reads only says it asks for no send, and names its one simulated read", async () => {
 		const app = renderApp({ build: { noExitCosigner: true } })
 		await app.user.click(screen.getByTestId("connect-button"))
 		within(await screen.findByTestId("connect-dialog")).getByText(READ_GRANT)
-		expect([/\bsend transactions\b/, /fees/].filter((w) => w.test(READ_GRANT))).toEqual([])
+		expect([/\bsend transactions\b/, /fees/, /simulate transactions/].filter((w) => w.test(READ_GRANT))).toEqual([])
+		expect(READ_GRANT).toContain("simulate the read of your public balance at the token. It asks for no send.")
 	})
 
 	test("a wallet on another chain is asked to switch and never to sign; a failed sign-in says what to do; signing in again works", async () => {
