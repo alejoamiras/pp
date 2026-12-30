@@ -2,7 +2,7 @@ import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import type { ExecutionPayload } from "@aztec-labs/stdlib/tx"
 import { boundedHttp } from "@pp/l1-http"
 import { type Address, createPublicClient, type Hash, type Hex, type WalletClient } from "viem"
-import type { StackManifest } from "../stack-manifest"
+import { type StackManifest, settlesThroughPolicy } from "../stack-manifest"
 import { guarded, translate } from "./boundary"
 import {
 	abortable,
@@ -23,6 +23,7 @@ import {
 	verifyDeployment,
 } from "./deployment"
 import { type ExitPrivateNode, type ExitPrivateRequest, exitPrivatePayload } from "./exit-private"
+import { BridgeClientError } from "./errors"
 import { exitPublicPayload } from "./exit-public"
 import { exitStatus } from "./exits"
 import { FinalWindows } from "./final-windows"
@@ -120,7 +121,10 @@ export interface BridgeClient {
 	/**
 	 * The hub's `exit_public` of `amount` of the sender's public balance of the deployment's token to
 	 * `payee`. `a` is read once, at the call.
-	 * @throws BridgeClientError `SPEND_MISMATCH` naming the refused field in `source`
+	 * @throws BridgeClientError `EXIT_WITHOUT_S1`, before anything is read, where `settlesThroughPolicy` holds: where
+	 *   the manifest names a signer, or is off chain 31337. A deployment with a policy signer settles only exits that
+	 *   carry an S1;
+	 *   `SPEND_MISMATCH` naming the refused field in `source`
 	 */
 	exitPublicPayload(a: { payee: Address; amount: bigint }): Promise<ExecutionPayload>
 	/**
@@ -215,6 +219,13 @@ export const l1Reader = (url: string, timing: ClientTiming) =>
 	})
 
 /**
+ * `build`, or a refusal before anything is read where `settlesThroughPolicy(manifest)`: a deployment with a policy
+ * signer settles only exits that carry an S1.
+ */
+const unlessPolicySigned = (manifest: StackManifest, build: BridgeClient["exitPublicPayload"]): BridgeClient["exitPublicPayload"] =>
+	settlesThroughPolicy(manifest) ? () => Promise.reject(new BridgeClientError("EXIT_WITHOUT_S1")) : build
+
+/**
  * `createBridgeClient` over given IO. The manifest's fields are copied here; later changes to it are
  * ignored. Tests pass a short `timing` when a send must end before its transaction mines.
  * @throws RangeError when a `timing` value is not a positive finite number
@@ -301,7 +312,7 @@ export function bridgeClientOver(
 		recover: async (s, recipient) => recover(await recordsContext(), s, recipient),
 		records: async (s) => records(await recordsContext(), s),
 		ragequitPayload: (a) => payload(() => ({ payee: a.payee, amount: a.amount, label: a.label }), ragequitPayload),
-		exitPublicPayload: (a) => payload(() => ({ payee: a.payee, amount: a.amount }), exitPublicPayload),
+		exitPublicPayload: unlessPolicySigned(manifest, (a) => payload(() => ({ payee: a.payee, amount: a.amount }), exitPublicPayload)),
 		exitPrivatePayload: (a) =>
 			payload(
 				() => {

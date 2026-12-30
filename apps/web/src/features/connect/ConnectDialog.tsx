@@ -1,3 +1,5 @@
+import { useApp } from "../../app/context"
+import type { CapabilityTargets } from "../../data/capabilities"
 import type { WalletOption } from "../../data/wallet/types"
 import { ActionButton, Callout, Modal } from "../../ui"
 import type { ConnectStep } from "./useConnect"
@@ -91,14 +93,22 @@ function Body({ step, onChoose, onAnswer, onRetry }: Omit<Props, "onClose">) {
 export const CONNECT_GRANT =
 	"Your wallet is asked to share your account addresses and to let this page read your private balances and notes at the token and, where this page lists payment-request codes, the token's private events. It also lets the page register the bridge and token contracts, simulate and send transactions to them, and have the deployment pay their fees."
 
+/** What a pinned build's request adds: the token's `store_discovery_pin`, written once for the whole wallet, and its read. */
+export const PIN_GRANT =
+	"Here it also lets the page pin your wallet's discovery of the token's protected notes, once and for every account the wallet holds, to those whose S1 an enclave key of this bridge signed, and read that pin."
+
+/** `CONNECT_GRANT`, and `PIN_GRANT` where the build pins discovery. */
+export const connectGrant = (t: Pick<CapabilityTargets, "pin">): string => (t.pin ? `${CONNECT_GRANT} ${PIN_GRANT}` : CONNECT_GRANT)
+
 export function ConnectDialog(props: Props) {
+	const { source } = useApp()
 	const open = props.step.kind !== "idle" && props.step.kind !== "connected"
 	return (
 		<Modal
 			open={open}
 			onOpenChange={(next) => !next && props.onClose()}
 			title="Connect an Aztec wallet"
-			description={CONNECT_GRANT}
+			description={connectGrant(source.deployment)}
 			data-testid="connect-dialog"
 			data-step={props.step.kind}
 		>

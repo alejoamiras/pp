@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs"
-import { serializeStackManifest } from "@pp/bridge-core"
+import { parseStackManifest, serializeStackManifest, settlesThroughPolicy } from "@pp/bridge-core"
 import { localTeePin } from "@pp/bridge-core/local-tee"
 import { LOCAL_ASP } from "@pp/bridge-core/sandbox"
 import { expect, test } from "vitest"
@@ -45,4 +45,10 @@ test("an experimental stack's manifest differs from it only by the bridge's sign
 	const { signer: named, ...bridge } = experimental.bridge
 	expect(named).toEqual(signer)
 	expect({ ...experimental, bridge }).toEqual(JSON.parse(readFileSync(FIXTURE, "utf8")))
+})
+
+test("only the experimental stack settles through the enclave's policy", () => {
+	const fixture = JSON.parse(readFileSync(FIXTURE, "utf8"))
+	const experimental = { ...fixture, bridge: { ...fixture.bridge, signer: { url: "http://127.0.0.1:19004" } } }
+	expect([fixture, experimental].map((m) => settlesThroughPolicy(parseStackManifest(m)))).toEqual([false, true])
 })

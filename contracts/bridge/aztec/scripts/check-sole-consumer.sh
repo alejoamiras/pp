@@ -25,11 +25,14 @@
 #
 # The same scan pins the token's S1 tag to one emitter. `emit_private_log_unsafe` and
 # `emit_raw_note_log_unsafe` write a log under a tag the caller chooses, which the kernel silos with the
-# emitting contract; every other log goes through aztec-nr's message delivery, whose tag is a hash
-# computed in the circuit. So only these two primitives could put a log under the token's S1 tag, and
-# they are banned in the hub and every path dependency except the two statements of the token's
-# `publish_validity` recorded below. That function is the one that proves an S1's anchor and binds a
-# screened S1's transaction to its window; a log under the tag from anywhere else would skip both.
+# emitting contract. They are banned in the hub and every path dependency except the two statements of
+# the token's `publish_validity` recorded below, the function that proves an S1's anchor and binds a
+# screened S1's transaction to its window. Every other log goes through aztec-nr's message delivery,
+# whose tag is a hash computed in the circuit, not one the caller picks, and which delivers a message as
+# that tag and one ciphertext of `PRIVATE_LOG_CIPHERTEXT_LEN` fields. A full S1 chunk has that length
+# too, so should such a log land under the tag, only the header's length and the exact log count keep
+# it out of an S1; both readers check them (`decodeValidityLogsV1` in @pp/bridge-spec, `pp_hash`'s
+# validity.nr).
 #
 # Usage: check-sole-consumer.sh [--self-test | <hub crate dir>]
 set -euo pipefail

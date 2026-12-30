@@ -158,6 +158,88 @@ describe("setup-aztec", () => {
 	})
 })
 
+describe("setup-aztec's archive check, run", () => {
+	/** `cmd` run to its end, never blocking this process, which serves the archive. */
+	const run = async (cmd: string[], env: Record<string, string>) => {
+		const p = Bun.spawn(cmd, { env, stdout: "pipe", stderr: "pipe" })
+		const [code, out, err] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()])
+		return { code, out: out + err }
+	}
+
+	// The archive comes over HTTPS on loopback, the only protocol install.sh lets curl use, with a certificate made for
+	// this run; curl trusts it through CURL_CA_BUNDLE, which no curlrc is needed for.
+	test.each([
+		["the archive its digest names, then stops at the archive's missing tools", true],
+		["nothing of an archive of another content", false],
+	])(
+		"install.sh unpacks %s",
+		async (_, same) => {
+			const dir = mkdtempSync(join(tmpdir(), "setup-aztec-run-"))
+			const version = pinned[0]!
+			const action = join(dir, "action")
+			const pins = join(action, "pins", version)
+			mkdirSync(pins, { recursive: true })
+			for (const f of ["install.sh", "version.sh", "check-lock.sh"]) writeFileSync(join(action, f), readFileSync(join(ACTION, f)))
+			for (const f of ["package.json", "package-lock.json"])
+				writeFileSync(join(pins, f), readFileSync(join(ACTION, "pins", version, f)))
+			const archive = async (name: string, content: string) => {
+				mkdirSync(join(dir, name))
+				writeFileSync(join(dir, name, "tool"), content)
+				expect(
+					(await run(["tar", "-czf", join(dir, `${name}.tar.gz`), "-C", join(dir, name), "tool"], { PATH: process.env.PATH! }))
+						.code,
+				).toBe(0)
+				return join(dir, `${name}.tar.gz`)
+			}
+			const pinnedArchive = await archive("pinned", "pinned")
+			const served = same ? pinnedArchive : await archive("other", "other")
+			const [cert, key] = [join(dir, "cert.pem"), join(dir, "key.pem")]
+			const made = await run(
+				// biome-ignore format: one openssl command
+				["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", key, "-out", cert],
+				{ PATH: process.env.PATH! },
+			)
+			expect(made.code, made.out).toBe(0)
+			const server = Bun.serve({
+				hostname: "127.0.0.1",
+				port: 0,
+				tls: { cert: Bun.file(cert), key: Bun.file(key) },
+				fetch: () => new Response(Bun.file(served)),
+			})
+			try {
+				const sha256 = new Bun.CryptoHasher("sha256").update(readFileSync(pinnedArchive)).digest("hex")
+				const url = `https://127.0.0.1:${server.port}/tools.tar.gz`
+				const toolchain = { version, node: "1.0.0", archives: [{ name: "tools", url, sha256, members: ["tool"] }], scripts: [] }
+				writeFileSync(join(pins, "toolchain.json"), JSON.stringify(toolchain))
+				const env = {
+					PATH: process.env.PATH!,
+					HOME: dir,
+					AZTEC_VERSION: version,
+					RUNNER_OS: "Linux",
+					RUNNER_ARCH: "X64",
+					RUNNER_TEMP: dir,
+				}
+				const { code, out } = await run(["bash", join(action, "install.sh")], { ...env, CURL_CA_BUNDLE: cert })
+				const unpacked = join(dir, ".aztec", "versions", version, "internal-bin", "tool")
+				expect(code).not.toBe(0)
+				if (same) {
+					expect(out).toContain("tools: checked")
+					expect(out).toContain("the pinned archives hold no executable forge")
+					expect(readFileSync(unpacked, "utf8")).toBe("pinned")
+				} else {
+					expect(out).toContain("FAILED")
+					expect(out).not.toContain("tools: checked")
+					expect(() => readFileSync(unpacked)).toThrow()
+				}
+			} finally {
+				server.stop(true)
+				rmSync(dir, { recursive: true, force: true })
+			}
+		},
+		30_000,
+	)
+})
+
 describe("setup-aztec's lockfile", () => {
 	const entry = { version: "1.0.0", resolved: "https://registry.npmjs.org/a/-/a-1.0.0.tgz", integrity: `sha512-${"A".repeat(86)}==` }
 	const lock = (extra: Record<string, LockEntry>) => ({ lockfileVersion: 3, packages: { "": {}, "node_modules/a": entry, ...extra } })
