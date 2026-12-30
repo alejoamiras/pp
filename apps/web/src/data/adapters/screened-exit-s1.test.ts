@@ -8,6 +8,7 @@ import { describe, expect, test, vi } from "vitest"
 import { A20, A32 } from "../../build/fixtures/stack-manifest"
 import { served, TIP } from "../../test-utils/asp-record"
 import {
+	answered,
 	ANCHOR,
 	FROM,
 	grantOf,
@@ -25,6 +26,7 @@ import {
 	type Tamper,
 } from "../../test-utils/screened-spend"
 import { REGISTRATION_LEAF } from "../../test-utils/enclave-registration"
+import { signerGoneElsewhere } from "../../test-utils/signer"
 import type { LabelSend } from "../send-plan"
 import { screenedExitS1 } from "./screened-exit-s1"
 
@@ -176,6 +178,22 @@ describe("the page's private withdrawal through the wallet's seal", () => {
 		const r = rig(o)
 		expect(await outcome(r.run(o.a))).toBe(code)
 		expect(r.events).toEqual(STEPS.slice(0, steps))
+	})
+
+	// Fails if a verdict on the signer that another step wrote while the enclave answered lets the withdrawal reach the
+	// wallet, while the page says it sends nothing more through the signer.
+	test("a verdict written while the enclave answers stops the withdrawal before the wallet has it", async () => {
+		let elsewhere = async () => {}
+		const r = rig({
+			sign: async (t) => {
+				const answer = await answered(t, { ok: true as const, result: {} as never })
+				await elsewhere()
+				return answer
+			},
+		})
+		elsewhere = () => signerGoneElsewhere(r.sealer.enclave)
+		expect(await outcome(r.run())).toBe("SIGNER_UNREACHABLE")
+		expect(r.events).toEqual(STEPS.slice(0, 16))
 	})
 
 	// Fails if a withdrawal whose anchor predates the enclave key's registration on Aztec asks the enclave for its S1.

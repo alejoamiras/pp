@@ -277,7 +277,7 @@ export function spendRig(o: RigOptions = {}) {
 		return spending
 	}
 	const intents = () => wallet.sealSpendRequest.mock.calls.map(([intent]) => JSON.parse(intent) as Record<string, string>)
-	return { deps, seams, events, wallet, intents, bot, on, after }
+	return { deps, sealer, seams, events, wallet, intents, bot, on, after }
 }
 
 /** The signing request through the front `t`, answered `answer`. */

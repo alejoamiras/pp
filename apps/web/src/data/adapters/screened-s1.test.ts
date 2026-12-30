@@ -9,6 +9,7 @@ import { describe, expect, test, vi } from "vitest"
 import { A32 } from "../../build/fixtures/stack-manifest"
 import { MARGIN, OTHER_KEY, RECORD, SIGNED_AT, served, signedBeforeTip, TIP, TRUST } from "../../test-utils/asp-record"
 import { REGISTRATION_LEAF, registryReads } from "../../test-utils/enclave-registration"
+import { signerGoneElsewhere } from "../../test-utils/signer"
 import {
 	ANCHOR,
 	FROM,
@@ -442,6 +443,27 @@ describe("the page's private send through the wallet's seal", () => {
 		expect([await outcome(r.run()), await outcome(r.run())]).toEqual(["sent", "sent"])
 		const [first, next] = r.intents().map((i) => i.outputSeed)
 		expect(next).not.toBe(first)
+	})
+
+	// Fails if a verdict on the signer that another step wrote after this send's own check lets the send reach the enclave
+	// or the wallet, while the page says it sends nothing more through the signer; or if that refusal drops the seed, which
+	// the page's other refusals before the handoff keep.
+	test("a verdict written while the wallet seals stops the send before the enclave, and keeps its seed", async () => {
+		let elsewhere = async () => {}
+		const r = rig({
+			seal: async (intent) => {
+				await elsewhere()
+				return honest(intent)
+			},
+		})
+		elsewhere = () => signerGoneElsewhere(r.sealer.enclave)
+		expect(await outcome(r.run())).toBe("SIGNER_UNREACHABLE")
+		expect(r.events).toEqual(STEPS.slice(0, 12))
+		elsewhere = async () => {}
+		await r.sealer.watch.check()
+		expect(await outcome(r.run())).toBe("sent")
+		const [first, retry] = r.intents().map((i) => i.outputSeed)
+		expect(retry).toBe(first)
 	})
 
 	// Fails if a send refused at an anchor that predates its enclave key's registration on Aztec keeps its output seed: the

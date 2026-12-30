@@ -44,6 +44,7 @@ import type { DepositTarget, StackManifestJson } from "../../build/target"
 import { registeredBy } from "../capabilities"
 import { CLAIMS_PER_TX } from "../../target"
 import { BridgeFailure, type UiCode } from "../errors"
+import { stopForVerdict } from "../signer-verdict"
 import { loadOnce } from "../lazy"
 import { parseAztecAddress } from "../parse"
 import type {
@@ -518,7 +519,12 @@ async function sendClaims(
 	payload: ExecutionPayload,
 ): Promise<Sent> {
 	const sealer = c.sealer
-	const send: AztecSend = { epoch: on.epoch, from, payload, contracts: registeredBy("claim"), handoff: on.handoff }
+	const handoff = () => {
+		// The seal's signing request awaited: a verdict on the signer written since stops the claim before the wallet has it.
+		if (sealer) stopForVerdict(sealer.watch)
+		on.handoff()
+	}
+	const send: AztecSend = { epoch: on.epoch, from, payload, contracts: registeredBy("claim"), handoff }
 	const sent = await sendThroughWallet(c.deps.aztec, sealer ? { ...send, unsent: (err, kind) => sealer.unsent(err, kind) } : send)
 	if (sent.status === "success") sealer?.landed(from, receipts)
 	return sent

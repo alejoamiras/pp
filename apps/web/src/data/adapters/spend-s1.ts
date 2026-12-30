@@ -29,6 +29,7 @@ import type { IntentHooks, Sent } from "../ports"
 import type { AztecAddress } from "../stack-types"
 import type { WalletKind } from "../wallet/types"
 import { type AztecDeps, boundTo, sendThroughWallet } from "./aztec"
+import { stopForVerdict } from "../signer-verdict"
 import type { SealerEnclave } from "./claim-s1"
 
 /**
@@ -158,7 +159,8 @@ export async function anchorHeader(node: AnchorNode, anchor: SealedSpend["anchor
  * leaf the check before it read. The enclave is asked only once the L1→L2 tree at the wallet's anchor, `header`, holds
  * its key's registration (`signerInAnchor`); until then the attempt drops the intent's seed, so a retry is sealed again
  * at a new anchor, and a failed read of the registry is `RPC_FAILED`, as a failed read of the anchor is. A signer gone
- * at the signing step reaches the page's verdict as a claim's does.
+ * at the signing step reaches the page's verdict as a claim's does, and a verdict another step wrote since the spend's
+ * own check asks the enclave nothing (`stopForVerdict`).
  */
 export async function signedS1(
 	e: SealerEnclave,
@@ -177,8 +179,10 @@ export async function signedS1(
 		if (err.code === "SIGNER_NOT_IN_ANCHOR") attempt.drop()
 		throw err
 	})
-	// The checks between the seal and here await; a drop of the intent meanwhile must not cost one of these signatures.
+	// The checks between the seal and here await; a drop of the intent meanwhile must not cost one of these signatures,
+	// nor may a verdict another step wrote on the signer meanwhile.
 	attempt.check()
+	stopForVerdict(e)
 	const step = e.signing()
 	try {
 		const request = { payload: hexToBytes(sealed.payload as Hex), responseKey: hexToBytes(sealed.responseKey as Hex) }
@@ -236,7 +240,8 @@ export const cappedAs = (err: unknown, code: CapCode): unknown =>
  * held to `ready.expect` (`signedS1`), published into the wallet's payload (`withS1`), and the payload goes out through
  * the wallet. The token makes a screened S1's transaction expire `SPEND_WINDOW` after its
  * anchor, so that bound stands in for the deadline the node's pool did not give; a ragequit's S1 sets none.
- * @throws before the handoff, `to.refused` of the signing step's or the publication's failure; past it, as
+ * @throws before the handoff, `to.refused` of the signing step's or the publication's failure, and at it, the code of a
+ *   verdict on the signer written since the spend's own check (`stopForVerdict`), which sends nothing; past it, as
  *   `sendThroughWallet`, with `NothingSent` over the wallet's send refusals (`spendUnsent`)
  */
 export async function sendSealed(
@@ -259,8 +264,10 @@ export async function sendSealed(
 		payload,
 		contracts: to.contracts,
 		handoff() {
-			// Before the page's own hook, so an attempt dropped after its signing request reads as nothing sent.
+			// Before the page's own hook, so an attempt dropped after its signing request, or a verdict on the signer written
+			// since, reads as nothing sent.
 			attempt.check()
+			stopForVerdict(e)
 			to.on.handoff()
 			attempt.drop()
 		},

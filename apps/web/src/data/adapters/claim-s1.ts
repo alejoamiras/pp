@@ -37,7 +37,7 @@ import type { Address, PublicClient } from "viem"
 import type { StackManifestJson } from "../../build/target"
 import { BridgeFailure, type ClaimS1Code, codeOf, jsonString, type UiCode } from "../errors"
 import type { Timer } from "../ports"
-import { type SignerWatch, signerCheck } from "../signer-verdict"
+import { type SignerVerdict, type SignerWatch, signerCheck, stopForVerdict } from "../signer-verdict"
 import { browserTimer } from "../timer"
 import { loadOnce } from "../lazy"
 import { claimKey } from "../receipt"
@@ -126,6 +126,8 @@ export interface SealerEnclave {
 	signing(): { signer: SignerTransport; failed(err: unknown): void }
 	/** The node the claims' anchors are read from. */
 	readonly node: AnchorNode
+	/** The page's verdict on the signer, the claims sealer's own (`ClaimSealer.watch`). */
+	verdict(): SignerVerdict | null
 }
 
 /** Tests replace the node, the signer's front, the pin read, bridge-core's steps and the check's deadline timer. */
@@ -291,6 +293,8 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 		])
 		const claims = withOneOutputSeed(c.claims, token, seed)
 		const recipient = SdkAddress.fromStringUnsafe(c.recipient)
+		// The reads above await: a verdict another step wrote since this seal's own check asks the signer nothing.
+		stopForVerdict(watch)
 		const step = signingStep(signer, observer)
 		try {
 			return await publish({
@@ -331,6 +335,7 @@ export function claimSealer(m: StackManifest, reads: Pick<PublicClient, "readCon
 			link: pinLink,
 			signing: () => signingStep(signer, observer),
 			node,
+			verdict: () => watch.verdict(),
 		},
 	}
 }
