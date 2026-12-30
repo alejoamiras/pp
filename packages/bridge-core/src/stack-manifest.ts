@@ -212,10 +212,11 @@ export type StackManifest = z.output<typeof stackManifestSchema>
 export type StackBlock = "bridge" | "bot" | "artifacts"
 
 /**
- * Whether `m`'s generation settles only through an enclave that runs the policy, which co-signs no exit without an
- * S1: one that names a signer, or any off chain 31337. Every portal this tree deploys or reads settles through its
- * registry's enclave, and only chain 31337 has a generation whose registry also holds the public dev enclave key.
- * There the manifest is trusted to name its signer, as the local stack writes it; no chain is read.
+ * Whether `m`'s generation counts as one that settles only through an enclave that runs the policy, which co-signs no
+ * exit without an S1. Off chain 31337, always: every portal this tree deploys or reads settles through its registry's
+ * enclave, and only chain 31337 has a generation whose registry also holds the public dev enclave key. On chain 31337,
+ * exactly where the manifest names a signer: one that names none counts as the default generation's, whatever its
+ * registry holds, as a rehearsal's generation does, bound to its stack's registry. No chain is read.
  */
 export const settlesThroughPolicy = (m: Pick<StackManifest, "chainId" | "bridge">): boolean =>
 	m.bridge?.signer !== undefined || m.chainId !== LOCAL_CHAIN_ID

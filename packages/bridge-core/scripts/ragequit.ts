@@ -85,17 +85,16 @@ const parseFlags = (argv: string[]) =>
 	})
 
 /**
- * The manifest at `path`, refused unless it is the local chain's, names no signer (not `settlesThroughPolicy`) and
- * carries a bridge; its schema refuses non-loopback URLs there. It is trusted to name its signer, as the local stack
- * writes it, so the dev enclave key that settles here is not read from the chain.
+ * The manifest at `path`, refused unless it is the local chain's, names no signer (`settlesThroughPolicy` there) and
+ * carries a bridge; its schema refuses non-loopback URLs there. One that names no signer counts as the default
+ * generation's, whose registry holds the dev enclave key these scripts settle with; no chain is read.
  */
 export function localManifest(path: string | undefined) {
 	if (!path) throw new UsageError("PP_STACK_MANIFEST is not set: start a stack with `bun run demo --keep`")
 	const m = parseStackManifest(JSON.parse(readFileSync(path, "utf8")))
 	if (m.chainId !== LOCAL_CHAIN_ID) throw new UsageError(`ragequit runs on the local chain ${LOCAL_CHAIN_ID} only, not ${m.chainId}`)
-	// Before any seeding or key read: these scripts settle through the dev enclave key, which such a registry lacks.
-	if (settlesThroughPolicy(m))
-		throw new UsageError("this generation settles only through its enclave's policy; ragequit runs on the default local stack")
+	// Before any seeding or key read: these scripts settle with the dev enclave key alone.
+	if (settlesThroughPolicy(m)) throw new UsageError("this manifest names an enclave signer; ragequit runs on the default local stack")
 	return requireBlocks(m, ["bridge"])
 }
 

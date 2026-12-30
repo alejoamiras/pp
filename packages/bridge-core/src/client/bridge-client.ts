@@ -121,9 +121,9 @@ export interface BridgeClient {
 	/**
 	 * The hub's `exit_public` of `amount` of the sender's public balance of the deployment's token to
 	 * `payee`. `a` is read once, at the call.
-	 * @throws BridgeClientError `EXIT_WITHOUT_S1`, before anything is read, where the generation settles through the
-	 *   policy (`settlesThroughPolicy`): a deployment with a policy signer settles only exits that carry an S1, so the
-	 *   client builds no other;
+	 * @throws BridgeClientError `EXIT_WITHOUT_S1`, before anything is read, where `settlesThroughPolicy` holds: where
+	 *   the manifest names a signer, or is off chain 31337. A deployment with a policy signer settles only exits that
+	 *   carry an S1;
 	 *   `SPEND_MISMATCH` naming the refused field in `source`
 	 */
 	exitPublicPayload(a: { payee: Address; amount: bigint }): Promise<ExecutionPayload>
@@ -219,8 +219,8 @@ export const l1Reader = (url: string, timing: ClientTiming) =>
 	})
 
 /**
- * `build`, or a refusal before anything is read where `manifest`'s generation settles through the policy: a deployment
- * with a policy signer settles only exits that carry an S1, so the client builds no other.
+ * `build`, or a refusal before anything is read where `settlesThroughPolicy(manifest)`: a deployment with a policy
+ * signer settles only exits that carry an S1.
  */
 const unlessPolicySigned = (manifest: StackManifest, build: BridgeClient["exitPublicPayload"]): BridgeClient["exitPublicPayload"] =>
 	settlesThroughPolicy(manifest) ? () => Promise.reject(new BridgeClientError("EXIT_WITHOUT_S1")) : build

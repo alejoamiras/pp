@@ -14,8 +14,8 @@ through a fee-paying contract. `exit_public` burns the caller's public balance, 
 checked `unshield` fills, and sends the portal the label-0 exit message with a public
 `PublicExitTicket`; its refusals also come before the burn, and the burn names the caller. On a
 generation with a policy signer a public exit carries no S1, so the enclave refuses to co-sign its
-settle and it is never paid: a deployment with a policy signer settles only exits that carry an S1, so
-the client (`@pp/bridge-core`) builds no other.
+settle and it is never paid. The client (`@pp/bridge-core`) builds none where its manifest names a
+signer or is off chain 31337.
 `exit_private` sends the same message and ticket from the caller's notes in one private call: the
 token's `burn_checked_for_exit` applies `unshield`'s registry check, and its public steps run as the
 token and the hub, so a transaction paid through a fee-paying contract names no Aztec account.
