@@ -98,7 +98,9 @@ offer: every spend and seal still runs its own check. The connect request asks f
 and a sponsored claim batch holds three claims, not four. The page keeps a claim's seed and anchor until a
 send of it lands, so a repeat asks the enclave for the same body, which it answers without counting
 another of the claim's few signing attempts; it draws them again only once the node no longer holds the
-claim's messages at that anchor. A web wallet behind the anchor fails the claim with nothing sent; from
+claim's messages at that anchor, or once that anchor's L1→L2 tree does not hold the enclave key's
+registration yet. The page checks the latter before the enclave is asked, so it costs no signing attempt,
+and says the key is still reaching Aztec. A web wallet behind the anchor fails the claim with nothing sent; from
 any other wallet the same failure holds the claim as pending. Every other build bundles
 `claim-s1.stub.ts` behind `#claim-s1`.
 
@@ -122,8 +124,9 @@ output as a standard note.
 The same build's ragequit goes out through the enclave (`#ragequit-s1`). The wallet builds the hub's
 sponsored ragequit for the page's intent (payee, amount, label and an output seed the page draws) and
 seals its validity request to the enclave (`sealSpendRequest`). The page checks that the payload is
-exactly the one its intent makes and that its own node holds the wallet's anchor block, has the enclave
-sign the request through the signer's front, checks the S1 against what it asked for, and sends the
+exactly the one its intent makes, that its own node holds the wallet's anchor block, and that the
+anchor's L1→L2 tree holds the enclave key's registration (else it draws a new output seed, so the retry
+is built at a new anchor), has the enclave sign the request through the signer's front, checks the S1 against what it asked for, and sends the
 wallet's payload with the S1 published. A wallet without that method stops the ragequit there, with
 nothing sent and the reason in words. Collect and Collect all check the signer first, then ask its
 policy to co-sign each exit from a settle request built over the bridge client's checked deployment. An

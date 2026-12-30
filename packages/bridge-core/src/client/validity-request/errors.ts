@@ -56,6 +56,11 @@ const VALIDITY_REQUEST_FAILURES = [
 	/** The enclave registry holds no registration message for the key that signed the S1. */
 	"SIGNER_UNREGISTERED",
 	/**
+	 * The L1→L2 tree at the request's anchor does not hold the enclave key's registration message yet, so a recipient's
+	 * wallet may not find the key its S1 names. A later anchor holds it once the message reaches Aztec.
+	 */
+	"SIGNER_NOT_IN_ANCHOR",
+	/**
 	 * The node or the L1 RPC answered what no chain holds: an instance that does not derive its address, a witness at
 	 * another leaf or one that folds to another root, a leaf index outside the L1→L2 tree.
 	 */

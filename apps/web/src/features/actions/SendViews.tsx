@@ -8,6 +8,7 @@ import { LIST_WAIT_COPY, STAGE_COPY } from "../../data/pending"
 import type { SendLimits, SendPlan, sendMax } from "../../data/send-plan"
 import type { AztecAddress } from "../../data/stack-types"
 import { ActionButton, Bone, Callout, type Fact, Facts, LabelChip, Loading, plainAmount, Stepper, shortHex } from "../../ui"
+import { ShowMore } from "../balances/ShowMore"
 import type { LeftOut, SendFunds } from "./send-funds"
 
 type SendRoom = ReturnType<typeof sendMax<LeftOut>>
@@ -65,21 +66,37 @@ export function ReadFailed({ status, account }: { status: string; account: Aztec
 /** How a spend across labels names itself: "send" or "withdrawal", and its verb, "send" or "withdraw". */
 export type SpendWords = { noun: string; verb: string }
 
-/**
- * Why the most this spend can pay is below the private total: labels that cannot pay now, notes past a
- * label's 8 largest, and the transactions one spend may take when they leave a label out.
- */
-export function RoomNote({
-	funds,
-	room,
-	limits,
-	words = { noun: "send", verb: "send" },
-}: {
+interface RoomProps {
 	funds: Extract<SendFunds, { ready: true }>
 	room: SendRoom
 	limits: SendLimits
 	words?: SpendWords
-}) {
+}
+
+const SEND_WORDS: SpendWords = { noun: "send", verb: "send" }
+
+/**
+ * Why the most this spend can pay is below the private total: labels past those read, with Show more, labels that
+ * cannot pay now, notes past a label's 8 largest, and the transactions one spend may take when they leave a label out.
+ */
+export function RoomNote({ account, ...p }: RoomProps & { account: AztecAddress }) {
+	return (
+		<>
+			{p.funds.cut ? (
+				<Callout tone="attn" title="Not every label is listed">
+					<p>
+						This account holds more labels than this page has read, so only the labels read so far pay in this{" "}
+						{(p.words ?? SEND_WORDS).noun}.
+					</p>
+					<ShowMore list="balances" account={account} />
+				</Callout>
+			) : null}
+			<Room {...p} />
+		</>
+	)
+}
+
+function Room({ funds, room, limits, words = SEND_WORDS }: RoomProps) {
 	const units = useUnits()
 	return (
 		<div className="grid gap-1.5 text-xs text-ink-3" data-testid="send-room">

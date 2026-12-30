@@ -387,13 +387,13 @@ jobs:
 
   stack-x-labels:
     # The experimental stack's widest screened send, eight labels holding 43 notes, on a stack of its own: its setup
-    # (43 bridged notes and 15 claims) took 7.7 min, longer than every other policy case together.
+    # (43 bridged notes and 15 claims) took 8 min, longer than every other policy case together.
     name: experimental stack, eight-label send (STACK-X labels)
     needs: changes
     if: needs.changes.outputs.stack == 'true'
     runs-on: ubuntu-latest
-    # The step's 21 plus 6 for setup.
-    timeout-minutes: 27
+    # The step's 23 plus 6 for setup.
+    timeout-minutes: 29
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -408,8 +408,8 @@ jobs:
       - uses: ./.github/actions/bridge-evm-build
 
       - name: Eight-label send
-        # Twice the step's measured 10.3 min (boot, case, teardown; 29 Dec 2026), rounded up.
-        timeout-minutes: 21
+        # The case's 15 min limit, a slow boot of about 3 min and the stack's 2 min stop, with 3 min to spare.
+        timeout-minutes: 23
         working-directory: packages/bridge-core
         # A case filtered or renamed, or any test skipped or left to do, fails check-cases, so this stack must carry its
         # signer.

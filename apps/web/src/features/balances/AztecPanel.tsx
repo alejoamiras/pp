@@ -101,7 +101,6 @@ function PrivateBalances({ account, onAction }: { account: AztecAddress; onActio
 	const say = usePageMessage()
 	const refused = refusal("balances")
 	const balances = useBalances(aztec, account, refused === null)
-	const cut = useBalancesCut(aztec, account, refused === null)
 	const allow = useAllowList(source, true)
 	const checkAgain = () => {
 		if (allow.data) source.allowList.checkAgain(allow.data)
@@ -131,28 +130,37 @@ function PrivateBalances({ account, onAction }: { account: AztecAddress; onActio
 	if (balances.data.length === 0)
 		return <EmptyState title="No private balance on this account yet">Bridge a note from the pool to start.</EmptyState>
 	return (
-		<>
-			{cut ? (
-				<Callout tone="bad" title="Not every label is listed">
-					<p>
-						This account holds more labels than this page has read, so labels received later are missing here and from the
-						total.
-					</p>
-					<ShowMore list="balances" account={account} />
-				</Callout>
-			) : null}
-			<ul className="grid gap-2">
-				{balances.data.map((b) => (
-					<LabelRow
-						key={b.label.toString()}
-						balance={b}
-						allow={allow.data}
-						onAction={(kind, { label }) => onAction({ kind, label })}
-						onCheckAgain={checkAgain}
-					/>
-				))}
-			</ul>
-		</>
+		<ul className="grid gap-2">
+			{balances.data.map((b) => (
+				<LabelRow
+					key={b.label.toString()}
+					balance={b}
+					allow={allow.data}
+					onAction={(kind, { label }) => onAction({ kind, label })}
+					onCheckAgain={checkAgain}
+				/>
+			))}
+		</ul>
+	)
+}
+
+/**
+ * That the private list, and the total with it, stop at the labels read so far, with Show more. It stands outside
+ * Notes, so it stays in sight with Notes closed, and shows whenever the total does.
+ */
+function LabelsCut({ account }: { account: AztecAddress }) {
+	const { aztec, refusal } = useApp()
+	const refused = refusal("balances") !== null
+	const read = useBalances(aztec, account, !refused)
+	const cut = useBalancesCut(aztec, account, !refused)
+	if (refused || !cut || !read.data) return null
+	return (
+		<Callout tone="bad" title="Not every label is listed">
+			<p>
+				This account holds more labels than this page has read, so labels received later are missing from Notes and from the total.
+			</p>
+			<ShowMore list="balances" account={account} />
+		</Callout>
 	)
 }
 
@@ -214,15 +222,17 @@ function PrivateTotal({ account }: { account: AztecAddress }) {
 	const refused = refusal("balances") !== null
 	// A disabled query still hands back what an earlier connection read; a refused read shows none of it.
 	const balances = useBalances(aztec, account, !refused).data
+	const cut = useBalancesCut(aztec, account, !refused)
 	if (refused || !balances) return null
 	const delta = pendingPrivate(tx.activity, account)
 	const total = balances.reduce((sum, b) => sum + b.balance, delta)
+	const qualifier = ["private", ...(delta === 0n ? [] : ["pending"]), ...(cut ? ["labels read so far"] : [])].join(", ")
 	return (
 		<Amount
 			value={total > 0n ? total : 0n}
 			decimals={source.deployment.decimals}
 			symbol={source.deployment.symbol}
-			qualifier={delta === 0n ? "private" : "private, pending"}
+			qualifier={qualifier}
 			size="total"
 		/>
 	)
@@ -252,6 +262,7 @@ function Balances({ account, onAction }: { account: AztecAddress; onAction(a: Ho
 			<ExpiredNotices account={account} />
 			<p className={CAP}>Private</p>
 			<LabelsButtons account={account} onAction={onAction} />
+			<LabelsCut account={account} />
 			<Disclosure title="Notes" data-testid="notes">
 				<PrivateBalances account={account} onAction={onAction} />
 			</Disclosure>

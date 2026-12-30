@@ -95,7 +95,7 @@ function PlanAmount({ form, account, words, note }: { form: PlanForm; account: A
 	return (
 		<>
 			<AmountField field={form.amount} />
-			<RoomNote funds={funds} room={room} limits={form.limits} words={words} />
+			<RoomNote account={account} funds={funds} room={room} limits={form.limits} words={words} />
 			{form.plan ? (
 				<PlanPreview txs={form.plan.txs}>
 					<p className="text-xs text-ink-3">{note}</p>

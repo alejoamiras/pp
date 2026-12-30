@@ -21,7 +21,7 @@ import { aspLeaf, buildLeanImt, combineRoots } from "@pp/bridge-spec"
 import { NO_HUB_TEE } from "@pp/bridge-spec/aztec/hub-address"
 import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
 import { type LabelState, pathFor, SPEND_WINDOW } from "@pp/label-paths"
-import type { Hex } from "viem"
+import type { Hex, PublicClient } from "viem"
 import { describe, expect, test, vi } from "vitest"
 import { A20, A32, MANIFEST } from "../../build/fixtures/stack-manifest"
 import {
@@ -39,6 +39,7 @@ import {
 } from "../../test-utils/asp-record"
 import { hubStorage } from "../../test-utils/hub-tee"
 import { virtualTimer } from "../../test-utils/timer"
+import { REGISTRATION_LEAF, registryReads, treeState } from "../../test-utils/enclave-registration"
 import { type CapabilityTargets, stageManifest } from "../capabilities"
 import { AllowListError, codeOf, messageOf, NothingSent } from "../errors"
 import type { AllowListView } from "../ports"
@@ -169,6 +170,10 @@ type RigOptions = {
 	anchorHash?: Hex
 	/** The anchor's time: the enclave's own record checks read the record's age there. */
 	anchorSec?: bigint
+	/** The next leaf of the anchor's L1→L2 tree; past the enclave's registration by default. */
+	treeNext?: bigint
+	/** The L1 reads of the enclave's registration; a registry holding it at `REGISTRATION_LEAF` by default. */
+	reads?: Pick<PublicClient, "readContract">
 } & ScreenedSeams
 
 /**
@@ -191,6 +196,7 @@ function rig(o: RigOptions = {}) {
 		getBlockNumber: () => ANCHOR.number,
 		hash: async () => Fr.fromHexString(o.anchorHash ?? ANCHOR.hash),
 		globalVariables: { timestamp: o.anchorSec ?? TIP },
+		state: treeState(o.treeNext),
 	}
 	const sealer = claimSealer(SEALING, {} as never, {
 		node: { getNodeInfo: async () => NODE_INFO, getBlockData: log("anchor", async () => ({ header })) } as never,
@@ -252,7 +258,7 @@ function rig(o: RigOptions = {}) {
 			},
 			targets: TARGETS,
 			notes: log("notes", async (_from: AztecAddress, label: bigint) => o.notesOf?.(label) ?? o.notes ?? [SEND.amount]),
-			reads: {} as never,
+			reads: o.reads ?? registryReads(PIN.teeRegistry, TEE),
 			allowList: {
 				current,
 				check: log("posted", async () => ({ state: await (o.posted ?? (async () => "ABSENT"))() }) as never),
@@ -360,6 +366,7 @@ describe("the page's private send through the wallet's seal", () => {
 		["a record whose root the registry holds as its prior", "sent", { postedRoot: 999n, postedPrior: RECORD.root }, STEPS],
 		["notes that cannot pay it in one transaction", "OVER_NOTE_CAP", { notes: [10n] }, STEPS.slice(0, 9)],
 		["an anchor the page's node holds another block at", "RPC_INCONSISTENT", { anchorHash: A32("0f") as Hex }, STEPS.slice(0, 12)],
+		["an anchor before the enclave key reached Aztec", "SIGNER_KEY_PENDING", { treeNext: REGISTRATION_LEAF }, STEPS.slice(0, 12)],
 	] as [string, string, RigOptions & { to?: string }, readonly string[]][])("%s: %s", async (_, code, o, steps) => {
 		const r = rig(o)
 		expect(await outcome(r.run({ ...SEND, to: (o.to ?? TO) as AztecAddress }))).toBe(code)
@@ -386,7 +393,8 @@ describe("the page's private send through the wallet's seal", () => {
 		expect(intent).toMatchObject({ v: 1, kind: "screened", from: FROM, to: TO, amount: "50", record: served() })
 		expect(BigInt(intent?.label ?? 0)).toBe(SEND.label)
 		expect(r.wallet.sealSpendRequest.mock.calls[0]?.[1]).toBe(TEE)
-		const [, , , asked] = publish.mock.calls[0] as unknown as [unknown, unknown, unknown, Record<string, unknown>]
+		const [leaf, , asked] = publish.mock.calls[0] as unknown as [unknown, unknown, Record<string, unknown>]
+		expect(leaf).toEqual({ tee: TEE, index: REGISTRATION_LEAF })
 		expect(asked).toEqual({
 			kind: "screened",
 			tee: TEE,
@@ -589,6 +597,51 @@ describe("the page's private send through the wallet's seal", () => {
 		expect(r.events.filter((e) => e === "tip")).toHaveLength(1)
 	})
 
+	// Fails if an attempt dropped while it reads the enclave's registration goes on to the enclave, names what the read
+	// found, or drops the seed a newer attempt keeps: the page would spend a signature on a send it dropped, or give the
+	// newer send a new seed.
+	test.each([
+		["the registered leaf", (answer: readonly [Hex, bigint]) => answer],
+		[
+			"a failed read",
+			() => {
+				throw new Error("the L1 node did not answer")
+			},
+		],
+		["a leaf the anchor's tree does not hold yet", ([key]: readonly [Hex, bigint]) => [key, REGISTRATION_LEAF + 1n]],
+	] as [string, (answer: readonly [Hex, bigint]) => unknown][])(
+		"a drop while the registration is read outranks %s",
+		async (_, settle) => {
+			const registry = registryReads(PIN.teeRegistry, TEE)
+			let reach = () => {}
+			const reached = new Promise<void>((r) => (reach = r))
+			let release = () => {}
+			const gate = new Promise<void>((r) => (release = r))
+			let reads = 0
+			const held: Pick<PublicClient, "readContract"> = {
+				readContract: (async (call: Parameters<PublicClient["readContract"]>[0]) => {
+					const answer = (await registry.readContract(call)) as readonly [Hex, bigint]
+					if (reads++ > 0) return answer
+					reach()
+					await gate
+					return settle(answer)
+				}) as never,
+			}
+			const sign = vi.fn(refusing("BUSY"))
+			const r = rig({ reads: held, sign })
+			const dropped = outcome(r.run())
+			await reached
+			r.forget()
+			expect(await outcome(r.run())).toBe("SIGNER_BUSY")
+			release()
+			expect(await dropped).toBe("CONTEXT_CHANGED")
+			expect(sign).toHaveBeenCalledTimes(1)
+			await outcome(r.run())
+			const [, newer, next] = r.intents().map((i) => i.outputSeed)
+			expect(next).toBe(newer)
+		},
+	)
+
 	// Fails if a seal call that throws before it returns a promise escapes the seal's own failure, or the check of a drop
 	// made meanwhile: the page would name an unknown error.
 	test("a seal call that throws at once reads as a failed seal, or as dropped after a Stop", async () => {
@@ -665,6 +718,16 @@ describe("the page's private send through the wallet's seal", () => {
 		expect([await outcome(r.run()), await outcome(r.run())]).toEqual(["sent", "sent"])
 		const [first, next] = r.intents().map((i) => i.outputSeed)
 		expect(next).not.toBe(first)
+	})
+
+	// Fails if a send refused at an anchor that predates its enclave key's registration on Aztec keeps its output seed: the
+	// retry would be the same intent, which a wallet may answer from the spend it sealed at that anchor.
+	test("draws a new seed once the wallet's anchor predates the enclave key's registration on Aztec", async () => {
+		const r = rig({ treeNext: REGISTRATION_LEAF })
+		expect(await outcome(r.run())).toBe("SIGNER_KEY_PENDING")
+		await outcome(r.run())
+		const [first, retry] = r.intents().map((i) => i.outputSeed)
+		expect(retry).not.toBe(first)
 	})
 
 	// Fails if a repeat of the same transfer draws a new seed, so the wallet builds and seals again, or if the page's drop
