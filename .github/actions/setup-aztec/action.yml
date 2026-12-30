@@ -59,7 +59,8 @@ runs:
     # afresh. It is saved right after the install and the check of its packages, before any other
     # step of the job runs, so it holds exactly what the checked install wrote; a job restores only
     # its own branch's, its base's or the default branch's entries, which only runs on those branches
-    # write. A restored tree is checked the same way.
+    # write. A restored tree has the same package check, each locked package present at its locked
+    # version, which reads no file's contents, and its forge and anvil must run.
     - name: Digest the pinned toolchain
       if: inputs.skip_cli != 'true'
       id: pins
