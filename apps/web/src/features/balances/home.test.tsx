@@ -9,7 +9,7 @@ import { LABELS } from "../../data/fixtures/seed"
 import { clickSignIn, connectAztec, labelRow, noteRow, publicNoteRow, renderApp, signIn } from "../../test-utils/app"
 import { PUBLIC_NOTES_LINE } from "./PublicNotes"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
-import { RECOVERY_PLAIN, RECOVERY_PLAIN_NO_EXITS, RECOVERY_PLAIN_SPEND_WALLET } from "../../app/copy"
+import { RECOVERY_PLAIN, RECOVERY_PLAIN_SPEND_WALLET } from "../../app/copy"
 
 afterEach(cleanup)
 
@@ -160,20 +160,27 @@ describe("home", () => {
 		expect(screen.queryAllByTestId("label-row").map((r) => r.dataset.label)).not.toContain(LABELS.shielded.toString())
 	})
 
-	// Fails if a page that bundles no exit co-signer leaves an exit button open, or closes a spend that stays possible.
-	test("a page with no exit co-signer closes every exit with its reason and keeps Send, Unshield and Shield open", async () => {
-		const app = renderApp({ patch: (s) => ({ ...s, deployment: { ...s.deployment, noExitCosigner: true } }) })
+	// Fails if a page that bundles no exit co-signer leaves a send open, says it moves funds, offers the pool deposit or
+	// stops reading the balances.
+	test("a page with no exit co-signer shows balances only, says why, and closes every send with that sentence", async () => {
+		const app = renderApp({ build: { noExitCosigner: true } })
+		const why = messageOf("READ_ONLY")
+		expect(screen.getByTestId("page-purpose").textContent).toBe(why)
+		await signIn(app.user)
 		await connectAztec(app.user)
 		await waitFor(() => labelRow(LABELS.active).getByText("Enabled"))
-		const exits = screen.getAllByRole("button", { name: /^(Withdraw to Ethereum|Leave to Ethereum)/ })
-		expect(exits.length).toBeGreaterThanOrEqual(4)
-		for (const button of exits) {
-			expect(isDisabled(button)).toBe(true)
-			expect(reasonOf(button)).toBe(pageMessageOf("EXITS_UNAVAILABLE", pageOffers(app.source.deployment)))
+		await waitFor(() => screen.getByTestId("public-row"))
+		// Every button but the page's navigation and its reads, so a send this list does not name is checked too.
+		const open = ["Balances", "Exits", "Details", "Refresh", "Copy address", "Disconnect", "Sign out"]
+		const sends = screen.getAllByRole("button").filter((b) => !open.includes(b.textContent ?? ""))
+		const names = ["Bridge to Aztec", "Withdraw to Ethereum", "Leave to Ethereum (ragequit)", "Send", "Send from this label"]
+		const shown = [...names, "Unshield", "Shield", "Request a payment", "Pay a request"]
+		expect(shown.filter((name) => !sends.some((b) => b.textContent?.startsWith(name)))).toEqual([])
+		for (const button of sends) {
+			expect(isDisabled(button), button.textContent ?? "").toBe(true)
+			expect(reasonOf(button), button.textContent ?? "").toBe(why)
 		}
-		for (const name of ["Send from this label", "Unshield"])
-			expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name }))).toBe(false)
-		await waitFor(() => expect(isDisabled(screen.getByRole("button", { name: "Shield" }))).toBe(false))
+		expect(screen.queryByRole("button", { name: "Mint and deposit" })).toBeNull()
 	})
 
 	// Fails if the panel's Send opens where the build refuses the multi-label send its plan may dispatch: the port would
@@ -219,20 +226,11 @@ describe("home", () => {
 		expect(labelRow(LABELS.revoked).queryByRole("button", { name: "Check again" }) !== null).toBe(send)
 	})
 
-	// Fails if a page that offers no exit describes leaving, ragequit or a withdrawal as something it does, or if a page
-	// that offers exits loses those words; a pin that refuses the withdrawals still offers the ragequit, and with it the
+	// Fails if a page that offers exits loses its words for leaving, ragequit or a withdrawal; a pin that refuses the withdrawals still offers the ragequit, and with it the
 	// way back to Ethereum the header and the recovery sentence promise, and where its wallet seals the label's
 	// withdrawal, that withdrawal's words too, never the public balance's.
 	test.each([
 		{ build: "exits", b: {}, exits: true, privateExits: true, ragequit: true, recovery: RECOVERY_PLAIN },
-		{
-			build: "no exit co-signer",
-			b: { noExitCosigner: true as const },
-			exits: false,
-			privateExits: false,
-			ragequit: false,
-			recovery: RECOVERY_PLAIN_NO_EXITS,
-		},
 		{
 			build: "a pin that refuses the withdrawals",
 			b: { pin: PIN_POLICY },

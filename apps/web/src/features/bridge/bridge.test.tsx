@@ -197,25 +197,46 @@ async function openForm(app: Awaited<ReturnType<typeof demoApp>>) {
 	await app.user.type(screen.getByLabelText(/Amount to bridge/), "70")
 }
 
+describe("a page that reads only, over bridges a page that sends left in the journal", () => {
+	async function readOnly(store: ReturnType<typeof memoryStore>, patch?: (s: DataSource) => DataSource) {
+		const app = renderApp({ store, build: { noExitCosigner: true }, ...(patch ? { patch } : {}) })
+		act(() => app.control.selectL1Account("owner"))
+		await signIn(app.user)
+		await connectAztec(app.user)
+		act(() => app.control.selectL1Account("sender"))
+		return app
+	}
+
+	// Fails if such a page closes Check again, which only reads, with the refusal of the sends, or leaves Send again open.
+	test("keeps Check again open on an uncertain bridge, and it reads; Send again is closed with the page's reason", async () => {
+		const store = memoryStore()
+		const first = await openBridge(store)
+		first.control.hangNext("send")
+		await submit(first)
+		await screen.findByText(WALLET_HAS_IT)
+		first.unmount()
+		const seen = submitsOf()
+		const second = await readOnly(store, seen.patch)
+		await waitFor(() => noteRow(NOTE).getByText("We can't see your transaction yet"))
+		const again = noteRow(NOTE).getByRole<HTMLButtonElement>("button", { name: "Send again" })
+		expect([again.disabled, reasonOf(again)]).toEqual([true, messageOf("READ_ONLY")])
+		await waitFor(() => expect(noteRow(NOTE).getByRole<HTMLButtonElement>("button", { name: "Check again" }).disabled).toBe(false))
+		await checkAgain(second, seen, noteRow(NOTE))
+		expect([seen.proves, seen.options.length, second.control.state().sent.l1]).toEqual([0, 0, 0])
+	})
+})
+
 describe("a page with no way back out of Aztec", () => {
-	// Fails if a page that cannot move bridged funds back out lets the Ethereum spend start without saying so first, if a
-	// page whose ragequit moves them back says they stay on Aztec, if a page whose ragequit only a wallet that builds
-	// spend requests can make leaves that wallet, and the account it needs, unsaid, or says it where the ragequit needs
-	// neither; or if a page whose wallet seals a withdrawal from a label says the ragequit is the only way back.
+	// Fails if a page that cannot send bridged funds lets the Ethereum spend start without saying so first, if a page
+	// whose ragequit only a wallet that builds spend requests can make leaves that wallet, and the account it needs,
+	// unsaid, or says it where the ragequit needs neither; or if a page whose wallet seals a withdrawal from a label says
+	// the ragequit is the only way back.
 	test.each([
-		{ build: "exits", b: undefined, warns: [] as string[], back: true, send: true },
-		{
-			build: "no exit co-signer",
-			b: { noExitCosigner: true as const },
-			warns: ["can't move funds from Aztec back to Ethereum"],
-			back: false,
-			send: true,
-		},
+		{ build: "exits", b: undefined, warns: [] as string[], send: true },
 		{
 			build: "a pin",
 			b: { pin: PIN_POLICY },
 			warns: ["can't send bridged funds or unshield them", "go back to Ethereum only by ragequit"],
-			back: true,
 			send: false,
 		},
 		{
@@ -228,7 +249,6 @@ describe("a page with no way back out of Aztec", () => {
 				"the account added to it for the bridge",
 				"Sending privately needs the same.",
 			],
-			back: true,
 			send: true,
 		},
 		{
@@ -242,15 +262,13 @@ describe("a page with no way back out of Aztec", () => {
 				"only from their label, by Withdraw to Ethereum or by ragequit",
 				"a wallet that builds spend requests",
 			],
-			back: true,
 			send: false,
 		},
-	])("on a page with $build, the form says before Bridge to Aztec what it can't do with the funds", async ({ b, warns, back, send }) => {
+	])("on a page with $build, the form says before Bridge to Aztec what it can't do with the funds", async ({ b, warns, send }) => {
 		await openBridge(memoryStore(), undefined, undefined, b)
 		const warning = within(screen.getByTestId("bridge-form")).queryByTestId("no-way-back")
 		expect(warning === null).toBe(warns.length === 0)
 		for (const words of warns) expect(warning?.textContent).toContain(words)
-		expect(/can't move funds from Aztec back|stay in your Aztec wallet/.test(warning?.textContent ?? "")).toBe(!back)
 		expect(/spend requests/.test(warning?.textContent ?? "")).toBe(warns.includes("a wallet that builds spend requests"))
 		expect(/Sending privately/.test(warning?.textContent ?? "")).toBe(warns.includes("Sending privately needs the same."))
 		// A pin leaves Send open only where its private send publishes an S1, through the wallet's seal.

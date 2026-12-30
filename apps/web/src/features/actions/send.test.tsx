@@ -12,7 +12,7 @@ import type { DataSource } from "../../data/source"
 import type { AztecAddress } from "../../data/stack-types"
 import { connectAztec, FIXTURE_PAGE, labelRow, renderApp, seededStore } from "../../test-utils/app"
 import { OFFLINE, shortHex } from "../../ui"
-import { COUNT_SEEN, FIRST_SEND, LINKED_LABELS, SPEND_WINDOW_LINE } from "./shared"
+import { COUNT_SEEN, FIRST_SEND, LINKED_LABELS, REPEAT_SEND_LINE, SPEND_WINDOW_LINE } from "./shared"
 
 afterEach(() => {
 	cleanup()
@@ -188,7 +188,7 @@ describe("the Send dialog", () => {
 		expect(preview.getAllByTestId("send-preview-tx").map((t) => t.querySelectorAll("[data-label]").length)).toEqual([6, 1])
 		preview.getByText(COUNT_SEEN)
 		preview.getByText(LINKED_LABELS)
-		expect(preview.queryByText(SPEND_WINDOW_LINE)).toBeNull()
+		expect([preview.queryByText(SPEND_WINDOW_LINE), preview.queryByText(REPEAT_SEND_LINE)]).toEqual([null, null])
 		dialog.getByText(FIRST_SEND)
 		await app.user.clear(dialog.getByLabelText(/Amount/))
 		await app.user.type(dialog.getByLabelText(/Amount/), "40")
@@ -596,6 +596,7 @@ describe("the Send dialog where the wallet seals each transaction", () => {
 		preview.getByText(/^2 approvals in your wallet/)
 		preview.getByText(LINKED_LABELS)
 		preview.getByText(SPEND_WINDOW_LINE)
+		preview.getByText(REPEAT_SEND_LINE)
 		expect(preview.getAllByTestId("send-preview-tx").map((t) => t.textContent)).toEqual([
 			expect.stringMatching(/^Transaction 1.*40 USDC(.*10 USDC){5}$/),
 			expect.stringMatching(/^Transaction 2.*10 USDC$/),

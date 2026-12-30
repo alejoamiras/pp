@@ -1,4 +1,5 @@
 import type { Address, Hex, TypedDataDefinition } from "viem"
+import type { Refusal } from "./actions"
 import { describe, expect, test, vi } from "vitest"
 import type { AztecAddress, BridgeRecordView, PoolNoteView, StaleRootCode } from "./stack-types"
 import {
@@ -127,7 +128,7 @@ function harness(
 		close: () => {},
 	}
 	const timer = virtualTimer()
-	let canClaim = true
+	let claimRefused: Refusal | null = null
 	let waits: UiCode | null = null
 	// One per page, as `useBridgeFlow` keeps it: every driver the page creates shares it.
 	const outstanding = createOutstanding(createSendLock())
@@ -142,7 +143,7 @@ function harness(
 				script.onFrame(ctx)
 			},
 			context: () => ({ ...ctx, aztecAccounts: [...ctx.aztecAccounts] }),
-			claimRefusal: () => (canClaim ? null : "NOT_GRANTED"),
+			claimRefusal: () => claimRefused,
 			sendRefusal: () => waits,
 			outstanding,
 		})
@@ -165,7 +166,11 @@ function harness(
 		reached: (g: Gate) => reached.get(g) as Promise<void>,
 		open: (g: Gate) => opened.get(g)?.(),
 		denyClaim: () => {
-			canClaim = false
+			claimRefused = "NOT_GRANTED"
+		},
+		/** What the page answers for the claim on a build that refuses it, whatever the grant. */
+		refuseClaim: (why: Refusal) => {
+			claimRefused = why
 		},
 		/** What the page's other Aztec sends answer for a claim into any recipient. */
 		claimWaits: (code: UiCode | null) => {
@@ -239,6 +244,21 @@ test("approval alone stands in the way only while at least one note is left out 
 })
 
 describe("each refusal sends nothing", () => {
+	// Fails if a build that refuses the claim, as one without an exit co-signer refuses every send, lets a bridge, its
+	// retry or a resumed bridge's claim reach a wallet: the page reads that refusal before any proof or send.
+	test("where the build refuses the claim, Submit, its retry and a resumed bridge's claim send nothing", async () => {
+		const h = harness()
+		h.refuseClaim("READ_ONLY")
+		await h.preflight()
+		await h.submit()
+		await h.submit(INPUT, { acceptUncertain: true })
+		await h.resume(CLAIMABLE)
+		await h.claim()
+		for (const step of [h.session.prove, h.session.submit, h.session.claim]) expect(step).not.toHaveBeenCalled()
+		expect(h.sent).toEqual([])
+		expect(h.machine().notices.at(-1)).toEqual({ kind: "refused", code: "READ_ONLY" })
+	})
+
 	test("a failed preflight stops the Submit that re-runs it", async () => {
 		const h = harness()
 		h.session.preflight = async () => {

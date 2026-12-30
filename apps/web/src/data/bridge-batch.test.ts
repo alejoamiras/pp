@@ -1,4 +1,5 @@
 import type { Address, Hash } from "viem"
+import type { Refusal } from "./actions"
 import { describe, expect, type MockInstance, test, vi } from "vitest"
 import { claimSet, groupBridges } from "./bridge-group"
 import { createBridgeDriver, createOutstanding, type LiveContext, READY_TOGETHER_MS } from "./bridge-driver"
@@ -65,6 +66,7 @@ async function page(store: KeyValue = memoryStore(), deployment: { claimS1?: tru
 	})
 	const session = opened.session
 	const outstanding = createOutstanding(createSendLock())
+	let claimRefused: Refusal | null = null
 	const deps = {
 		outstanding,
 		session,
@@ -72,7 +74,7 @@ async function page(store: KeyValue = memoryStore(), deployment: { claimS1?: tru
 		timer: world.timer,
 		frame: async () => {},
 		context: ctx,
-		claimRefusal: () => null,
+		claimRefusal: () => claimRefused,
 		sendRefusal: () => null,
 	}
 	const driver = createBridgeDriver(deps)
@@ -100,6 +102,10 @@ async function page(store: KeyValue = memoryStore(), deployment: { claimS1?: tru
 		bridge: (amount: bigint) => driver.submitBatch({ amount, recipient: ACCOUNTS.aztec }, dispatch, signal),
 		switchSender: (account: Address) => {
 			switched = account
+		},
+		/** What the page answers for the claim on a build that refuses it, whatever the grant. */
+		refuseClaim: (why: Refusal) => {
+			claimRefused = why
 		},
 		/** The world's journal and chain records, copied. */
 		bridges: () => world.s.bridges.map((b) => ({ ...b })),
@@ -329,6 +335,25 @@ describe("a bridge of several notes", () => {
 		await p.driver.sendRest(p.machine().batch as BatchRun, p.dispatch, p.signal)
 		expect(p.picks().map((x) => x.state)).toEqual(["bridged", "bridged", "bridged", "bridged"])
 		expect(prove).toHaveBeenCalledTimes(3)
+	})
+
+	// Fails if a build that refuses the claim, as one without an exit co-signer refuses every send, lets a batch or Send
+	// the rest reach the wallet: the page reads that refusal before any proof or send.
+	test("where the build refuses the claim, neither a batch nor Send the rest reaches the wallet", async () => {
+		const p = await page()
+		p.control.failNext("send", "REVERTED")
+		await p.bridge(160n * USDC)
+		const batch = p.machine().batch as BatchRun
+		const sent = p.control.state().sent.l1
+		p.refuseClaim("READ_ONLY")
+		const prove = vi.spyOn(p.session, "prove")
+		await p.driver.sendRest(batch, p.dispatch, p.signal)
+		await p.bridge(100n * USDC)
+		expect([prove.mock.calls.length, p.control.state().sent.l1]).toEqual([0, sent])
+		expect(p.events.filter((e) => e.type === "refused").map((e) => (e.type === "refused" ? e.code : null))).toEqual([
+			"READ_ONLY",
+			"READ_ONLY",
+		])
 	})
 
 	// Fails if Send the rest proves a pick whose note gained a record since the batch stopped, as from another tab.
