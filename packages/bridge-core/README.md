@@ -104,7 +104,9 @@ block, which must still be canonical; the outer call's status decides nothing, a
 ticket it cannot confirm reads `uncertain`, never unpaid. It is refused where Multicall3's pinned code
 is missing (`settleLimit()` is then 0). `ragequitPayload` and `exitPublicPayload` build the hub's `ragequit` and `exit_public`
 for the holder's wallet to send, from the request as it was at the call, and refuse a payee whose
-checksum fails or whom the portal would never pay before building. `exitPrivatePayload` builds the
+checksum fails or whom the portal would never pay before building. A deployment with a policy signer
+settles only exits that carry an S1, so the client builds no other: there `exitPublicPayload` answers
+`EXIT_WITHOUT_S1` before it reads anything. `exitPrivatePayload` builds the
 hub's `exit_private`, which spends a label's notes under `unshield`'s registry check (the caller
 passes the label's path, for example from `@pp/label-paths`) and publishes a `PublicExitTicket`, so the
 three calls above serve it as a public exit (`kind: "public"` names the content, not an account). Paid

@@ -1,4 +1,5 @@
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
+import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { Capsule, ExecutionPayload, type TxHash } from "@aztec-labs/stdlib/tx"
 import { SPEND_WINDOW } from "@pp/bridge-spec"
@@ -11,10 +12,12 @@ import { privateKeyToAccount } from "viem/accounts"
 import { createAztecNodeDebugClient } from "@aztec-labs/stdlib/interfaces/client"
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest"
 import { STACK_X_PAGE_ORIGIN } from "../../../scripts/stack-x"
+import { tokenBridgeHubArtifact } from "../../../src/artifacts"
 import type { ClaimDraft } from "../../../src/client/claim"
 import { type Cosign, type PolicyExitCosigner, settleData } from "../../../src/client/exits-chain"
 import type { ExitPin } from "../../../src/client/exits"
 import { bridgeNode } from "../../../src/client/node-transport"
+import { callPayload, sponsored } from "../../../src/client/payload"
 import { httpSigner, PolicySignerRefused, policyExitCosigner, type SignerTransport } from "../../../src/client/policy-signer"
 import { settlePublicParts, settleRequestFor } from "../../../src/client/settle-request"
 import { readTeePin, teePinInputOf } from "../../../src/client/tee-pin"
@@ -317,7 +320,12 @@ describe("the policy signer, out of process", () => {
 				expect(await labelBalance(dev, holder.address, label)).toBe(15n)
 				expect(await publicBalance(dev, holder.address)).toBe(25n)
 				const payee = freshPayee()
-				const burn = await send(dev, holder.address, await client.exitPublicPayload({ payee, amount: 25n }))
+				await expect(client.exitPublicPayload({ payee, amount: 25n })).rejects.toMatchObject({ code: "EXIT_WITHOUT_S1" })
+				// Built by hand, as the client builds it on a deployment without a policy signer: the hub takes it.
+				const { hub, token } = k.m.bridge!
+				const args = [AztecAddress.fromStringUnsafe(token), EthAddress.fromString(payee), 25n]
+				const exit = await callPayload(tokenBridgeHubArtifact, AztecAddress.fromStringUnsafe(hub), "exit_public", args)
+				const burn = await send(dev, holder.address, await sponsored(exit))
 				expect(await publicBalance(dev, holder.address)).toBe(0n)
 				const [ticket, ...rest] = await client.exitTickets({ payee })
 				expect(rest).toEqual([])
