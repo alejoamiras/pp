@@ -46,7 +46,6 @@ import {
 	policySigner,
 	ragequitRequestOf,
 	ragequitWithS1,
-	ragequitWithoutS1,
 	readyFor,
 	rediscovered,
 	suiteSigner,
@@ -292,12 +291,13 @@ describe("the policy signer, out of process", () => {
 			expect(await k.balanceOf(payee)).toBe(40n)
 		})
 	})
-	it("TR6 an unshield lands, and its public exit is refused by the client and the policy signer, while the registry holds no dev key to co-sign it; the unshield's change, which no S1 covers, is refused by the client and the policy signer", async () => {
+	it("TR6 an unshield lands, and its public exit is refused by the client and the policy signer, while the registry holds no dev key to co-sign it; the unshield's change, which no S1 covers, is stored by no device", async () => {
 		await k.timed("TR6", async () => {
 			const { client, holder, label } = await claimedWithS1(k, signer, 100n, [40n])
 			const dev = k.dev()
 			const unshield = await k.unshield(holder, label, 25n)
-			expect(await labelBalance(dev, holder.address, label)).toBe(15n)
+			// The unshield published no S1, so the token's discovery drops its change of 15.
+			expect(await labelBalance(dev, holder.address, label)).toBe(0n)
 			expect(await publicBalance(dev, holder.address)).toBe(25n)
 			const payee = freshPayee()
 			const burn = await send(dev, holder.address, await client.exitPublicPayload({ payee, amount: 25n }))
@@ -320,26 +320,7 @@ describe("the policy signer, out of process", () => {
 			expect(await k.balanceOf(payee)).toBe(0n)
 			expect(await client.exitStatus(ticket!)).toBe("ready")
 
-			// The change keeps the label, but the unshield that made it published no S1.
-			const change = (await rediscovered(dev, holder)).filter((s) => s.t0.equals(unshield.txHash))
-			expect(change.map((s) => [s.note.label.toBigInt(), s.note.value])).toEqual([[label, 15n]])
-			const exitChange = { holder, notes: change, payee: freshPayee(), parts: [{ label, amount: 15n }] }
-			await expect(ragequitRequestOf(k, exitChange)).rejects.toMatchObject({ code: "S1_INVALID" })
-			// A client that skips that check sends the same ragequit, on an honest ragequit's link proof and anchor.
-			const other = await claimedWithS1(k, signer, 100n, [10n], holder)
-			const { request: base } = await ragequitRequestOf(k, {
-				holder,
-				notes: other.notes,
-				payee: freshPayee(),
-				parts: [{ label: other.label, amount: 10n }],
-			})
-			const unchecked = await ragequitWithoutS1(k, base, exitChange)
-			// Balanced per label with no change, so with an S1 it would pass conservation, which tee-policy keeps private.
-			expect(unchecked.spends.map((s) => [s.label.toBigInt(), s.value])).toEqual(
-				unchecked.exits.flatMap((e) => e.parts.map((p) => [p.label.toBigInt(), p.amount])),
-			)
-			expect(unchecked.outputs).toEqual([])
-			expect(await signer.signValidity(unchecked)).toEqual({ ok: false, error: "S1_INPUT_S1_MISSING" })
+			expect((await rediscovered(dev, holder)).filter((n) => n.t0.equals(unshield.txHash))).toEqual([])
 		})
 	})
 
