@@ -348,8 +348,8 @@ test("a stack build will not load without its stack target, or with a hub that i
 	}
 })
 
-// Fails if a build that bundles no exit co-signer offers an exit, whose burn would land with nothing to settle it, or
-// if a build that bundles one refuses it.
+// Fails if a build that bundles no exit co-signer lets a send out, whose funds could never leave to Ethereum, or if a
+// build that bundles one refuses it.
 test.each([
 	{ cosigned: false, flag: true, sent: [] },
 	{ cosigned: true, flag: undefined, sent: ["ragequit"] },
@@ -377,7 +377,7 @@ test.each([
 		},
 	)
 	if (cosigned) await expect(quit).resolves.toMatchObject({ status: "success" })
-	else await expect(quit).rejects.toMatchObject({ name: "BridgeFailure", code: "EXITS_UNAVAILABLE" })
+	else await expect(quit).rejects.toMatchObject({ name: "BridgeFailure", code: "READ_ONLY" })
 	expect(exitCalls).toEqual(sent)
 })
 

@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { useState } from "react"
-import { offersCollect } from "../data/capabilities"
+import { offersCollect, readsOnly } from "../data/capabilities"
+import { messageOf } from "../data/errors"
 import type { DataSource } from "../data/source"
 import { accountName } from "../data/wallet/types"
 import { nextFrame, POLL_MS } from "../data/timer"
@@ -35,10 +36,12 @@ function Header() {
 		<header className="flex flex-wrap items-center justify-between gap-3">
 			<div>
 				<h1 className="text-2xl font-bold tracking-[-0.02em]">Label bridge</h1>
-				<p className="text-ink-3">
-					{offersCollect(source.deployment)
-						? "Move labelled funds between the pool on Ethereum and Aztec."
-						: "Move labelled funds from the pool on Ethereum to Aztec."}
+				<p className="text-ink-3" data-testid="page-purpose">
+					{readsOnly(source.deployment)
+						? messageOf("READ_ONLY")
+						: offersCollect(source.deployment)
+							? "Move labelled funds between the pool on Ethereum and Aztec."
+							: "Move labelled funds from the pool on Ethereum to Aztec."}
 				</p>
 			</div>
 			<div className="flex flex-wrap items-center gap-1.5">

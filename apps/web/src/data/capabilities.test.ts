@@ -67,6 +67,7 @@ describe("claims that publish an S1", () => {
 			const plain = stageManifest(stage, T)
 			const sealing = stageManifest(stage, s1)
 			const [, , sim, sent] = plain.capabilities
+			if (sim?.type !== "simulation" || sent?.type !== "transaction") throw new Error("a sending build's request lists both")
 			expect(sealing.capabilities).toEqual(
 				plain.capabilities.map((c) =>
 					c === sim
@@ -97,15 +98,26 @@ describe("a deployment whose wallet discovery is pinned", () => {
 })
 
 describe("a build that bundles no exit co-signer", () => {
-	// Fails if such a build asks for an exit it refuses, the ragequit a pin lets through included, or drops any other scope.
-	test("asks for every scope but the four exits, and a pinned one asks what the pin asks but the ragequit", () => {
-		expect(stageManifest("2e", { ...T, noExitCosigner: true })).toEqual(manifest([A[0], PUBLIC, ...B, ...C], [A[0], ...B, ...C]))
-		const kept = [A[0], fn(T.token, "emit_validity")]
-		const pins = [fn(T.token, "store_discovery_pin"), fn(T.token, "discovery_pin")]
-		const payable = [B[0], B[1], ...C.filter((s) => s.function !== "open_request")]
-		expect(stageManifest("2e", { ...T, claimS1: true, pin: PIN_POLICY, noExitCosigner: true })).toEqual(
-			manifest([...kept, PUBLIC, ...payable], [...kept, ...payable], [events], [...publicNoteViews, ...pins]),
-		)
+	// Fails if such a build asks for any send, the sponsor that rides in each included, or a transaction capability,
+	// whose empty scope a wallet could read as it likes; or if it drops a read.
+	test.each([
+		["unpinned", {}, publicNoteViews],
+		[
+			"pinned",
+			{ claimS1: true, pin: PIN_POLICY },
+			[...publicNoteViews, fn(T.token, "store_discovery_pin"), fn(T.token, "discovery_pin")],
+		],
+	])("asks for its reads alone, %s: no send, no sponsor and no transaction capability", (_, build, utilities) => {
+		const [accounts, contracts] = manifest([], []).capabilities
+		expect(stageManifest("2e", { ...T, ...build, noExitCosigner: true })).toEqual({
+			...manifest([], []),
+			capabilities: [
+				accounts,
+				contracts,
+				{ type: "simulation", transactions: { scope: [PUBLIC] }, utilities: { scope: utilities } },
+				events,
+			],
+		})
 	})
 })
 

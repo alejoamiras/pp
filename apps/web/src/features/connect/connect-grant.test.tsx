@@ -30,8 +30,14 @@ const callOf =
 
 const readOf = (s: FunctionScope): string => READS[s.function] ?? `an unnamed read: ${s.function}`
 
+/** A simulated call's phrase: where the request sends nothing, the public balance's read; otherwise as a call's. */
+const simulatedOf = (t: CapabilityTargets, sends: boolean) => (s: FunctionScope) =>
+	!sends && s.function === "balance_of_public" ? "simulate the read of your public balance at the token" : callOf(t)(s)
+
 /** Every phrase `t`'s connect request needs its text to hold, one for each kind of grant it asks. */
 function phrasesOf(t: CapabilityTargets): Set<string> {
+	const { capabilities } = stageManifest("2e", t)
+	const sends = capabilities.some((c) => c.type === "transaction")
 	const of = (c: Manifest["capabilities"][number]): string[] => {
 		switch (c.type) {
 			case "accounts":
@@ -41,22 +47,30 @@ function phrasesOf(t: CapabilityTargets): Set<string> {
 			case "data":
 				return ["the token's private events"]
 			case "simulation":
-				return [...c.transactions.scope.map(callOf(t)), ...c.utilities.scope.map(readOf)]
+				return [...c.transactions.scope.map(simulatedOf(t, sends)), ...c.utilities.scope.map(readOf)]
 			case "transaction":
 				return c.scope.map(callOf(t))
 		}
 	}
-	return new Set(stageManifest("2e", t).capabilities.flatMap(of))
+	return new Set(capabilities.flatMap(of))
 }
 
+const BUILDS: [string, CapabilityTargets][] = [
+	["an unpinned build", BASE],
+	["a build whose claims publish an S1", { ...BASE, claimS1: true }],
+	["a pinned build", { ...BASE, claimS1: true, pin: PIN_POLICY }],
+	["a build that reads only", { ...BASE, noExitCosigner: true }],
+	["a pinned build that reads only", { ...BASE, claimS1: true, pin: PIN_POLICY, noExitCosigner: true }],
+]
+/** Every phrase some build's request needs: a text holds none its own request does not ask. */
+const ANY = new Set(BUILDS.flatMap(([, t]) => [...phrasesOf(t)]))
+
 describe("the connect step's text", () => {
-	test.each<[string, CapabilityTargets]>([
-		["an unpinned build", BASE],
-		["a build whose claims publish an S1", { ...BASE, claimS1: true }],
-		["a pinned build", { ...BASE, claimS1: true, pin: PIN_POLICY }],
-	])("names every grant the connect request of %s asks, and no pin where it writes none", (_, t) => {
+	test.each(BUILDS)("names every grant the connect request of %s asks, and none it does not", (_, t) => {
 		const text = connectGrant(t)
-		expect([...phrasesOf(t)].filter((p) => !text.includes(p))).toEqual([])
+		const asked = phrasesOf(t)
+		expect([...asked].filter((p) => !text.includes(p))).toEqual([])
+		expect([...ANY].filter((p) => !asked.has(p) && text.includes(p))).toEqual([])
 		expect(text.includes(PIN_GRANT)).toBe(t.pin !== undefined)
 	})
 

@@ -12,7 +12,7 @@ import { hashToEmoji } from "@aztec-labs/wallet-sdk/crypto"
 import { type PendingConnection, WalletManager, type WalletProvider } from "@aztec-labs/wallet-sdk/manager"
 import { registerWalletSchema } from "@pp/bridge-core/wallet-schema"
 import type { PublicTarget } from "../../build/target"
-import type { FunctionScope, Manifest } from "../capabilities"
+import type { Capability, FunctionScope, Manifest } from "../capabilities"
 import { isUserRejection, providerCode } from "../errors"
 import type { WalletPort } from "../ports"
 import type { WalletWaits } from "../wallet-waits"
@@ -106,31 +106,30 @@ export function asConnectError(err: unknown): unknown {
 
 const scopes = (list: FunctionScope[]) => list.map((s) => ({ contract: AztecAddress.fromStringUnsafe(s.contract), function: s.function }))
 
+const addresses = (list: readonly string[]) => list.map((c) => AztecAddress.fromStringUnsafe(c))
+
+function toSdkCapability(c: Capability): AppCapabilities["capabilities"][number] {
+	switch (c.type) {
+		case "accounts":
+			return { ...c }
+		case "contracts":
+			return { ...c, contracts: addresses(c.contracts) }
+		case "simulation":
+			return {
+				type: "simulation",
+				transactions: { scope: scopes(c.transactions.scope) },
+				utilities: { scope: scopes(c.utilities.scope) },
+			}
+		case "transaction":
+			return { type: "transaction", scope: scopes(c.scope) }
+		case "data":
+			return { type: "data", privateEvents: { contracts: addresses(c.privateEvents.contracts) } }
+	}
+}
+
 /** The same request with the SDK's address class in place of the hex the app carries. */
 export function toSdkManifest(m: Manifest): AppCapabilities {
-	const [accounts, contracts, simulation, transaction, data] = m.capabilities
-	return {
-		version: m.version,
-		metadata: { ...m.metadata },
-		capabilities: [
-			{ ...accounts },
-			{ ...contracts, contracts: contracts.contracts.map((c) => AztecAddress.fromStringUnsafe(c)) },
-			{
-				type: "simulation",
-				transactions: { scope: scopes(simulation.transactions.scope) },
-				utilities: { scope: scopes(simulation.utilities.scope) },
-			},
-			{ type: "transaction", scope: scopes(transaction.scope) },
-			...(data
-				? [
-						{
-							type: "data" as const,
-							privateEvents: { contracts: data.privateEvents.contracts.map((c) => AztecAddress.fromStringUnsafe(c)) },
-						},
-					]
-				: []),
-		],
-	}
+	return { version: m.version, metadata: { ...m.metadata }, capabilities: m.capabilities.map(toSdkCapability) }
 }
 
 /** Discovery, the run counter and channel ownership; `connect` and the grant live in `createRealConnector`. */
