@@ -1,7 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query"
 import { type Answered, type AnswersAt, rereadFrom, useAnsweredSince } from "../../app/answers"
 import { useApp, usePageMessage } from "../../app/context"
-import { balancesKey, labelNotesKey, useAllowList, useBalances, useLabelChecks, useLabelsNotes } from "../../app/queries"
+import { balancesKey, labelNotesKey, useAllowList, useBalances, useBalancesCut, useLabelChecks, useLabelsNotes } from "../../app/queries"
 import { spendCap } from "../../data/chunks"
 import { type LabelView, labelOpen, listFailureView } from "../../data/labels"
 import type { LabelBalance } from "../../data/ports"
@@ -17,11 +17,12 @@ export interface LeftOut {
 
 /**
  * What each label can pay now, once every label's state and, for those that can send, notes are read.
- * `short`: some label holds more than its 8 largest notes, which is all one send takes from it.
+ * `short`: some label holds more than its 8 largest notes, which is all one send takes from it. `cut`: the account
+ * holds labels past those read, and none of them pays.
  */
 export type SendFunds =
 	| { ready: false; status: string; paused: boolean; failed: boolean }
-	| { ready: true; funds: LabelFunds<LeftOut>[]; short: boolean }
+	| { ready: true; funds: LabelFunds<LeftOut>[]; short: boolean; cut: boolean }
 
 /** What the funds pay through: a label pays only where its row's button for the same spend is open (`labelOpen`). */
 export type FundsFor = Parameters<typeof labelOpen>[0]
@@ -65,6 +66,7 @@ export function useSendFunds(account: AztecAddress, at: AnswersAt | null = null,
 	const say = usePageMessage()
 	const refused = refusal("balances") ?? refusal("notes")
 	const balances = useBalances(aztec, account, refused === null)
+	const cut = useBalancesCut(aztec, account, refused === null)
 	const listed = refused === null && !balances.isError ? (balances.data ?? []) : []
 	const allow = useAllowList(source, true)
 	const checks = useLabelChecks(
@@ -94,5 +96,5 @@ export function useSendFunds(account: AztecAddress, at: AnswersAt | null = null,
 	const funds = listed.map((balance, i) => fundsOf({ balance, view: views[i] ?? null, notes: notes[i] ?? { isError: false } }, action))
 	if (funds.some((f) => f === null)) return reading
 	const ready = funds as LabelFunds<LeftOut>[]
-	return { ready: true, funds: ready, short: ready.some((f) => "notes" in f && spendCap(f.notes) < f.balance) }
+	return { ready: true, funds: ready, short: ready.some((f) => "notes" in f && spendCap(f.notes) < f.balance), cut }
 }
