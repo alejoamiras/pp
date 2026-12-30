@@ -9,7 +9,7 @@ import type { LabelSend } from "../../data/send-plan"
 import type { AztecAddress } from "../../data/stack-types"
 import { ActionButton, Facts, Modal, plainAmount } from "../../ui"
 import { useLabelsReason } from "../balances/reasons"
-import { listedAt, PRIVATE_PUBLIC } from "./ExitDialogs"
+import { listedAt, PAYER_RULE, PRIVATE_PUBLIC } from "./ExitDialogs"
 import { type PlanForm, usePlanForm } from "./SendDialog"
 import { rereadForRest } from "./send-funds"
 import { type EndCopy, FundsSkeleton, Parts, ReadFailed, RoomNote, SendEnd, SendProgress, type SpendWords } from "./SendViews"
@@ -20,6 +20,7 @@ import {
 	FailedCallout,
 	OwnerWarning,
 	PayeeField,
+	HeldElsewhereWarning,
 	PublicWithdrawWarning,
 	unshieldDone,
 	useFactsOf,
@@ -46,8 +47,7 @@ const endCopy = (action: LabelsAction, d: Parameters<typeof unshieldDone>[0]): E
 const UNSHIELD_PUBLIC =
 	"Public: your Aztec account and each credit to your public balance, one for every two labels in a transaction (their total) and one for a label left over."
 
-const TICKETS_PAYER =
-	"Each ticket is collected in its own Ethereum transaction, paid in gas by a funded Ethereum account. Not your pool owner's: collecting from it links the owner to this payee in public."
+const TICKETS_PAYER = `Each ticket is collected in its own Ethereum transaction, paid in gas by a funded Ethereum account: ${PAYER_RULE}`
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`
 
@@ -321,6 +321,7 @@ export function ExitLabelsDialog({ account, onClose }: { account: AztecAddress; 
 			body={
 				<>
 					<PublicWithdrawWarning account={account} />
+					<HeldElsewhereWarning account={account} />
 					{body}
 				</>
 			}

@@ -499,7 +499,7 @@ describe("the stack session", () => {
 	// would leave the bridged amount unclaimable from it, or if that refusal spends the proof.
 	test("where claims publish an S1, preflight and each spend check the signer first, and a refusal sends nothing and keeps the proof", async () => {
 		const ready = vi.fn(async () => {})
-		const sealer = { ready, seal: vi.fn(), landed: vi.fn(), unsent: vi.fn(), pinner: vi.fn(), watch: QUIET_WATCH }
+		const sealer = { ready, seal: vi.fn(), landed: vi.fn(), forget: vi.fn(), unsent: vi.fn(), pinner: vi.fn(), watch: QUIET_WATCH }
 		const r = rig({ sealer })
 		const session = await r.open()
 		const a = attempt(1)
@@ -528,7 +528,7 @@ describe("the stack session", () => {
 			},
 			{ timer: virtualTimer(), classify: codeOf, timedOut: () => new BridgeFailure("SIGNER_UNREACHABLE") },
 		)
-		const sealer = { ready: vi.fn(run), seal: vi.fn(), landed: vi.fn(), unsent: vi.fn(), pinner: vi.fn(), watch }
+		const sealer = { ready: vi.fn(run), seal: vi.fn(), landed: vi.fn(), forget: vi.fn(), unsent: vi.fn(), pinner: vi.fn(), watch }
 		const r = rig({ sealer })
 		const session = await r.open()
 		const a = attempt(1)
@@ -550,7 +550,7 @@ describe("the stack session", () => {
 		const to = vi.fn(async (_w: unknown) => {
 			order.push("pin")
 		})
-		const sealer = { ready, seal: vi.fn(), landed: vi.fn(), unsent: vi.fn(), pinner: vi.fn(), watch: QUIET_WATCH }
+		const sealer = { ready, seal: vi.fn(), landed: vi.fn(), forget: vi.fn(), unsent: vi.fn(), pinner: vi.fn(), watch: QUIET_WATCH }
 		const r = rig({ sealer }, { scopes: [], prepare: async () => to })
 		const session = await r.open()
 		ready.mockImplementationOnce(async () => {
@@ -575,7 +575,7 @@ describe("the stack session", () => {
 			const to = vi.fn(async (_w: unknown) => {
 				order.push("pin")
 			})
-			const sealer = { ready, seal: vi.fn(), landed: vi.fn(), unsent: vi.fn(), pinner: vi.fn(), watch: QUIET_WATCH }
+			const sealer = { ready, seal: vi.fn(), landed: vi.fn(), forget: vi.fn(), unsent: vi.fn(), pinner: vi.fn(), watch: QUIET_WATCH }
 			const r = rig({ sealer }, { scopes: [], prepare: async () => to })
 			const session = await r.open()
 			const a = attempt(1)
@@ -772,8 +772,17 @@ describe("the stack session", () => {
 		})
 	})
 
-	test("the journal keeps to the app's prefix, and forgetting deletes only it", async () => {
-		const r = rig()
+	test("the journal keeps to the app's prefix, and forgetting deletes only it and the claims' kept seeds", async () => {
+		const sealer = {
+			ready: vi.fn(),
+			seal: vi.fn(),
+			landed: vi.fn(),
+			forget: vi.fn(),
+			unsent: vi.fn(),
+			pinner: vi.fn(),
+			watch: QUIET_WATCH,
+		}
+		const r = rig({ sealer })
 		const store = journalStore(r.storage)
 		store.setItem("pp.bridge.j0.y", "read back")
 		expect(store.getItem("pp.bridge.j0.y")).toBe("read back")
@@ -782,7 +791,7 @@ describe("the stack session", () => {
 		journalStore(r.storage).setItem("pp.bridge.j1.x", "sealed")
 		expect([...r.storage.data.keys()]).toEqual(["other", `${JOURNAL_PREFIX}pp.bridge.j1.x`])
 		await r.sessions().forget()
-		expect([...r.storage.data.keys()]).toEqual(["other"])
+		expect([[...r.storage.data.keys()], sealer.forget.mock.calls.length]).toEqual([["other"], 1])
 	})
 })
 
@@ -918,6 +927,7 @@ describe("a claim's handoff", () => {
 				ready: vi.fn(async () => {}),
 				seal: vi.fn(seal),
 				landed: vi.fn(),
+				forget: vi.fn(),
 				unsent: vi.fn(staleAnchor),
 				pinner: vi.fn(),
 				watch: QUIET_WATCH,
@@ -937,6 +947,20 @@ describe("a claim's handoff", () => {
 			expect(sent).toBe(SEALED)
 			expect(c.sealer.landed.mock.calls).toEqual([[RECIPIENT, [RECEIPT]]])
 			expect(c.events.at(-1)).toBe("claimed")
+		})
+
+		// Fails if a claim whose session closed while it was prepared, as Forget this device closes it, still asks the
+		// enclave for its S1 and leaves the sealer a seed and anchor the forget dropped.
+		test("a claim whose session closes while its payload is read seals and sends nothing", async () => {
+			const c = await sealRig(async () => SEALED)
+			const reached = c.holdPayload()
+			const run = c.claim()
+			await reached
+			c.session.close()
+			c.gate.release()
+			await run
+			expect([c.sealer.seal.mock.calls.length, c.aztecWallet.wallet.sendTx.mock.calls.length]).toEqual([0, 0])
+			expect(c.seen.at(-1)).toMatchObject({ type: "failed" })
 		})
 
 		// Fails if a claim whose signer refused, or answered for another request, reaches the wallet at all.

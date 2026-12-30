@@ -23,6 +23,7 @@ import type {
 	StaleRootCode,
 } from "./stack-types"
 import type { PinPolicy } from "./capabilities"
+import type { PagesRead } from "./paging"
 import type { AllowListCode, UiCode } from "./errors"
 import type { ReceiptId } from "./receipt"
 import type { OpenedRequest, RequestCode } from "./request-code"
@@ -117,9 +118,9 @@ export interface SessionPort {
 	/** Asks `sign` for the secret-derivation signature, which stays inside the session. */
 	open(a: { owner: Address; sign(td: TypedDataDefinition): Promise<Hex> }): Promise<Session>
 	/**
-	 * Deletes every bridge record this device keeps. A bridge already mined stays recoverable from the
-	 * signature and the chain (`recover`); an unmined one is forgotten, so its note bridges again with no
-	 * override.
+	 * Deletes every bridge record this device keeps, and the seed and anchor kept for each claim that did not land. A
+	 * bridge already mined stays recoverable from the signature and the chain (`recover`); an unmined one is forgotten,
+	 * so its note bridges again with no override.
 	 */
 	forget(): Promise<void>
 }
@@ -414,12 +415,13 @@ export interface LabelBalance {
 	balance: bigint
 }
 
-/** `complete` is false when the account holds more labels than the page reads: `rows` is then a prefix. */
+/** `complete` is false when the account holds more labels than the read reached: `rows` is then a prefix. */
 export type LabelBalances = { rows: LabelBalance[]; complete: boolean }
 
 /** Every send names its account and pays with SponsoredFPC, all through the wallet. */
 export interface AztecPort {
-	balancesByLabel(owner: AztecAddress): Promise<LabelBalances>
+	/** The first `read.batches` × 1,024 labels, in the token's first-seen order. */
+	balancesByLabel(owner: AztecAddress, read?: PagesRead): Promise<LabelBalances>
 	/** Note values, largest first. */
 	notesByLabel(owner: AztecAddress, label: bigint): Promise<bigint[]>
 	publicBalance(owner: AztecAddress): Promise<bigint>
@@ -432,13 +434,15 @@ export interface AztecPort {
 	/**
 	 * Checked spends from up to `MAX_LABELS_PER_TX` labels to one recipient, in one transaction and one call: every
 	 * label's path comes from one record, and each label pays once. The call is `transfer_private_pair` when
-	 * `sendsAsPair` holds for the labels' notes read after the check, else `transfer_private_labels`.
+	 * `sendsAsPair` holds for the labels' notes read after the check, else `transfer_private_labels`; where claims
+	 * publish an S1 the wallet builds and seals it instead, `transfer_private` for one row and `transfer_private_labels`
+	 * for several, under the ASP's signed record (`#screened-s1`).
 	 * @throws before anything is read, RangeError when `sends` holds none or more than `MAX_LABELS_PER_TX`, a label
 	 *   twice, or an amount outside 1 to 2^128 - 1, and `RECIPIENT_INVALID` for a recipient off the curve; before the
 	 *   handoff, from each label's notes read after the check, `OVER_NOTE_CAP` when a label cannot pay its part, then
 	 *   `OVER_TX_LIMIT` when the parts break the nullifier rule (`fitsOneTx`); otherwise as `transferPrivate`
 	 */
-	transferBatch(from: AztecAddress, a: { to: AztecAddress; sends: readonly LabelSend[] }, on: AztecSendHooks): Promise<Sent>
+	transferBatch(from: AztecAddress, a: { to: AztecAddress; sends: readonly LabelSend[] }, on: IntentHooks): Promise<Sent>
 	/** A checked spend, as `transferPrivate`. */
 	unshield(from: AztecAddress, a: { amount: bigint; label: bigint }, on: AztecSendHooks): Promise<Sent>
 	/**
@@ -509,7 +513,7 @@ export interface AztecPort {
 	 * Shield births and paid requests, by label. No protected spend selects these notes, so they never show in
 	 * `balancesByLabel`; their one way out is `unshieldPublicNotes`.
 	 */
-	publicNotesByLabel(owner: AztecAddress): Promise<LabelBalances>
+	publicNotesByLabel(owner: AztecAddress, read?: PagesRead): Promise<LabelBalances>
 	/** A label's public note values, largest first. */
 	publicNoteValues(owner: AztecAddress, label: bigint): Promise<bigint[]>
 	/**
@@ -548,9 +552,14 @@ export interface ExitView {
 	status: ExitStatus
 }
 export interface ExitPort {
-	/** Every exit paying `payee`, oldest first; one transaction that cannot be read leaves only its own rows without a ticket. */
-	tickets(payee: Address): Promise<ExitRow[]>
-	/** One ticket's status; reads of larger amounts start first. */
+	/**
+	 * Every exit paying `payee`, oldest first; one transaction that cannot be read leaves only its own rows without a
+	 * ticket. `onRows` hears each transaction's rows once, as they are read, before the listing ends, and never an
+	 * empty list: a caller that joins a running listing first hears the rows read so far. `kept` marks a final
+	 * transaction's rows that an earlier listing of this session read, which it does not read again.
+	 */
+	tickets(payee: Address, onRows?: (rows: readonly ExitRow[], kept: boolean) => void): Promise<ExitRow[]>
+	/** One ticket's status: larger amounts start sooner, every read in time, and status reads take turns with a listing's. */
 	status(t: ExitTicket): Promise<ExitStatus>
 	/**
 	 * Sends from `from.sender`, through the local demo's dev account only when `from.demo` names the
@@ -587,22 +596,25 @@ export interface AllowListProgress {
 	total: number
 }
 
-/** A checked ASP record: the signed part the wallet's request carries and the label's path, never the lists. */
-export type CheckedRecord = { liveness: SignedAspRecordV1; path: LabelPath }
-
-/** A private send's check of the ASP's record: the text as served, the link's trust with the page's margin, the tip's time and the label. */
-export type RecordCheck = { text: string; trust: AspRecordTrust; tipSec: bigint; label: bigint }
+/** A checked ASP record: the signed part the wallet's request carries and each label's path, never the lists. */
+export type CheckedRecord = { liveness: SignedAspRecordV1; paths: ReadonlyMap<bigint, LabelPath> }
 
 /**
- * A record check's outcome: the checked record; text that is no record (`missing`); a record that leaves the label out
- * (`unlisted`), with the Ethereum block it was observed at; a check that failed without refusing the record
+ * A screened spend's check of the ASP's record: the text as served, the link's trust with the page's margin, the tip's
+ * time and every label the spend takes from, in the order an unlisted one is looked for.
+ */
+export type RecordCheck = { text: string; trust: AspRecordTrust; tipSec: bigint; labels: readonly bigint[] }
+
+/**
+ * A record check's outcome: the checked record; text that is no record (`missing`); a record that leaves a label out
+ * (`unlisted`), the first of them, with the Ethereum block it was observed at; a check that failed without refusing the record
  * (`unchecked`); or the record check's own refusal code, the enclave's for a policy refusal, with the record's signing
  * time, which the page says in its own words.
  */
 export type RecordResult =
 	| { ok: true; checked: CheckedRecord }
 	| { ok: false; refusal: "missing" | "unchecked" }
-	| { ok: false; refusal: "unlisted"; l1Block: bigint }
+	| { ok: false; refusal: "unlisted"; label: bigint; l1Block: bigint }
 	| { ok: false; refusal: "check"; code: string; signedAt: bigint }
 
 /**
@@ -730,6 +742,11 @@ export interface ReceiptPort {
 	 * @throws on a failed read, an inconclusive one, or a commitment no listing holds
 	 */
 	requestStatus(commitment: bigint): Promise<RequestStatus>
+	/**
+	 * Drops every listing and scan `requestStatus` keeps, as Forget this device does. A listing or scan under way, or
+	 * asked for before and started after, keeps nothing; a status asked for afterwards needs a listing again.
+	 */
+	forgetRequestStatuses(): void
 }
 
 /** Waits that are not chain time (the prove deadline, the preflight's age), injected so tests run them virtually. */

@@ -309,7 +309,7 @@ from a 131,073-leaf tree) copied into the corpus.
 | `linkHashWide` | 4: a chain id and a rollup version at p and at 2^256 − 1, which L1 allows and no Aztec reader holds | TS |
 | `validity` | 18: the smallest and largest lists, two-chunk and three-chunk payload edges, every kind, extreme anchors, link hashes and leaf indices, three drawn; each signed, with its signer key, DA payload and header | TS, Noir (the header and chunks, then the decoded record, digest and signature) |
 | `validitySignature` | 10: an S1's `r ‖ s`, each verified under the published key without recovering it, and each payload re-encoded to itself | TS, Noir |
-| `validityDiscovery` | 37: a transaction's S1 logs and effect as discovery reads them, with the reader's view of the S1's anchor and of the block that carries the transaction, check by check in its order, each with its first refusal or 0 when taken | TS, Noir |
+| `validityDiscovery` | 37: a transaction's S1 logs and effect as discovery reads them, with the reader's view of the S1's anchor and of the block that carries the transaction, check by check in its order, each with its first refusal, 0 when taken, or 0xff when a registration witness the reader's node returns does not hold, which fails the read (Noir runs those rows as tests of their own) | TS, Noir |
 | `blockHeader` | 5: block headers and their `hash()`, which an S1's `anchorBlockHash` is | TS, Noir |
 
 Plus `counts` and `noirTests` (the generated Noir test names). Each suite writes its required

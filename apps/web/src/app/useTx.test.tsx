@@ -87,6 +87,7 @@ const receiptsOf = (aztec: ReceiptPort["aztec"], view?: ReceiptPort["aztecRevert
 	aztec,
 	aztecRevertView: view ?? (() => Promise.reject(new Error("the node's socket closed"))),
 	requestStatus: async () => ({ status: "waiting" as const }),
+	forgetRequestStatuses: () => {},
 })
 
 const included = (): ReceiptPort => receiptsOf(vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ status: "success" }))
@@ -616,6 +617,59 @@ test.each([
 	},
 )
 
+// Fails if a send that may still land is kept from other accounts' reviews, or holds their payments: it is a warning there.
+test("a send that may still land shows to every other account and holds none of their sends, until it ends", async () => {
+	const { result } = tx({ receipts: included() })
+	await act(async () => {
+		await result.current.run("exitPrivate", FROM, unanswered(), OPTS)
+	})
+	const r = () => result.current
+	expect([
+		r().heldElsewhere(OTHER),
+		r().heldElsewhere(FROM),
+		r().blocked("exitPrivate", OTHER),
+		r().blocked("payRequest", OTHER),
+	]).toEqual([[FROM], [], null, null])
+	await act(async () => {
+		await r().check()
+	})
+	expect(r().heldElsewhere(OTHER)).toEqual([])
+})
+
+// Fails if a reverted payment leaves Pay open on another account, where a new code shares nothing with it, or closes
+// anything but payments.
+test.each([
+	{
+		end: "its block is final and its receipt still reverted there",
+		receipt: { status: "reverted", block: 40, final: true },
+		landed: undefined,
+	},
+	{ end: "its receipt reads it included", receipt: { status: "success" }, landed: false },
+] as const)("a reverted payment holds payments from every account, and nothing else, until $end", async ({ receipt, landed }) => {
+	let finalized = 39
+	const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue(receipt)
+	const { result, client } = tx({ receipts: receiptsOf(aztec), tips: { proven: () => 40, finalized: () => finalized } })
+	let outcome: unknown
+	await act(async () => {
+		outcome = await result.current.run("payRequest", FROM, revertedIn40, OPTS)
+	})
+	const r = () => result.current
+	const others = ["transferPrivate", "unshield", "shield", "ragequit", "exitPublic", "exitPrivate", "openRequest"] as const
+	expect(outcome).toEqual({ ok: false, code: "PAYMENT_REVERTED", txHash: TX_HASH })
+	expect([
+		r().blocked("payRequest", FROM),
+		r().blocked("payRequest", OTHER),
+		r().claimBlocked(OTHER),
+		...others.map((a) => r().blocked(a, OTHER)),
+	]).toEqual(["WAIT_PAYMENT", "WAIT_PAYMENT", null, ...others.map(() => null)])
+	await readTip(client)
+	expect(r().blocked("payRequest", OTHER)).toBe("WAIT_PAYMENT")
+	finalized = 40
+	await readTip(client)
+	await waitFor(() => expect(r().blocked("payRequest", OTHER)).toBeNull())
+	expect(r().landedLater.get(TX_HASH)).toBe(landed)
+})
+
 test("a reverted public exit read dropped once its block is final keeps its hold, as a block to come may still carry it", async () => {
 	const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ status: "dropped" })
 	const { result, client } = tx({ receipts: receiptsOf(aztec), tips: { proven: () => 40, finalized: () => 40 } })
@@ -854,6 +908,29 @@ test.each(["transferPrivate", "ragequit"] as const)(
 		expect(result.current.expired).toEqual([])
 	},
 )
+
+// Fails if an expiry notice reaches past its own transaction: a series' step that landed beside it, from the same
+// notes' account, would read as undone, and the user would pay it again.
+test("Refresh ends an expired send's hold beside one that landed, and names only the expired transaction", async () => {
+	const LANDED: Hex = `0x${"12".repeat(32)}`
+	const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ status: "dropped" })
+	const read = vi.fn<ReceiptPort["aztecRevertView"]>().mockResolvedValue(view({ status: "dropped" }, PAST, null))
+	const { result } = tx({ receipts: receiptsOf(aztec, read) })
+	await act(async () => {
+		await result.current.run("transferPrivate", FROM, async (on) => ({ ...(await landing(on)), txHash: LANDED }), OPTS)
+	})
+	await act(async () => {
+		await result.current.run("transferPrivate", FROM, unansweredBy(EXPIRES), OPTS)
+	})
+	await act(async () => {
+		await result.current.check()
+	})
+	expect([result.current.blocked("transferPrivate", FROM), result.current.expired]).toEqual([
+		null,
+		[{ txHash: TX_HASH, from: FROM, action: "transferPrivate", amount: 5n }],
+	])
+	expect(read.mock.calls.flat()).not.toContain(LANDED)
+})
 
 test("Refresh asks the second view only once the first has returned", async () => {
 	const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ status: "dropped" })

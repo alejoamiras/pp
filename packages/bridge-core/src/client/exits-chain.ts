@@ -232,29 +232,36 @@ type LogsQuery = Parameters<AztecNode["getPublicLogsByTags"]>[0]
 /** A block the node must hold to answer: a backend that has not reached it fails the query rather than answer short. */
 type LogAnchor = Exclude<LogsQuery["referenceBlock"], undefined>
 
+/** The hub's `kind` events from `fromBlock` to `anchor` whose body `keep` passes, each page filtered as it is read. */
 async function found(
 	c: ExitContext,
 	kind: TicketKind,
 	fromBlock: BlockNumber | undefined,
 	anchor: LogAnchor & { number: BlockNumber; hash: BlockHash },
+	keep: (body: TicketBody) => boolean,
 ): Promise<Found[]> {
 	const def = (await ticketEvents())[kind]
 	const contractAddress = AztecAddress.fromStringUnsafe(c.deployment.hub)
 	// Every page carries the same anchor.
 	const node = { getPublicLogsByTags: (q: LogsQuery) => c.node.getPublicLogsByTags({ ...q, referenceBlock: anchor }) }
 	const toBlock = BlockNumber(anchor.number + 1)
-	const events = await allPages(async (afterEvent: EventCursor | undefined) => {
-		const page = await publicEventsPage<Record<string, unknown>>(node, def, { contractAddress, fromBlock, toBlock, afterEvent })
-		return { items: page.events, next: page.next }
-	})
 	const at = { number: Number(anchor.number), hash: anchor.hash.toString() }
-	return events.map((e) => ({
-		body: bodyOf(kind, e.event),
-		tx: e.metadata.txHash.toString() as Hex,
-		block: Number(e.metadata.l2BlockNumber),
-		blockHash: e.metadata.l2BlockHash.toString() as Hex,
-		anchor: at,
-	}))
+	return allPages(
+		async (afterEvent: EventCursor | undefined) => {
+			const page = await publicEventsPage<Record<string, unknown>>(node, def, { contractAddress, fromBlock, toBlock, afterEvent })
+			const items = page.events.map(
+				(e): Found => ({
+					body: bodyOf(kind, e.event),
+					tx: e.metadata.txHash.toString() as Hex,
+					block: Number(e.metadata.l2BlockNumber),
+					blockHash: e.metadata.l2BlockHash.toString() as Hex,
+					anchor: at,
+				}),
+			)
+			return { items, next: page.next }
+		},
+		(f) => keep(f.body),
+	)
 }
 
 /**
@@ -329,13 +336,11 @@ export async function exitTicketEvents(
 	const anchor = { number: tips.proposed.number, hash: BlockHash.fromString(tips.proposed.hash) }
 	assertOneBranch(tips.finalized.block, anchor)
 	const from = a.fromBlock === undefined ? undefined : BlockNumber(Number(a.fromBlock))
-	// One kind after the other: a listing is one request at a time, and a failure stops it.
-	const all: Found[] = []
-	for (const kind of ["ragequit", "public"] as const) all.push(...(await found(c, kind, from, anchor)))
 	const token = AztecAddress.fromStringUnsafe(c.deployment.token)
-	const kept = all.filter(
-		(f) => AztecAddress.fromStringUnsafe(f.body.token).equals(token) && (!a.payee || isAddressEqual(f.body.payee, a.payee)),
-	)
+	const keep = (b: TicketBody) => AztecAddress.fromStringUnsafe(b.token).equals(token) && (!a.payee || isAddressEqual(b.payee, a.payee))
+	// One kind after the other: a listing is one request at a time, and a failure stops it.
+	const kept: Found[] = []
+	for (const kind of ["ragequit", "public"] as const) for (const f of await found(c, kind, from, anchor, keep)) kept.push(f)
 	const final = kept.some((f) => f.block <= finalized) ? await finalAnchor(c, tips.finalized.block, anchor) : undefined
 	const events = kept.map((f) => (final && f.block <= final.number ? { ...f, anchor: final } : f)).sort((x, y) => x.block - y.block)
 	return { events, finalized: Math.min(finalized, anchor.number) }

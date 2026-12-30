@@ -3,7 +3,7 @@ import { useApp, usePageOffers } from "../../app/context"
 import { recoveryPrecise } from "../../app/copy"
 import { useLive } from "../../app/live"
 import { useAllowList } from "../../app/queries"
-import { type AztecAction, buildRefusal, grantNeeds } from "../../data/capabilities"
+import { type AztecAction, buildRefusal, grantNeeds, offersCollect } from "../../data/capabilities"
 import { chainName } from "../../data/chain"
 import { listPost } from "../../data/list-post"
 import { chainAge, bridgeView, REPOSTED_ON_CHANGE } from "../../data/model"
@@ -52,10 +52,15 @@ const GRANTED: readonly AztecAction[] = [
 	"payRequest",
 ]
 
-/** The names of every action the build refuses, read from its refusals, each name once. */
-const refusedNames = (d: Parameters<typeof buildRefusal>[1]): string[] => [
-	...new Set((Object.keys(NAMES) as AztecAction[]).filter((a) => buildRefusal(a, d) !== undefined).map((a) => NAMES[a])),
-]
+/**
+ * The names the build refuses, read from its refusals, each once: a name whose actions are only partly refused stays
+ * off, since its button still sends through the others.
+ */
+function refusedNames(d: Parameters<typeof buildRefusal>[1]): string[] {
+	const actions = Object.keys(NAMES) as AztecAction[]
+	const open = new Set(actions.filter((a) => buildRefusal(a, d) === undefined).map((a) => NAMES[a]))
+	return [...new Set(actions.map((a) => NAMES[a]).filter((name) => !open.has(name)))]
+}
 
 const H3 = "text-cap font-bold tracking-[0.06em] text-ink-3 uppercase"
 
@@ -176,24 +181,51 @@ function AllowList() {
 	)
 }
 
+const FORGET_FAILED =
+	"Your Aztec wallet may still be connected, or this browser may still keep its bridge records. Try again, or reload the page first."
+
 function Forget() {
-	const { forget } = useApp()
+	const { forget, source } = useApp()
 	const [asking, setAsking] = useState(false)
-	if (!asking) return <ActionButton onClick={() => setAsking(true)}>Forget this device</ActionButton>
+	const [failed, setFailed] = useState(false)
+	const ask = () => {
+		setFailed(false)
+		setAsking(true)
+	}
+	const run = () => {
+		setFailed(false)
+		void forget().then(
+			() => setAsking(false),
+			(err: unknown) => {
+				console.error("[pp] forget failed", err)
+				setFailed(true)
+			},
+		)
+	}
+	if (!asking) return <ActionButton onClick={ask}>Forget this device</ActionButton>
 	return (
-		<Callout tone="attn" title="Forget this device?">
-			<p>
-				This signs out, disconnects your Aztec wallet and deletes the bridge records this browser keeps. A bridge already on
-				Ethereum can be picked up again from your signature and the chain. A bridge your wallet has not sent yet is forgotten: if it
-				was sent after all, bridging that note again may revert and cost gas.
-			</p>
-			<div className="mt-2 flex gap-2">
-				<ActionButton variant="primary" onClick={() => void forget().then(() => setAsking(false))}>
-					Forget
-				</ActionButton>
-				<ActionButton onClick={() => setAsking(false)}>Keep</ActionButton>
-			</div>
-		</Callout>
+		<>
+			<Callout tone="attn" title="Forget this device?">
+				<p>
+					This signs out, disconnects your Aztec wallet and deletes the bridge records this browser keeps. A bridge already on
+					Ethereum can be picked up again from your signature and the chain. A bridge your wallet has not sent yet is forgotten:
+					if it was sent after all, bridging that note again may revert and cost gas.
+					{offersCollect(source.deployment) &&
+						" So is a collect the page could not confirm: collecting that exit again may revert and cost gas."}
+				</p>
+				<div className="mt-2 flex gap-2">
+					<ActionButton variant="primary" onClick={run}>
+						Forget
+					</ActionButton>
+					<ActionButton onClick={() => setAsking(false)}>Keep</ActionButton>
+				</div>
+			</Callout>
+			{failed && (
+				<Callout tone="bad" title="Forget this device did not finish" role="alert">
+					<p>{FORGET_FAILED}</p>
+				</Callout>
+			)}
+		</>
 	)
 }
 

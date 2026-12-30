@@ -754,7 +754,6 @@ export const DISCOVERY_REFUSALS = {
 	link: 2,
 	listing: 3,
 	nullifiers: 4,
-	exits: 5,
 	registration: 6,
 	signature: 7,
 	held: 8,
@@ -762,13 +761,23 @@ export const DISCOVERY_REFUSALS = {
 	expired: 10,
 } as const
 
+/**
+ * Not a verdict: the read fails, and the sync with it, which the next sync retries. Only the reader's own node reaches
+ * it, with a registration witness that names another index or does not fold; a sender reaches only a leaf the tree
+ * does not hold, since the leaf commits to its index.
+ */
+export const DISCOVERY_READ_FAILS = 0xff
+
 /** The L1→L2 tree's height: a registration index at or past `2^36` is in no tree. */
 const L1_TO_L2_TREE_HEIGHT = 36n
 
+/** The 64-byte `x ‖ y` public key of the secp256k1 private key `k`. */
+const publicKey = (k: Hex) => `0x${privateKeyToAccount(k).publicKey.slice(4)}` as Hex
+
 /**
  * One protected output under its transaction's S1, as a PXE pinned to a link and TEE registry reads it: the first
- * check it fails, in discovery's order, or `taken`. The S1 lists the output once and is signed by a key the pinned
- * registry registered at its index; the transaction holds the output once, at its own index under the nonce of its
+ * check it fails, in discovery's order, `taken`, or `DISCOVERY_READ_FAILS`. The S1 lists the output once and is
+ * signed by a key the pinned registry registered at its index; the transaction holds the output once, at its own index under the nonce of its
  * first nullifier; the S1's anchor is in the reader's archive, and the transaction landed within its window. Each row
  * changes one thing. The index is a locator outside the digest, so an S1 moved to another index keeps its signature
  * and fails registration. Each row's `header` is the S1 header after its tag, the payload's own unless the row changes
@@ -784,7 +793,6 @@ async function validityDiscoveryCases(fresh: string) {
 		teeL2Recipient: h32(s.nonZeroField()),
 		rollupVersion: bytesToBigInt(s.bytes()) % (ACTOR_MAX + 1n),
 	}
-	const publicKey = (k: Hex) => `0x${privateKeyToAccount(k).publicKey.slice(4)}` as Hex
 	const signerKey = publicKey(key)
 	const strangerKey = publicKey(seeded("validityDiscovery.stranger", 0, fresh).privateKey())
 	const leaf = async (k: Hex) => (await registerSignerLeaf(core, hexToBytes(k), index)).toString() as Hex
@@ -808,6 +816,7 @@ async function validityDiscoveryCases(fresh: string) {
 		exits: [h32(s.field()), ...body.exitMessageHashes],
 		registeredLeaf: await leaf(signerKey),
 		registeredIndex: h32(index),
+		witnessIndex: h32(index),
 		rootMatches: true,
 		...chain,
 	}
@@ -838,15 +847,15 @@ async function validityDiscoveryCases(fresh: string) {
 		["first_nullifier_zero", { nullifiers: [h32(0n), ...base.nullifiers.slice(1)], noteHashes: underZero }, R.held],
 		["required_nullifier_missing", { nullifiers: base.nullifiers.filter((n) => n !== body.requiredNullifiers[0]) }, R.nullifiers],
 		["required_nullifier_zero", { payload: payload({ requiredNullifiers: [...body.requiredNullifiers, h32(0n)] }) }, R.nullifiers],
-		["exit_missing", { exits: base.exits.slice(0, 1) }, R.exits],
-		["exit_zero", { payload: payload({ exitMessageHashes: [...body.exitMessageHashes, h32(0n)] }) }, R.exits],
+		["exit_missing", { exits: base.exits.slice(0, 1) }, R.taken],
 		["other_registry", { teeRegistry: addr(BigInt(core.teeRegistry) ^ 1n) }, R.registration],
 		["other_recipient", { teeL2Recipient: h32(BigInt(core.teeL2Recipient) ^ 1n) }, R.registration],
 		["other_chain", { chainId: h32(core.chainId + 1n) }, R.registration],
 		["other_version", { rollupVersion: h32(core.rollupVersion + 1n) }, R.registration],
 		["other_index", { payload: payload({ registrationLeafIndex: index ^ 1n }) }, R.registration],
 		["index_past_tree", { payload: payload({ registrationLeafIndex: index + (1n << L1_TO_L2_TREE_HEIGHT) }) }, R.registration],
-		["stale_root", { rootMatches: false }, R.registration],
+		["stale_root", { rootMatches: false }, DISCOVERY_READ_FAILS],
+		["witness_names_another_index", { witnessIndex: h32(index ^ 1n) }, DISCOVERY_READ_FAILS],
 		["high_s", { payload: payload({ signature: `${r}${h32(SECP256K1_N - sv).slice(2)}${other}` as Hex }) }, R.signature],
 		["body_changed", { payload: payload({ anchorBlockHash: h32(BigInt(body.anchorBlockHash) ^ 1n) }) }, R.signature],
 		["registered_stranger", { payload: payload({ signerKey: strangerKey }), registeredLeaf: await leaf(strangerKey) }, R.signature],

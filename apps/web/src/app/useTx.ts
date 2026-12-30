@@ -241,8 +241,17 @@ function useWaits(source: DataSource) {
 
 	const heldBy = useCallback((from: AztecAddress) => held.current.get(from), [])
 	const heldNow = useCallback(() => [...held.current], [])
+	/**
+	 * The accounts other than `from` with a send that may still land, as rendered. A payment from `from` is not held by
+	 * them, as it may be meant; a review shows them, since switching accounts says nothing of how that send ended.
+	 */
+	const heldElsewhere = useCallback(
+		(from: AztecAddress | null): readonly AztecAddress[] => [...holds.keys()].filter((a) => a !== from),
+		[holds],
+	)
 	return {
 		holds,
+		heldElsewhere,
 		hold,
 		reverted,
 		closed,
@@ -372,7 +381,12 @@ function useLandedLater() {
 		setNotices((n) => n.filter((x) => x.txHash !== txHash))
 		setExpired((e) => e.filter((x) => x.txHash !== txHash))
 	}, [])
-	return { landedLater, landedNow, markLanded, markExpired, watchLanding, notices, expired, dismiss }
+	/** Dismisses every notice shown; a held send that lands or expires later still gets its own. */
+	const forgetNotices = useCallback(() => {
+		setNotices([])
+		setExpired([])
+	}, [])
+	return { landedLater, landedNow, markLanded, markExpired, watchLanding, notices, expired, dismiss, forgetNotices }
 }
 
 /** What a Refresh does with a held send, given its receipt read: keep it, release it after a revert, or land it. */
@@ -597,7 +611,7 @@ function useRecheck(source: DataSource, w: ReturnType<typeof useWaits>, land: Re
  * or a private exit reverts, no unshield or private exit, from any account, and after a private exit no public
  * exit either, until the same holds or the node's checkpointed tip has passed its deadline with the transaction
  * still reverted or dropped. After a public exit reverts, no public exit from its account until the same holds
- * as for a shield. Read included instead, a revert lands as a held send read included does. A failed read keeps
+ * as for a shield, and after a request payment reverts, no payment from any account. Read included instead, a revert lands as a held send read included does. A failed read keeps
  * every wait (`REVERT_HOLDS`).
  *
  * A send that may still land holds its account: no send from it until a Refresh the user makes reads
@@ -614,7 +628,7 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 	const holder = useSyncExternalStore(lock.subscribe, lock.holder)
 	const [activity, setActivity, update] = useActivity()
 	const waits = useWaits(source)
-	const { holds, hold, reverted, closed, heldBy, claimsWait, reverting } = waits
+	const { holds, hold, reverted, closed, heldBy, heldElsewhere, claimsWait, reverting } = waits
 	const landing = useLanding(source, refresh, setActivity, update)
 	const { shown, landed, eraNow, markExpired, page } = landing
 	const land = useLand(lock, landing)
@@ -710,7 +724,7 @@ export function useTx(source: DataSource, refresh: () => void, lock: SendLock) {
 		[refresh, client, closed, heldBy, attempt, shown, landed, lock, eraNow],
 	)
 
-	return { run, blocked, claimBlocked, reverting, check, activity, ...page }
+	return { run, blocked, claimBlocked, heldElsewhere, reverting, check, activity, ...page }
 }
 
 export type Tx = ReturnType<typeof useTx>

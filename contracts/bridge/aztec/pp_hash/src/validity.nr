@@ -1,7 +1,8 @@
 //! An S1 as a reader without recovery takes it: the payload decoded as `@pp/bridge-spec`'s `decodeValidityPayloadV1`,
 //! its logs reassembled as `decodeValidityLogsV1`, `validityDigestV1`, the canonical signature checked under the key
 //! the S1 publishes as `s1Signer` checks it, and the key's registration leaf as `registerSignerLeaf`. Each refuses by
-//! returning `false` or `none`, never by failing, so one hostile transaction cannot stop a reader that loops over many.
+//! returning `false` or `none`, never by failing, so one hostile transaction cannot stop a reader that loops over many;
+//! only a read of the reader's own chain that does not hold fails, and no transaction can make one.
 
 use crate::validity_da::{
     MAX_VALIDITY_CHUNKS, MAX_VALIDITY_PAYLOAD, VALIDITY_ANCHOR_INDEX, VALIDITY_FIELDS_PER_LOG, VALIDITY_HEADER_LEN,
@@ -326,12 +327,14 @@ pub global REFUSED_DA: u8 = 1;
 pub global REFUSED_LINK: u8 = 2;
 pub global REFUSED_LISTING: u8 = 3;
 pub global REFUSED_NULLIFIERS: u8 = 4;
-pub global REFUSED_EXITS: u8 = 5;
 pub global REFUSED_REGISTRATION: u8 = 6;
 pub global REFUSED_SIGNATURE: u8 = 7;
 pub global REFUSED_HELD: u8 = 8;
 pub global REFUSED_ANCHOR: u8 = 9;
 pub global REFUSED_EXPIRED: u8 = 10;
+
+/// Why a read fails when the reader's node returns a registration witness that does not hold.
+pub global REGISTRATION_WITNESS_FAILS: str<81> = "pp discovery: a registration witness does not prove its leaf in the L1 to L2 tree";
 
 /// A registration witness lookup: the leaf's index and sibling path in the L1→L2 tree, if it holds the leaf.
 pub type RegistrationWitness = Option<(Field, [Field; L1_TO_L2_MSG_TREE_HEIGHT])>;
@@ -414,7 +417,9 @@ unconstrained fn anchor_refusal<EnvArchive, EnvTime>(s1: ValidityRecord, chain: 
 }
 
 /// Whether the L1→L2 tree with root `root` holds `link`'s registration of `s1`'s key at `s1`'s index: the leaf is
-/// rebuilt at that index and its witness folded from it, so the index the S1 names is checked, never trusted.
+/// rebuilt at that index and its witness folded from it, so the index the S1 names is checked, never trusted. The leaf
+/// commits to its index, so a sender reaches only a leaf the tree does not hold, which has no witness; a witness that
+/// names another index or does not fold to `root` is a read that failed, and fails.
 unconstrained fn registered<Env>(
     link: DiscoveryLink,
     s1: ValidityRecord,
@@ -428,7 +433,11 @@ unconstrained fn registered<Env>(
     if (index as u64) < (1 << L1_TO_L2_MSG_TREE_HEIGHT as u64) {
         let leaf = register_signer_leaf(link.tee_registry, chain_id, link.tee_l2_recipient, version, s1.key, index);
         let witness = witness_of(leaf);
-        witness.is_some() & (root_from_sibling_path(leaf, index, witness.unwrap_unchecked().1) == root)
+        if witness.is_some() {
+            let (at, path) = witness.unwrap_unchecked();
+            assert((at == index) & (root_from_sibling_path(leaf, index, path) == root), REGISTRATION_WITNESS_FAILS);
+        }
+        witness.is_some()
     } else {
         false
     }
@@ -437,13 +446,16 @@ unconstrained fn registered<Env>(
 /// The first check a protected output with siloed note hash `siloed_note_hash` fails under the S1 its transaction
 /// `effect` publishes under `siloed_tag`, or `OUTPUT_TAKEN`. In order: the S1 reads as `decodeValidityLogsV1` reads
 /// it; its link hash is `link`'s; it lists the output exactly once, and the effect holds it exactly once; its
-/// required nullifiers and its exits are all among the effect's; `link`'s registry registered its key with `link`'s
-/// recipient at its index, by a witness from `witness_of` that folds to `l1_to_l2_root`; its signature verifies
-/// under that key; its anchor is a block of the reader's archive; and a screened S1's transaction landed within
-/// `SPEND_WINDOW` of that anchor's time. These are the rules a later spend of the output is held to. `chain_id`,
-/// `version` and `l1_to_l2_root` come from the reader's synced header, and `chain` reads its archive. The key is on
-/// the curve once registered, so the signature, whose verification assumes it, runs after the registration; the
-/// anchor's checks read the chain, so they run last.
+/// required nullifiers are all among the effect's; `link`'s registry registered its key with `link`'s recipient at
+/// the index it names, by a witness from `witness_of` that folds to `l1_to_l2_root`; its signature verifies under
+/// that key; its anchor is a block of the reader's archive; and a screened S1's transaction landed within
+/// `SPEND_WINDOW` of that anchor's time. A later spend of the output is held to the same rules but proves the
+/// registration with a witness of its own, whatever index the S1 names: an output whose S1 names another index stays
+/// spendable, and discovery does not show it. The S1's exits are not checked: an exit the transaction lacks takes
+/// nothing from the output, whose value conservation already set apart from it, and settling the exit needs its
+/// message. `chain_id`, `version` and `l1_to_l2_root` come from the reader's synced header, and `chain` reads its
+/// archive. The key is on the curve once registered, so the signature, whose verification assumes it, runs after the
+/// registration; the anchor's checks read the chain, so they run last.
 pub unconstrained fn output_refusal<Env, EnvArchive, EnvTime>(
     link: DiscoveryLink,
     siloed_note_hash: Field,
@@ -473,8 +485,6 @@ pub unconstrained fn output_refusal<Env, EnvArchive, EnvTime>(
             REFUSED_HELD
         } else if !all_within(s1.required_nullifiers, effect.nullifiers) {
             REFUSED_NULLIFIERS
-        } else if !all_within(s1.exit_message_hashes, effect.l2_to_l1_msgs) {
-            REFUSED_EXITS
         } else if !registered(link, s1, chain_id, version, l1_to_l2_root, witness_of) {
             REFUSED_REGISTRATION
         } else if !signature_verifies(s1.key, s1.r, s1.s, s1.v, validity_digest_v1(s1)) {

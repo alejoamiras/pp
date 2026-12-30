@@ -42,7 +42,7 @@ import { ANCHOR_TIME, headerAt, leafOf, privateLog, REGISTERED_SIGNER, seededSig
 type Hex = `0x${string}`
 
 /** The registration's leaf in the L1→L2 tree, past the factory's `register` message. */
-const SIGNER_AT = 5n
+export const SIGNER_AT = 5n
 /** T0's note hashes: the spent note's unique hash sits at this index, the others are unrelated. */
 const NOTE_AT = 1
 /** Where T0 holds the second owner's note, when the world has one. */
@@ -69,6 +69,10 @@ export type RagequitChange = {
 	creationKind?: ValidityKind
 	/** Seconds from the creating S1's anchor block, at `ANCHOR_TIME`, to T0's block; 12 by default. */
 	creationLandsAfter?: bigint
+	/** The exit message hashes the creating S1 names; none by default. T0 sends no L2→L1 message. */
+	creationExits?: Fr[]
+	/** The registration leaf index the creating S1 names; its key's own leaf by default. */
+	creationRegistrationIndex?: bigint
 	/** The creating S1's signature, from the one its key makes. */
 	signature?: (signature: Hex) => Hex
 	/** The link the creating S1 names; the deployment's by default. */
@@ -128,13 +132,13 @@ async function creatingS1(core: LinkCore, s1Anchor: BlockHeader, nullifiers: Fr[
 		anchorBlockHash: (await s1Anchor.hash()).toString() as Hex,
 		requiredNullifiers: (change.required ?? ((n) => n))(nullifiers).map((n) => n.toString() as Hex),
 		siloedNoteHashes: (change.listed ?? ((h) => [h]))(siloed).map((h) => h.toString() as Hex),
-		exitMessageHashes: [],
+		exitMessageHashes: (change.creationExits ?? []).map((m) => m.toString() as Hex),
 	}
 	const signer = seededSigner(change.signer ?? REGISTERED_SIGNER)
 	const s1: ValidityV1 = {
 		...body,
 		signerKey: `0x${(change.signerKey ?? signer.publicKey).toString("hex")}`,
-		registrationLeafIndex: SIGNER_AT,
+		registrationLeafIndex: change.creationRegistrationIndex ?? SIGNER_AT,
 		signature: (change.signature ?? ((s) => s))(signer.sign(validityDigestV1(body))),
 	}
 	const tag = await validitySiloedTagV1(core.token)

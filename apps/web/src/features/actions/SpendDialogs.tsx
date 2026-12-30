@@ -12,6 +12,7 @@ import {
 	FIRST_SEND,
 	OwnAccounts,
 	SpendCapNote,
+	SpendWindowNote,
 	useAction,
 	useAmount,
 	useFactsOf,
@@ -20,6 +21,7 @@ import {
 	useSendClosed,
 	unshieldDone,
 	useSpendCap,
+	HeldElsewhereWarning,
 } from "./shared"
 
 export const SHIELD_ELSEWHERE =
@@ -63,6 +65,7 @@ export function LabelSendDialog({ account, balance, onClose }: Props) {
 		>
 			<LabelChip label={balance.label} />
 			<SignerStop />
+			<HeldElsewhereWarning account={account} />
 			<Field label="Recipient on Aztec" value={to} onValue={setTo} error={toError} />
 			<OwnAccounts from={account} chosen={recipient} onPick={setTo} />
 			<AmountField field={amount} />
@@ -72,6 +75,7 @@ export function LabelSendDialog({ account, balance, onClose }: Props) {
 					{FIRST_SEND}
 				</Callout>
 			) : null}
+			<SpendWindowNote />
 			<ActionButton
 				variant="primary"
 				disabledReason={closed ?? spend.blocked ?? undefined}
@@ -195,6 +199,7 @@ export function ShieldDialog({ account, amount: available, onClose }: { account:
 					: "Shielded. It shows under Public notes."
 			}
 		>
+			<HeldElsewhereWarning account={account} />
 			<Field label="To on Aztec" value={to} onValue={setTo} error={toError} hint="This account unless you choose another." />
 			<OwnAccounts from={account} chosen={recipient} onPick={setTo} legend="Or shield to one of your other accounts:" />
 			<AmountField field={amount} />

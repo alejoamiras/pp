@@ -563,7 +563,7 @@ describe("the Aztec adapter", () => {
 		await expect(views.publicNotesByLabel(STRANGER)).rejects.toMatchObject({ code: "RECIPIENT_NOT_IN_WALLET" })
 	})
 
-	test("reads an account's labels up to the view's page bound and says whether any were left unread", async () => {
+	test("reads an account's labels up to the view's page bound, and on from label 0 a batch further, and says whether any were left unread", async () => {
 		const pagesOf = (n: number) => {
 			const labels = Array.from({ length: n }, (_, i) => ({ label: BigInt(i + 1), balance: 1n }))
 			return Array.from({ length: Math.ceil(n / 16) + 1 }, (_, p) => {
@@ -574,6 +574,9 @@ describe("the Aztec adapter", () => {
 		viewing({ private_balances_by_label: pagesOf(1100) })
 		const cut = await stackAztec(rig().d).balancesByLabel(ME)
 		expect([cut.rows.length, cut.rows.at(-1)?.label, cut.complete]).toEqual([1024, 1024n, false])
+		viewing({ private_balances_by_label: pagesOf(1100) })
+		const further = await stackAztec(rig().d).balancesByLabel(ME, { batches: 2 })
+		expect([further.rows.length, further.rows[1024]?.label, further.complete]).toEqual([1100, 1025n, true])
 		viewing({ private_balances_by_label: pagesOf(1024) })
 		const fit = await stackAztec(rig().d).balancesByLabel(ME)
 		expect([fit.rows.length, fit.complete]).toEqual([1024, true])

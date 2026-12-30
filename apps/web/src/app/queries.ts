@@ -2,13 +2,13 @@
  * Reads, through TanStack Query; every transaction invalidates them all but those that read the ASP's bot. Keys name
  * what they read and for whom, so a sign-out can drop the pool side alone.
  */
-import { type QueryClient, queryOptions, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
-import { useCallback, useEffect, useRef, useSyncExternalStore } from "react"
+import { type QueryClient, queryOptions, skipToken, useQueries, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useCallback, useEffect, useReducer, useRef, useSyncExternalStore } from "react"
 import type { Address, Hash } from "viem"
 import { codeOf, isPinFailure } from "../data/errors"
 import type { AztecAddress, ExitTicket } from "../data/stack-types"
 import { listPost } from "../data/list-post"
-import type { AllowListProgress, AllowListView, AztecPort, ExitRow, ExitView, Session } from "../data/ports"
+import type { AllowListProgress, AllowListView, AztecPort, ExitRow, ExitView, LabelBalances, Session } from "../data/ports"
 import { readPool } from "../data/reconcile"
 import type { DataSource } from "../data/source"
 
@@ -53,41 +53,97 @@ function useAztecRead() {
 }
 
 export const balancesKey = (account: AztecAddress | null) => ["aztec", account, "balances"] as const
+export const publicNotesKey = (account: AztecAddress | null) => ["aztec", account, "public-notes"] as const
 
-const balances = (aztec: AztecPort, account: AztecAddress | null, enabled: boolean) =>
+/** The two label lists, each read in batches of 1,024 labels. */
+export type LabelList = "balances" | "publicNotes"
+
+const LISTS = {
+	balances: { key: balancesKey, read: (aztec: AztecPort) => aztec.balancesByLabel },
+	publicNotes: { key: publicNotesKey, read: (aztec: AztecPort) => aztec.publicNotesByLabel },
+} as const
+
+/** A list as one pass read it: its first `batches` batches, from label 0. */
+type ShownLabels = LabelBalances & { batches: number }
+
+/**
+ * A list query's Show more: `asked` until a pass that reads one batch more ends, `failed` after one that failed. Only a
+ * pass that was not cancelled moves it: a cancelled one leaves it to the next pass, which carries the ask, a poll's
+ * or a remount's too, since the user did ask. Keyed by the query, so it is one account's and goes with its data.
+ */
+const more = new WeakMap<object, "asked" | "failed">()
+
+/**
+ * Every read of `list` is one pass from label 0 over the batches its data holds, and one more while Show more asks, so
+ * its rows and total come from one read whatever moved meanwhile, and the batches grow only with a pass that read
+ * them. A cancelled pass reads no page after the one out, which may stay open: nothing bounds a wallet's answer.
+ */
+const listQuery = (aztec: AztecPort, list: LabelList, account: AztecAddress | null, enabled: boolean) =>
 	queryOptions({
-		queryKey: balancesKey(account),
-		queryFn: () => aztec.balancesByLabel(account as AztecAddress),
+		queryKey: LISTS[list].key(account),
+		queryFn: async ({ client, queryKey, signal }): Promise<ShownLabels> => {
+			const query = client.getQueryCache().find<ShownLabels>({ queryKey, exact: true })
+			const asked = query !== undefined && more.get(query) === "asked"
+			const batches = (query?.state.data?.batches ?? 1) + (asked ? 1 : 0)
+			try {
+				const read = await LISTS[list].read(aztec)(account as AztecAddress, { batches, signal })
+				if (asked && !signal.aborted) more.delete(query)
+				return { ...read, batches }
+			} catch (e) {
+				// Spent: a retry, and every pass after it, reads the batches shown.
+				if (asked && !signal.aborted) more.set(query, "failed")
+				throw e
+			}
+		},
 		enabled: enabled && account !== null,
 	})
+
+/**
+ * Show more on `account`'s `list`: asks its query for one batch more and reads it again, cancelling the read out, as
+ * a refresh does. `phase` is `asked` while a pass that carries the ask runs, `failed` after one failed. Its read is
+ * enabled: call it only where the list's own read is, as the cut notice does.
+ */
+export function useShowMore(aztec: AztecPort, list: LabelList, account: AztecAddress) {
+	const client = useQueryClient()
+	// Renders again as the query's reads start, fail and end, which is when its Show more moves.
+	const { isFetching } = useQuery({
+		...listQuery(aztec, list, account, true),
+		...useAztecRead(),
+		notifyOnChangeProps: ["isFetching", "failureCount", "dataUpdatedAt"],
+	})
+	const [, rerender] = useReducer((n: number) => n + 1, 0)
+	const query = client.getQueryCache().find({ queryKey: LISTS[list].key(account), exact: true })
+	const ask = useCallback(() => {
+		const queryKey = LISTS[list].key(account)
+		const q = client.getQueryCache().find({ queryKey, exact: true })
+		if (q === undefined) return
+		more.set(q, "asked")
+		rerender()
+		void client.refetchQueries({ queryKey, exact: true })
+	}, [client, list, account])
+	const marked = query ? more.get(query) : undefined
+	// An ask whose pass was cancelled with no read after it is offered again; the next pass still carries it.
+	return { more: ask, phase: marked === "asked" && !isFetching ? undefined : marked }
+}
 
 /** The labels read; a cut list is a prefix, which `useBalancesCut` tells. */
 export function useBalances(aztec: AztecPort, account: AztecAddress | null, enabled: boolean) {
-	return useQuery({ ...balances(aztec, account, enabled), ...useAztecRead(), select: (b) => b.rows })
+	return useQuery({ ...listQuery(aztec, "balances", account, enabled), ...useAztecRead(), select: (b) => b.rows })
 }
 
-/** Whether the account holds more labels than the page could read, from the read `useBalances` shares. */
+/** Whether the account holds more labels than the page has read, from the read `useBalances` shares. */
 export function useBalancesCut(aztec: AztecPort, account: AztecAddress | null, enabled: boolean): boolean {
-	return useQuery({ ...balances(aztec, account, enabled), ...useAztecRead(), select: (b) => !b.complete }).data === true
+	return useQuery({ ...listQuery(aztec, "balances", account, enabled), ...useAztecRead(), select: (b) => !b.complete }).data === true
 }
-
-export const publicNotesKey = (account: AztecAddress | null) => ["aztec", account, "public-notes"] as const
-
-const publicNotes = (aztec: AztecPort, account: AztecAddress | null, enabled: boolean) =>
-	queryOptions({
-		queryKey: publicNotesKey(account),
-		queryFn: () => aztec.publicNotesByLabel(account as AztecAddress),
-		enabled: enabled && account !== null,
-	})
 
 /** The account's public notes by label, as `useBalances` reads its private ones. */
 export function usePublicNotes(aztec: AztecPort, account: AztecAddress | null, enabled: boolean) {
-	return useQuery({ ...publicNotes(aztec, account, enabled), ...useAztecRead(), select: (b) => b.rows })
+	return useQuery({ ...listQuery(aztec, "publicNotes", account, enabled), ...useAztecRead(), select: (b) => b.rows })
 }
 
-/** Whether the account holds more labels of public notes than the page could read. */
+/** Whether the account holds more labels of public notes than the page has read. */
 export function usePublicNotesCut(aztec: AztecPort, account: AztecAddress | null, enabled: boolean): boolean {
-	return useQuery({ ...publicNotes(aztec, account, enabled), ...useAztecRead(), select: (b) => !b.complete }).data === true
+	return useQuery({ ...listQuery(aztec, "publicNotes", account, enabled), ...useAztecRead(), select: (b) => !b.complete }).data === true
 }
 
 export function usePublicBalance(aztec: AztecPort, account: AztecAddress | null, enabled: boolean) {
@@ -317,13 +373,177 @@ export function useAllowListProgress(source: DataSource): AllowListProgress | nu
 export const exitKey = (v: Pick<ExitRow, "key">): string =>
 	`${v.key.deployment}:${v.key.l2TxHash}:${v.key.messageIndexInTx}${"unread" in v.key && v.key.unread ? `:unread:${v.key.unread.toLowerCase()}` : ""}`
 
-/** One list per payee, so a payee that cannot be read hides only its own exits. */
+/**
+ * Where a payee's listings keep the rows they read that its last complete list does not show. Nothing fetches it, and
+ * nothing collects it while the screen is away, since a listing reads on; a listing that ends well empties it, and
+ * Forget this device clears it.
+ */
+const readSoFar = (p: Address) =>
+	queryOptions<readonly ExitRow[]>({
+		queryKey: ["exits", p, "read so far"],
+		queryFn: skipToken,
+		gcTime: Number.POSITIVE_INFINITY,
+		structuralSharing: false,
+	})
+
+/** The transactions that `rows` holds read rows of. */
+const readTxs = (rows: readonly ExitRow[]): Set<string> => new Set(rows.filter((r) => !r.key.unread).map((r) => r.key.l2TxHash))
+
+/**
+ * `last`, one listing's complete list, then `since`, each row once by key. An unread row gives way to a read row of its
+ * transaction from another listing: one of `last` to one of `since`, and one of `since` to one of either.
+ */
+function shownRows(into: Map<string, ExitRow>, last: readonly ExitRow[], since: readonly ExitRow[]): void {
+	const readSince = readTxs(since)
+	const readEither = new Set([...readTxs(last), ...readSince])
+	for (const r of last) if (!(r.key.unread && readSince.has(r.key.l2TxHash))) into.set(exitKey(r), r)
+	for (const r of since) if (!(r.key.unread && readEither.has(r.key.l2TxHash))) into.set(exitKey(r), r)
+}
+
+/** The rows of `rows` that `known` does not hold, now added to it. */
+function newRows(known: Set<string>, rows: readonly ExitRow[]): ExitRow[] {
+	const add: ExitRow[] = []
+	for (const r of rows) {
+		const k = exitKey(r)
+		if (known.has(k)) continue
+		known.add(k)
+		add.push(r)
+	}
+	return add
+}
+
+/** How many new rows of one kind a listing writes as soon as it reads them, before it starts batching them. */
+const AT_ONCE = 8
+
+/** One kind of new rows: each of the first `AT_ONCE` due at once, then those waiting once they reach half the screen. */
+class Batch {
+	written = 0
+	waiting = 0
+	due(onScreen: number): boolean {
+		return this.waiting > 0 && (this.written < AT_ONCE || this.waiting * 2 >= onScreen)
+	}
+	flush(): void {
+		this.written += this.waiting
+		this.waiting = 0
+	}
+}
+
+/** What a finished listing leaves in `readSoFar`: one shared empty list, so writing it again changes nothing. */
+const NONE: readonly ExitRow[] = []
+
+/**
+ * How many rows the screen shows for one payee, kept as a listing writes rows read since: an unread row and a read one of
+ * its transaction from another listing show as the read one, as `shownRows` has them.
+ */
+class Screen {
+	size: number
+	private readonly read: Set<string>
+	private readonly unread = new Map<string, number>()
+	constructor(last: readonly ExitRow[], since: readonly ExitRow[]) {
+		const rows = new Map<string, ExitRow>()
+		shownRows(rows, last, since)
+		this.size = rows.size
+		this.read = new Set([...readTxs(last), ...readTxs(since)])
+		for (const r of rows.values()) if (r.key.unread) this.unread.set(r.key.l2TxHash, (this.unread.get(r.key.l2TxHash) ?? 0) + 1)
+	}
+	/** Whether `r`, written now, would not show: an unread row of a transaction shown read. */
+	hides(r: ExitRow): boolean {
+		return r.key.unread !== undefined && this.read.has(r.key.l2TxHash)
+	}
+	/** Whether `r`, written now, would take the place of unread rows. */
+	mends(r: ExitRow): boolean {
+		return r.key.unread === undefined && this.unread.has(r.key.l2TxHash)
+	}
+	/** `r`, now written to the rows read since. */
+	add(r: ExitRow): void {
+		const tx = r.key.l2TxHash
+		if (this.hides(r)) return
+		if (r.key.unread) {
+			this.unread.set(tx, (this.unread.get(tx) ?? 0) + 1)
+			this.size++
+			return
+		}
+		this.read.add(tx)
+		this.size += 1 - (this.unread.get(tx) ?? 0)
+		this.unread.delete(tx)
+	}
+}
+
+/**
+ * The listing of each `readSoFar` query that started last. Only it writes there and empties it: a Refresh that joins a
+ * running listing first hears all it reported, and a listing that starts as the last one ends keeps that one's rows
+ * until it ends well itself.
+ */
+const latest = new WeakMap<object, object>()
+
+/**
+ * A listing of `p`. It writes to `readSoFar` the rows the screen does not show yet, in three kinds that each write the
+ * first `AT_ONCE` rows as they come and after them those waiting once they reach half of the rows on the screen: rows
+ * read now, as the first reads take the oldest and then the largest exits; read rows that take the place of unread ones;
+ * and rows kept from an earlier listing. So a long list is copied a number of times that grows with its length's
+ * logarithm, and neither of the last two holds back the first. Once it ends well and the list takes its rows, it
+ * empties `readSoFar` unless another listing started since or Forget this device cleared it. A listing whose fetch a
+ * Refresh cancelled ends with rows the list never takes, as while the Refresh waits for the network.
+ */
+function listing(client: QueryClient, source: DataSource, p: Address): Promise<ExitRow[]> {
+	const { queryKey } = readSoFar(p)
+	const cache = client.getQueryCache()
+	if (!cache.find({ queryKey, exact: true })) client.setQueryData(queryKey, NONE)
+	const own = cache.find({ queryKey, exact: true }) as object
+	const me = {}
+	latest.set(own, me)
+	const last = () => cache.find({ queryKey, exact: true }) === own && latest.get(own) === me
+	const list = cache.find({ queryKey: ["exits", p], exact: true })
+	const taken = list?.state.dataUpdateCount
+	const listTook = () => list !== undefined && list.state.dataUpdateCount !== taken
+	const shownList = () => client.getQueryData<readonly ExitRow[]>(["exits", p]) ?? []
+	const since = () => client.getQueryData(queryKey) ?? NONE
+	const screen = new Screen(shownList(), since())
+	const known = new Set([...shownList(), ...since()].map(exitKey))
+	const batches = { read: new Batch(), mended: new Batch(), kept: new Batch() }
+	let waiting: ExitRow[] = []
+	const write = () => {
+		for (const r of waiting) screen.add(r)
+		client.setQueryData(queryKey, [...since(), ...waiting])
+		waiting = []
+		for (const b of Object.values(batches)) b.flush()
+	}
+	const kind = (r: ExitRow, kept: boolean) => (kept ? "kept" : screen.mends(r) ? "mended" : "read")
+	const hear = (rows: readonly ExitRow[], kept: boolean) => {
+		if (!last()) return
+		for (const r of newRows(known, rows)) {
+			if (screen.hides(r)) continue
+			waiting.push(r)
+			batches[kind(r, kept)].waiting++
+		}
+		if (Object.values(batches).some((b) => b.due(screen.size))) write()
+	}
+	return source.exits.tickets(p, hear).then((rows) => {
+		// The list takes `rows` in the microtasks after this resolves; emptying `readSoFar` a task later takes the screen
+		// from the rows shown straight to the new list, never through the old list alone.
+		setTimeout(() => {
+			if (last() && listTook() && since().length > 0) client.setQueryData(queryKey, NONE)
+		}, 0)
+		return rows
+	})
+}
+
+/**
+ * One list per payee, so a payee that cannot be read hides only its own exits. A payee's rows are its last complete
+ * list and the rows read since, where a transaction's read rows take the place of its unread ones either way; a row
+ * the last list shows stays until a listing ends without it, and a listing that fails leaves the last list.
+ */
 export function useExits(source: DataSource, payees: readonly Address[]) {
+	const client = useQueryClient()
+	const soFar = useQueries({ queries: payees.map(readSoFar) })
 	return useQueries({
-		queries: payees.map((p) => ({ queryKey: ["exits", p], queryFn: () => source.exits.tickets(p) })),
+		queries: payees.map((p) => ({
+			queryKey: ["exits", p],
+			queryFn: () => listing(client, source, p),
+		})),
 		combine: (lists) => {
 			const rows = new Map<string, ExitRow>()
-			for (const l of lists) for (const v of l.data ?? []) rows.set(exitKey(v), v)
+			for (const [i, l] of lists.entries()) shownRows(rows, l.data ?? [], soFar[i]?.data ?? [])
 			return {
 				rows: [...rows.values()],
 				failed: lists.flatMap((l, i) => (l.isError ? [{ payee: payees[i] as Address, refetch: l.refetch }] : [])),

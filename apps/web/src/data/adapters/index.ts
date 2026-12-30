@@ -244,18 +244,31 @@ const loadSends = loadOnce(
 		),
 )
 
-type RequestSide = Pick<AztecPort, "openRequest" | "payRequest" | "requestCodes"> & Pick<ReceiptPort, "requestStatus">
+type RequestSide = Pick<AztecPort, "openRequest" | "payRequest" | "requestCodes"> &
+	Pick<ReceiptPort, "requestStatus" | "forgetRequestStatuses">
+/** Set once the requests load, so forgetting their statuses before then loads nothing. */
+let loadedRequests: RequestSide | null = null
+let requestForgets = 0
 const loadRequests = loadOnce(
 	(): Promise<RequestSide> =>
-		Promise.all([importChunk(import("./requests")), loadAztec()]).then(([m, side]) =>
-			m.stackRequests({
+		Promise.all([importChunk(import("./requests")), loadAztec()]).then(([m, side]) => {
+			loadedRequests = m.stackRequests({
 				aztec: side.deps,
 				sponsoredFpc: deployment.sponsoredFpc,
 				publicBalance: (owner) => side.port.publicBalance(owner),
 				registry,
-			}),
-		),
+			})
+			return loadedRequests
+		}),
 )
+/** As `exitRead`, for a listing or status read of the requests. */
+async function requestRead<T>(read: (r: RequestSide) => Promise<T>): Promise<T> {
+	const at = requestForgets
+	const requests = await loadRequests()
+	const started = read(requests)
+	if (at !== requestForgets) requests.forgetRequestStatuses()
+	return started
+}
 
 const sessions: SessionPort = {
 	open: async (a) => (await loadSessions()).open(a),
@@ -263,7 +276,7 @@ const sessions: SessionPort = {
 }
 
 const aztec: AztecPort = {
-	balancesByLabel: async (owner) => (await loadAztec()).port.balancesByLabel(owner),
+	balancesByLabel: async (owner, read) => (await loadAztec()).port.balancesByLabel(owner, read),
 	notesByLabel: async (owner, label) => (await loadAztec()).port.notesByLabel(owner, label),
 	publicBalance: async (owner) => (await loadAztec()).port.publicBalance(owner),
 	transferPrivate: async (from, a, on) =>
@@ -271,7 +284,9 @@ const aztec: AztecPort = {
 	// Copied before the chunk loads, so a caller's change to its rows meanwhile reaches neither the checks nor the payload.
 	transferBatch: async (from, { to, sends }, on) => {
 		const rows = checkedBatch(sends)
-		return (await loadSends()).transferBatch(from, { to, sends: rows }, on)
+		return claimsPublishS1
+			? (await loadSealedSend()).transferBatch(from, { to, sends: rows }, on)
+			: (await loadSends()).transferBatch(from, { to, sends: rows }, on)
 	},
 	unshield: async (from, a, on) => (await loadSends()).unshield(from, a, on),
 	// As `transferBatch`: copied before the chunk loads.
@@ -290,8 +305,8 @@ const aztec: AztecPort = {
 	},
 	openRequest: async (from, on) => (await loadRequests()).openRequest(from, on),
 	payRequest: async (from, a, on) => (await loadRequests()).payRequest(from, a, on),
-	requestCodes: async (owner) => (await loadRequests()).requestCodes(owner),
-	publicNotesByLabel: async (owner) => (await loadAztec()).port.publicNotesByLabel(owner),
+	requestCodes: (owner) => requestRead((r) => r.requestCodes(owner)),
+	publicNotesByLabel: async (owner, read) => (await loadAztec()).port.publicNotesByLabel(owner, read),
 	publicNoteValues: async (owner, label) => (await loadAztec()).port.publicNoteValues(owner, label),
 	unshieldPublicNotes: async (from, a, on) => (await loadSends()).unshieldPublicNotes(from, a, on),
 }
@@ -307,7 +322,7 @@ async function exitRead<T>(read: (e: ExitSide["exits"]) => Promise<T>): Promise<
 	return started
 }
 const exits: ExitPort = {
-	tickets: (payee) => exitRead((e) => e.tickets(payee)),
+	tickets: (payee, onRows) => exitRead((e) => e.tickets(payee, onRows)),
 	status: (t) => exitRead((e) => e.status(t)),
 	settle: async (t, from, on) => (await loadExits()).exits.settle(t, from, on),
 	settleBatch: async (ts, from, on) => (await loadExits()).exits.settleBatch(ts, from, on),
@@ -369,7 +384,11 @@ const ports: Omit<DataSource, "deployment"> = {
 	receipts: {
 		aztec: async (txHash) => (await aztecChunk()).readReceipt((await loadAztec()).deps.node, txHash),
 		aztecRevertView: async (txHash, blockHash) => (await aztecChunk()).readRevertView(target.nodeUrl, txHash, blockHash),
-		requestStatus: async (commitment) => (await loadRequests()).requestStatus(commitment),
+		requestStatus: (commitment) => requestRead((r) => r.requestStatus(commitment)),
+		forgetRequestStatuses: () => {
+			requestForgets++
+			loadedRequests?.forgetRequestStatuses()
+		},
 	},
 	timer: browserTimer,
 	walletWaits: waits,

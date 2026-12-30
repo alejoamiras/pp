@@ -13,7 +13,7 @@ import { useActionReason } from "./reasons"
 /** `send-label`: a send from this label alone, a developer action beside the panel's Send. */
 export type LabelAction = "send-label" | "unshield" | "exit" | "ragequit"
 
-const PUBLIC_EXIT = "Ragequit is public: it shows the label on Ethereum."
+const PUBLIC_EXIT = "Ragequit is public: it shows the label on Aztec and on Ethereum."
 
 /** A row's help: why its spends wait, then what each exit shows, only where the page offers that exit. */
 function rowHelp(view: LabelView | null, offers: { exits: boolean; ragequit: boolean }): string {

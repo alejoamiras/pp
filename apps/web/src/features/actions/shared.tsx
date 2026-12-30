@@ -1,3 +1,4 @@
+import { SPEND_WINDOW } from "@pp/label-paths"
 import { type ReactNode, useEffect, useRef, useState } from "react"
 import { type Address, type Hex, isAddressEqual } from "viem"
 import { type App, useApp, usePageMessage, useSignerVerdict } from "../../app/context"
@@ -9,6 +10,7 @@ import {
 	BridgeFailure,
 	codeOf,
 	failureMessageOf,
+	listed,
 	messageOf,
 	PAYEE_MESSAGES,
 	pageMessageOf,
@@ -16,12 +18,12 @@ import {
 	revertCopy,
 	type UiCode,
 } from "../../data/errors"
-import { accountName } from "../../data/wallet/types"
+import { accountName, type AztecConnection } from "../../data/wallet/types"
 import { inputPrompt, isAztecPoint, parseAmount, parseAztecAddress, parsePayee } from "../../data/parse"
 import { bindAztecSend } from "../../data/sends"
 import type { AztecSendHooks, Deployment, LabelBalance, Sent } from "../../data/ports"
 import type { SeedHold } from "../../data/source"
-import { type AztecAction, offersExits, pageOffers } from "../../data/capabilities"
+import { type AztecAction, offersExits, pageOffers, sendNeedsSpendWallet } from "../../data/capabilities"
 import type { AztecAddress } from "../../data/stack-types"
 import { type Change, LIST_WAIT_COPY, STAGE_COPY, type Stage } from "../../data/pending"
 import { type TxAction, type TxOutcome, UNCONFIRMED } from "../../data/tx"
@@ -325,10 +327,13 @@ export function useRecipient(initial = "") {
 	return { to, setTo, recipient, error, prompt: inputPrompt(to, recipient !== null, "recipient") }
 }
 
-/** A payee typed by the user: strict checksum, not zero, not the portal; prefilled with the selected account. */
+/**
+ * A payee typed by the user: strict checksum, not zero, not the portal. It starts empty: the selected account is often
+ * the one that bridged in, and a default would tie the exit to it.
+ */
 export function usePayee() {
-	const { source, live } = useApp()
-	const [text, setText] = useState(() => live.get().account ?? "")
+	const { source } = useApp()
+	const [text, setText] = useState("")
 	const parsed = parsePayee(text, source.deployment.portal)
 	return {
 		text,
@@ -339,16 +344,11 @@ export function usePayee() {
 	}
 }
 
+export const PAYEE_HINT =
+	"The Ethereum address that receives the funds when the exit is collected. An address you used before, such as the one you bridged from, ties this exit to what it did on Ethereum."
+
 export function PayeeField({ field }: { field: ReturnType<typeof usePayee> }) {
-	return (
-		<Field
-			label="Payee on Ethereum"
-			value={field.text}
-			onValue={field.setText}
-			error={field.error}
-			hint="The Ethereum address that receives the funds when the exit is collected."
-		/>
-	)
+	return <Field label="Payee on Ethereum" value={field.text} onValue={field.setText} error={field.error} hint={PAYEE_HINT} />
 }
 
 /** Warns, never refuses: paying the pool owner ties the exit to that account on Ethereum. */
@@ -373,6 +373,30 @@ export function PublicWithdrawWarning({ account }: { account: AztecAddress }) {
 			now could pay it twice.
 		</Callout>
 	)
+}
+
+/**
+ * Warns, never refuses: a send from another account on this page may still land, and switching accounts does not show
+ * it failed. Shown in every dialog that pays someone, before its confirm.
+ */
+export function HeldElsewhereWarning({ account }: { account: AztecAddress }) {
+	const { tx, connection } = useApp()
+	const others = tx.heldElsewhere(account)
+	if (others.length === 0) return null
+	return (
+		<Callout tone="attn" title="A send from another account may still land">
+			The page does not know yet how {others.length === 1 ? "the last send" : "the last sends"} from {heldNames(connection, others)}{" "}
+			ended. Switching accounts does not show that it failed: a payment from this account could go out beside it. Check your balances
+			or your wallet's activity first.
+		</Callout>
+	)
+}
+
+/** Names only the accounts `connection` still shares, as a disconnect or Forget leaves others it no longer lists. */
+export const heldNames = (connection: Pick<AztecConnection, "accounts" | "aliases"> | null, held: readonly AztecAddress[]): string => {
+	const named = connection === null ? [] : held.filter((a) => connection.accounts.includes(a)).map((a) => accountName(connection, a))
+	const unnamed = held.length - named.length
+	return listed(unnamed === 0 ? named : [...named, unnamed === 1 ? "another account" : `${unnamed} other accounts`])
 }
 
 /** Warns, never refuses: a withdrawal from a label that reverted on this page, from any account, can still land. */
@@ -417,6 +441,18 @@ export const FIRST_SEND = "A first send to someone new is visible to anyone who 
 
 /** A transaction's effect counts (note hashes, logs) grow with each label it pays; an exact spend writes no change note, so the count is close, not exact. */
 export const COUNT_SEEN = "Anyone can see roughly how many labels each transaction uses; the recipient sees which."
+
+/** Parts paid in one transaction share its hash, so the recipient learns that its labels came from one sender. */
+export const LINKED_LABELS = "Combining labels links these payments in one transaction."
+
+/** The token sets a screened S1's expiry to its anchor's time plus `SPEND_WINDOW`; approval, the enclave, proving and inclusion all spend it. */
+export const SPEND_WINDOW_LINE = `Each transaction must land before its snapshot expires, at most ${Number(SPEND_WINDOW / 60n)} minutes later.`
+
+/** The window line, on a build whose private send the wallet seals; nothing elsewhere. */
+export function SpendWindowNote() {
+	const { source } = useApp()
+	return sendNeedsSpendWallet(source.deployment) ? <p className="text-xs text-ink-3">{SPEND_WINDOW_LINE}</p> : null
+}
 
 /** What a failed send says, with its hash when it has one and its revert reason when listed. */
 export function FailedCallout({

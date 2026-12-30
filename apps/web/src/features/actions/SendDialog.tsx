@@ -11,7 +11,17 @@ import { SignerStop } from "../bridge/SignerStop"
 import { type FundsFor, rereadForRest, useSendFunds } from "./send-funds"
 import { MAX_TXS, sendChanges, sendStep, seriesEnd, stepsOf } from "./series"
 import { FundsSkeleton, ReadFailed, RoomNote, SendEnd, SendPreview, SendProgress } from "./SendViews"
-import { AmountField, bound, FailedCallout, OwnAccounts, useAmount, useFactsOf, useHeldIntent, useRecipient } from "./shared"
+import {
+	AmountField,
+	bound,
+	FailedCallout,
+	HeldElsewhereWarning,
+	OwnAccounts,
+	useAmount,
+	useFactsOf,
+	useHeldIntent,
+	useRecipient,
+} from "./shared"
 import { useSendSeries } from "./useSendSeries"
 
 /**
@@ -36,7 +46,7 @@ function useSendDialog(account: AztecAddress) {
 	const to = useRecipient()
 	// A remainder is planned from reads started after its click, never from what was cached or out before.
 	const [at, setAt] = useState<AnswersAt | null>(null)
-	// Where the wallet seals the send, each transaction is one label's `transfer_private` under its own signed record.
+	// Where the wallet seals the send, the plan keeps to the labels one sealed intent carries.
 	const form = usePlanForm(account, at, "transferPrivate", sendNeedsSpendWallet(source.deployment) ? "sealed" : "send")
 	const attempt = useHeldIntent(source.sendSeed, `${to.to}|${form.amount.text}`)
 	const series = useSendSeries(account)
@@ -89,6 +99,7 @@ function SendForm({ account, d }: { account: AztecAddress; d: Dialog }) {
 	return (
 		<>
 			<SignerStop />
+			<HeldElsewhereWarning account={account} />
 			<Field label="Recipient on Aztec" value={to.to} onValue={to.setTo} error={to.error} />
 			<OwnAccounts from={account} chosen={to.recipient} onPick={to.setTo} />
 			<AmountPart form={form} from={account} recipient={to.recipient} />

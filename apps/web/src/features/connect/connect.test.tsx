@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import type { Address, Hex } from "viem"
-import { afterEach, describe, expect, test, vi } from "vitest"
+import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { RECOVERY_PLAIN, RECOVERY_PRECISE, RECOVERY_PRECISE_NO_EXITS } from "../../app/copy"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 import { BridgeFailure, messageOf } from "../../data/errors"
+import { CONNECT_GRANT } from "./ConnectDialog"
 import { NETWORK_UNKNOWN, SIGNED_NOT_OPENED } from "./EthereumSignIn"
 import { FAKE_SIGNATURE } from "../../data/fixtures/l1"
 import { ACCOUNTS } from "../../data/fixtures/seed"
@@ -70,6 +71,17 @@ function sharingWallet(s: DataSource, during: { request?: (e: WalletEvents) => v
 }
 
 describe("connect", () => {
+	// Fails if the connect step again says it asks for addresses and contract calls only: the grant also reads private data.
+	test("the connect step names the private reads its request asks for", async () => {
+		const app = renderApp()
+		await app.user.click(screen.getByTestId("connect-button"))
+		const dialog = within(await screen.findByTestId("connect-dialog"))
+		dialog.getByText(CONNECT_GRANT)
+		expect(
+			["private balances and notes", "private events", "register", "simulate", "fees"].filter((w) => !CONNECT_GRANT.includes(w)),
+		).toEqual([])
+	})
+
 	test("a wallet on another chain is asked to switch and never to sign; a failed sign-in says what to do; signing in again works", async () => {
 		const app = renderApp()
 		await waitFor(() => expect(button("Sign in with Ethereum").disabled).toBe(false))
@@ -401,6 +413,12 @@ describe("the shell", () => {
 			b: { pin: PIN_POLICY },
 			refused: ["Send privately", "Send from several labels", "Unshield", "Withdraw to Ethereum", "Request a payment"],
 		},
+		// A send from several labels goes out sealed here, though the pair it never uses stays refused.
+		{
+			build: "a pin, with claims that publish an S1",
+			b: { pin: PIN_POLICY, claimS1: true as const },
+			refused: ["Unshield", "Withdraw to Ethereum", "Request a payment"],
+		},
 	])("Details on a page with $build lists the build's refusals apart from what the wallet allows", async ({ b, refused }) => {
 		const app = renderApp({ build: b })
 		await connectAztec(app.user)
@@ -424,6 +442,8 @@ describe("the shell", () => {
 						.getAllByRole("listitem")
 						.map((li) => li.textContent),
 		).toEqual(refused)
+		// A build whose wallet seals its ragequit has its own sentence, which the next test reads.
+		if ("claimS1" in b) return
 		const recovery = dialog.getByTestId("recovery-precise").textContent
 		const leaves = !refused.includes("Leave to Ethereum (ragequit)")
 		expect(recovery).toBe((leaves ? RECOVERY_PRECISE : RECOVERY_PRECISE_NO_EXITS).replaceAll("`", ""))
@@ -469,6 +489,20 @@ describe("the shell", () => {
 		await waitFor(() => expect(app.source.exits.forget).toHaveBeenCalledOnce())
 		await app.user.keyboard("{Escape}")
 		await screen.findByRole("button", { name: "Sign in with Ethereum" })
+	})
+
+	test("a Forget this device that fails says so and keeps its question open, and a retry that succeeds closes it", async () => {
+		const forget = vi.fn().mockRejectedValueOnce(new BridgeFailure("PAGE_LOAD_FAILED")).mockResolvedValue(undefined)
+		const quiet = vi.spyOn(console, "error").mockImplementation(() => {})
+		onTestFinished(() => quiet.mockRestore())
+		const app = renderApp({ patch: (s) => ({ ...s, sessions: { ...s.sessions, forget } }) })
+		await app.user.click(button("Details"))
+		await app.user.click(button("Forget this device"))
+		await app.user.click(button("Forget"))
+		expect((await screen.findByRole("alert")).textContent).toContain("Forget this device did not finish")
+		await app.user.click(button("Forget"))
+		await waitFor(() => expect(screen.queryByRole("button", { name: "Forget" })).toBeNull())
+		expect([forget.mock.calls.length, screen.queryByRole("alert")]).toEqual([2, null])
 	})
 
 	// Fails if a sign-in's words name a wait other than the one under way: the wallet's account prompt, the pool code,

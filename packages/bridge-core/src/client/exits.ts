@@ -6,18 +6,23 @@ import type { ExitStatus, ExitTicket } from "./types"
 export type Page<T, C> = { items: T[]; next?: C }
 
 /**
- * Reads pages until one comes back empty, each asked after the cursor the one before gave. A short page is not the
- * end: how many items a page holds is the server's choice.
+ * Reads pages until one comes back empty, each asked after the cursor the one before gave, and keeps the items `keep`
+ * passes, so what it holds grows with what it keeps, not with what it reads. Neither a short page nor one `keep`
+ * empties is the end: how many items a page holds is the server's choice, and paging follows the page as read.
  * @throws Error when a page with items gives no cursor, which would read the first page again
  */
-export async function allPages<T, C>(fetch: (after: C | undefined) => Promise<Page<T, C>>): Promise<T[]> {
+export async function allPages<T, C>(
+	fetch: (after: C | undefined) => Promise<Page<T, C>>,
+	keep: (item: T) => boolean = () => true,
+): Promise<T[]> {
 	const out: T[] = []
 	let after: C | undefined
 	for (;;) {
 		const page = await fetch(after)
 		if (page.items.length === 0) return out
 		if (page.next === undefined) throw new Error("allPages: a page with items gave no cursor")
-		out.push(...page.items)
+		// One by one: a spread passes each item as an argument, and engines cap a call's arguments.
+		for (const item of page.items) if (keep(item)) out.push(item)
 		after = page.next
 	}
 }

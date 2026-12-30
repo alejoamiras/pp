@@ -1,6 +1,6 @@
 /** The status reads through aztec.js's own `getPublicEvents`, which decodes each log and pages only at a full page. */
 import { Fr } from "@aztec-labs/aztec.js/fields"
-import { describe, expect, test } from "vitest"
+import { describe, expect, test, vi } from "vitest"
 import type { AztecAddress } from "../stack-types"
 import { browserTimer } from "../timer"
 import { StatusLimitReached } from "../errors"
@@ -310,5 +310,66 @@ describe("a scan longer than one poll", () => {
 			]),
 		)
 		await expect(statuses.status(OLDER)).resolves.toEqual({ status: "paid", amount: 1n, final: true })
+	})
+})
+
+/** `node`, whose first page read waits for `open`. */
+function firstPageHeld(node: StatusNode) {
+	let open = () => {}
+	const held = new Promise<void>((r) => (open = r))
+	let first = true
+	const gated = {
+		...node,
+		getPublicLogsByTags: async (q: never) => {
+			const page = await node.getPublicLogsByTags(q)
+			if (first) {
+				first = false
+				await held
+			}
+			return page
+		},
+	} as StatusNode
+	return { node: gated, open }
+}
+
+describe("forgetting the statuses", () => {
+	test("a listing, a poll and a poll queued behind it keep nothing; listed again, a request is read from its window's start", async () => {
+		const chain = chainNode([{ commitment: 0x2000n, block: 20 }], { proposed: 100, finalized: 90 })
+		const { node, open } = firstPageHeld(chain.node)
+		const statuses = statusesOver(node)
+		const rows = new Map([[WANTED, { block: 10, finalized: 90 }]])
+		statuses.listing(OWNER)(rows)
+		const late = statuses.status(WANTED)
+		await vi.waitFor(() => expect(chain.asked).toHaveLength(1))
+		// A row listed while that poll runs: its status queues the next poll behind it.
+		statuses.listing(OWNER)(new Map([...rows, [OPEN, { block: 10, finalized: 90 }]]))
+		const queued = statuses.status(OPEN)
+		const lateListing = statuses.listing(OWNER)
+		statuses.forget()
+		lateListing(new Map([[0xd1n, { block: 10, finalized: 90 }]]))
+		// The next session lists the same owner before the old polls end.
+		statuses.listing(OWNER)(rows)
+		open()
+		await expect(late).resolves.toEqual({ status: "waiting" })
+		await expect(queued).rejects.toThrow()
+		await expect(statuses.status(0xd1n)).rejects.toThrow()
+		await expect(statuses.status(WANTED)).resolves.toEqual({ status: "waiting" })
+		// Two pages for the old poll, two for the new one from the window's start; none for the queued one.
+		expect(chain.asked).toEqual([0, 20, 0, 20])
+	})
+
+	test("a poll waiting out the gap after the last one never starts once forgotten, and reads nothing", async () => {
+		const { node, asked } = chainNode([{ commitment: 0x2000n, block: 20 }], { proposed: 100, finalized: 90 })
+		const statuses = requestStatuses({ ...chainOf(node), paidEvent: requestPaid, token: TOKEN, gapMs: 200 })
+		const rows = new Map([[WANTED, { block: 10, finalized: 90 }]])
+		statuses.listing(OWNER)(rows)
+		await expect(statuses.status(WANTED)).resolves.toEqual({ status: "waiting" })
+		const queued = statuses.status(WANTED)
+		// Into the gap's wait, then forgotten; the next session lists the same owner while the old poll still waits.
+		await new Promise((r) => setTimeout(r, 20))
+		statuses.forget()
+		statuses.listing(OWNER)(rows)
+		await expect(queued).rejects.toThrow()
+		expect(asked).toEqual([0, 20])
 	})
 })

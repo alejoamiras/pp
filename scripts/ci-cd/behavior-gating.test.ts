@@ -1583,23 +1583,28 @@ describe("CI behavior-gating guard", () => {
 		expect(check.run).toContain('check-cases.ts bridge "${reports[@]}"')
 	})
 
-	// The experimental generation boots a stack of its own; the default stack's jobs never pass --experimental.
-	test("local-stack runs the experimental stack's policy and app-path cases in a job of its own, checked by name", () => {
+	// The experimental generation boots a stack of its own for each of its jobs; the default stack's jobs never pass
+	// --experimental.
+	test("local-stack runs each experimental stack file in a job of its own, whole and checked by name", () => {
 		const jobs = workflow("local-stack.yml").jobs
-		const x = jobs["stack-x"]
-		expect(x.needs).toBe("changes")
-		expect(x.if).toBe("needs.changes.outputs.stack == 'true'")
-		const run = x.steps.find((s: { name?: string }) => s.name === "Policy and app-path cases")
-		// The one file whose skips the bridge shards may show, so it runs whole: no other file, no name filter.
-		const allowed = SKIPS_RUN_IN.bridge
-		expect(allowed?.group).toBe("stack-x")
-		expect(/bun run test:integration:stack [^|]*/.exec(run.run.replace(/\\\n\s*/g, ""))?.[0].trim()).toBe(
-			`bun run test:integration:stack --experimental ${allowed?.file} --reporter=verbose --reporter=json --outputFile.json="$GITHUB_WORKSPACE/stack-x.json" 2>&1`,
-		)
-		expect(run.run).toContain('check-cases.ts stack-x "$GITHUB_WORKSPACE/stack-x.json"')
-		expect(jobs.status.needs).toContain("stack-x")
+		// Each file whose skips the bridge shards may show runs whole in its group's job: no other file, no name filter.
+		const steps: Record<string, string> = { "stack-x": "Policy and app-path cases", "stack-x-labels": "Eight-label send" }
+		const allowed = SKIPS_RUN_IN.bridge ?? []
+		expect(allowed.map((a) => a.group)).toEqual(Object.keys(steps))
+		for (const { group, file } of allowed) {
+			const x = jobs[group]
+			expect(x.needs, group).toBe("changes")
+			expect(x.if, group).toBe("needs.changes.outputs.stack == 'true'")
+			const run = x.steps.find((s: { name?: string }) => s.name === steps[group])
+			expect(/bun run test:integration:stack [^|]*/.exec(run.run.replace(/\\\n\s*/g, ""))?.[0].trim(), group).toBe(
+				`bun run test:integration:stack --experimental ${file} --reporter=verbose --reporter=json --outputFile.json="$GITHUB_WORKSPACE/${group}.json" 2>&1`,
+			)
+			expect(run.run, group).toContain(`check-cases.ts ${group} "$GITHUB_WORKSPACE/${group}.json"`)
+			expect(jobs.status.needs, group).toContain(group)
+			expect(jobs.status.steps.at(-1).run, group).toContain(`"\${{ needs.${group}.result }}"`)
+		}
 		for (const [name, job] of Object.entries(jobs) as [string, { steps?: { run?: string }[] }][])
-			if (name !== "stack-x") expect(JSON.stringify(job.steps ?? []), name).not.toContain("--experimental")
+			if (!(name in steps)) expect(JSON.stringify(job.steps ?? []), name).not.toContain("--experimental")
 	})
 
 	// The job's guard compares the report with this list, so a file or case the list misses fails only
@@ -2447,7 +2452,7 @@ describe("narrowed gates", () => {
 		}
 		const nonzero = Object.fromEntries(Object.entries(counts).filter(([, n]) => n > 0))
 		expect(nonzero, "a load the guard cannot see changed: gate what it reads, then set the count").toEqual({
-			"apps/web": 156,
+			"apps/web": 157,
 			"packages/asp-bot": 6,
 			"packages/bridge-core": 41,
 			"packages/bridge-spec": 6,

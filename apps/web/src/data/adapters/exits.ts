@@ -23,7 +23,7 @@ import { registeredBy } from "../capabilities"
 import { BridgeFailure } from "../errors"
 import { parseAztecAddress } from "../parse"
 import type { AztecPort, Deployment, ExitBody, ExitPort, ExitRow } from "../ports"
-import { coalesced, readLimiter } from "../read-limiter"
+import { coalesced, joinedReports, readLimiter } from "../read-limiter"
 import type { AztecAddress, ExitTicket } from "../stack-types"
 import { type AztecDeps, sendThroughWallet } from "./aztec"
 import type { SealerEnclave } from "./claim-s1"
@@ -90,16 +90,21 @@ export function exitClient(json: StackManifestJson, enclave?: Pick<SealerEnclave
 	return createBridgeClient({ manifest, journal: NO_JOURNAL, timing: bridgeTiming(manifest), cosigner })
 }
 
-/** Reads in flight from the exits list, across every payee, so a long list cannot flood the RPC or the node. */
-const READS_IN_FLIGHT = 4
 /**
- * A row's first status read ranks by amount, above every re-read. Re-reads share one rank, so they go
- * in the order they came: with at most one read per row queued, a row waits for at most one re-read of
- * each other row, whatever its amount. Listing ranks above both, since a row must be listed to matter.
+ * Reads in flight from the exits list, across every payee, so a long list cannot flood the RPC or the node. Listing
+ * reads and status reads take turns in two lanes (`readLimiter`), so a long listing cannot hold back the status of a
+ * row already shown, nor a flood of rows a listing. Within a lane a read ranks by its amount, a transaction's by its
+ * largest exit's: a read is passed only by larger or older ones, and starts within four of its lane's starts for each
+ * older read waiting, plus four.
  */
-const RE_READ = 0n
-const FIRST_READ = 1n << 128n
-const LISTING_RANK = 1n << 129n
+const READS_IN_FLIGHT = 4
+/** A payee's event scan ranks above every exit, whose amount is below 2^128: a row must be listed to matter. */
+const SCAN = 1n << 128n
+
+/** One transaction's rows as a listing read them; `kept` when they are a final transaction's, kept from an earlier one. */
+type TxRows = { rows: ExitRow[]; kept: boolean }
+
+const largest = (group: readonly TicketEvent[]): bigint => group.reduce((m, e) => (e.body.amount > m ? e.body.amount : m), 0n)
 
 type Collects = Pick<ExitPort, "settle" | "settleBatch" | "settleLimit">
 
@@ -159,32 +164,59 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 	// A transaction's tickets are kept per payee: its group, and so its read, holds only that payee's events.
 	const finalEvents = new Map<string, { from?: bigint; events: TicketEvent[] }>()
 	const finalTx = new Map<string, CoreExitTicket[]>()
-	const attempted = new Set<string>()
 	// Bumped by `forget`; a read started under an older one writes nothing back.
 	let generation = 0
 	const keyOf = (tx: Hex, i: number) => ({ deployment: d.deployment.id, l2TxHash: tx, messageIndexInTx: i })
 	/** A transaction's rows; one whose read fails lists its events without tickets, and leaves every other row alone. */
-	const rowsOf = async (payee: Address, tx: Hex, group: TicketEvent[], finalized: number, gen: number): Promise<ExitRow[]> => {
-		const kept = `${payee}:${tx}`
+	const rowsOf = async (payee: Address, tx: Hex, group: TicketEvent[], finalized: number, gen: number): Promise<TxRows> => {
+		const at = `${payee}:${tx}`
+		const kept = finalTx.get(at)
 		try {
-			const read = finalTx.get(kept) ?? (await pool(LISTING_RANK, () => client.exitTicketsInTx(tx, group)))
+			const read = kept ?? (await pool("list", largest(group), () => client.exitTicketsInTx(tx, group)))
 			const rows = read.map((t): ExitRow => {
 				const ticket = appTicket(t)
 				const { l2TxHash: _, messageIndexInTx: __, ...body } = ticket
 				return { key: keyOf(tx, t.messageIndexInTx), body, ticket }
 			})
-			if (gen === generation && group.every((e) => e.block <= finalized)) finalTx.set(kept, read)
-			return rows
+			if (gen === generation && group.every((e) => e.block <= finalized)) finalTx.set(at, read)
+			return { rows, kept: kept !== undefined }
 		} catch {
-			return group.map(
+			const rows = group.map(
 				(e, i): ExitRow => ({
 					key: { ...keyOf(tx, i), unread: payee },
 					body: bodyUnder(d.aztec.deployment.token, e.body),
 					ticket: null,
 				}),
 			)
+			return { rows, kept: false }
 		}
 	}
+	const listing = joinedReports(
+		// A call after `forget` never joins a read started before it.
+		(payee: Address) => `${generation}:${payee.toLowerCase()}`,
+		async (payee: Address, report: (heard: readonly TxRows[]) => void): Promise<ExitRow[]> => {
+			const p = payee.toLowerCase() as Address
+			const gen = generation
+			const kept = finalEvents.get(p) ?? { events: [] }
+			const read = await pool("list", SCAN, () => client.exitTicketEvents({ payee, fromBlock: kept.from }))
+			const { finalized } = read
+			// Hardening: an event below the cursor is one already kept, and listing it twice would break its transaction's indices.
+			const events = kept.from === undefined ? read.events : read.events.filter((e) => BigInt(e.block) >= (kept.from as bigint))
+			const from = BigInt(finalized) + 1n
+			// Each write is its own snapshot plus what it read, so a poll that ends late only moves the cursor back.
+			if (gen === generation)
+				finalEvents.set(p, {
+					from: kept.from !== undefined && kept.from > from ? kept.from : from,
+					events: [...kept.events, ...events.filter((e) => e.block <= finalized)],
+				})
+			const groups = byTransaction([...kept.events, ...events])
+			const heard = (h: TxRows) => {
+				if (gen === generation && h.rows.length > 0) report([h])
+				return h.rows
+			}
+			return (await Promise.all(groups.map(([tx, group]) => rowsOf(p, tx, group, finalized, gen).then(heard)))).flat()
+		},
+	)
 	return {
 		async ragequit(from, { payee, label, amount }, on) {
 			// The burn takes the label's largest notes until the amount, so only a descending prefix of the
@@ -201,44 +233,23 @@ export function stackExits(d: ExitDeps): Pick<AztecPort, "ragequit"> & ExitPort 
 				sent: () => on.sent?.(),
 			})
 		},
-		tickets: coalesced(
-			// A call after `forget` never joins a read started before it.
-			(payee: Address) => `${generation}:${payee.toLowerCase()}`,
-			async (payee: Address): Promise<ExitRow[]> => {
-				const p = payee.toLowerCase() as Address
-				const gen = generation
-				const kept = finalEvents.get(p) ?? { events: [] }
-				const read = await pool(LISTING_RANK, () => client.exitTicketEvents({ payee, fromBlock: kept.from }))
-				const { finalized } = read
-				// Hardening: an event below the cursor is one already kept, and listing it twice would break its transaction's indices.
-				const events = kept.from === undefined ? read.events : read.events.filter((e) => BigInt(e.block) >= (kept.from as bigint))
-				const from = BigInt(finalized) + 1n
-				// Each write is its own snapshot plus what it read, so a poll that ends late only moves the cursor back.
-				if (gen === generation)
-					finalEvents.set(p, {
-						from: kept.from !== undefined && kept.from > from ? kept.from : from,
-						events: [...kept.events, ...events.filter((e) => e.block <= finalized)],
-					})
-				const groups = byTransaction([...kept.events, ...events])
-				return (await Promise.all(groups.map(([tx, group]) => rowsOf(p, tx, group, finalized, gen)))).flat()
-			},
-		),
+		tickets: (payee, onRows) =>
+			listing(
+				payee,
+				onRows &&
+					((heard) => {
+						for (const h of heard) onRows(h.rows, h.kept)
+					}),
+			),
 		status: coalesced(
 			(t: ExitTicket) => `${generation}:${t.l2TxHash}:${t.messageIndexInTx}`,
-			(t: ExitTicket) => {
-				const key = `${t.l2TxHash}:${t.messageIndexInTx}`
-				// Its first attempt, answered or not, is the only one that ranks as a first read.
-				const rank = attempted.has(key) ? RE_READ : FIRST_READ + t.amount
-				attempted.add(key)
-				return pool(rank, () => client.exitStatus(t))
-			},
+			(t: ExitTicket) => pool("status", t.amount, () => client.exitStatus(t)),
 		),
 		...collects(client, d.l1, d.enclave),
 		forget() {
 			generation++
 			finalEvents.clear()
 			finalTx.clear()
-			attempted.clear()
 		},
 	}
 }

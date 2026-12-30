@@ -12,6 +12,14 @@ balance to Ethereum, and collects exits on Ethereum. A shield's note and a paid 
 account's public notes, apart from its private labels: no private send, withdrawal or ragequit can take
 them, and their one action is an unshield back to the public balance.
 
+The private labels and the public notes are listed in the token's first-seen order, 1,024 labels at
+first. An account that holds more sees a notice that the list and its total are cut, and Show more,
+which reads 1,024 more; a failed one leaves the list as read and says so. Every read of a list
+starts again from its first label and covers every batch shown, so its rows and total come from one
+read. Each account's list keeps its batches through every refresh, until Forget this device. A pass
+costs 65 page reads of the wallet for one batch (the last read tells an exact fit from a cut) and 64
+more per further batch, each over all of the account's notes.
+
 Every screen runs on an in-memory fixture world behind the data ports in `src/data/ports.ts`. The
 fixture world keeps chain time (it moves only with blocks) and is driven from tests and the browser
 console through `window.__ppFixtures`, which fixture builds expose and stack builds cannot contain.
@@ -32,7 +40,11 @@ while the record read right before the handoff still holds their root, as its ow
 that only added, as its prior; past a removal or a second post it waits for the next load, then
 checks and builds once more. A withdrawal from a
 label is the hub's private exit: Ethereum sees the payee and the amount but not the label, and its
-public calls do not name the Aztec account. These spends, the shield and the public withdrawal are
+public calls do not name the Aztec account. A ragequit shows its label, payee and amount on Aztec as
+soon as it lands and on Ethereum when it is collected, so whoever held a note of that label before, and
+the allow list's operator, can recognise it, and ragequits of one label can be told to belong together.
+Every withdrawal's payee starts empty: an address used
+before, such as the one that bridged in, would tie the exit to it. These spends, the shield and the public withdrawal are
 paid by the SponsoredFPC. On the local stack
 (chain 31337 over a loopback RPC) the build can also send a bridge and collect an exit from anvil's
 dev account, so the demo needs no second wallet account. A build whose manifest names the experimental
@@ -49,6 +61,14 @@ circuit builds that the stack's CLI prints; they are never part of a build. Thos
 the spend, and `deposit`, which `serve` leaves out for an operator's pool. `serve` refuses to start
 unless that is an absolute directory.
 
+Code and proving files load on first use, which is a stated limit. Each feature's code, the prover's
+worker included, loads the first time a page load uses it, and `serve` has the browser revalidate every
+file on every load (`no-cache`). The proving files stay in the browser's Cache Storage, checked against
+their pins, and are fetched again whenever that store cannot give them back. The page's server, and
+anything in front of it, therefore sees when a page load first loads a feature's code or the prover's
+worker, and when a browser fetches proving files it lacks, which can show a bridge or a deposit being
+prepared. `serve --deployment` binds 127.0.0.1 only; revisit this before the page is hosted publicly.
+
 A stack build registers the hub and the token with the connected wallet. An extension wallet gets the
 token without its source-line data, which keeps the registration message small, and the build fails
 if those artifacts, serialized as the wallet SDK sends them, exceed the largest size measured to
@@ -64,7 +84,9 @@ pin on L1, seals the request to it in the browser, has the enclave sign it throu
 and adds the token's `emit_validity` after the claims. Before the Ethereum spend, at the recipient check
 and again right before the send, the page asks the signer's front for the enclave's key and reads it
 against the pin, as a seal does; a front that is down, or that admits another page origin than this one,
-stops the bridge there with nothing sent. Every one of these checks, the seal's included, is one check
+stops the bridge there with nothing sent. Each check is a plaintext `getAttestation` to the front; the
+repository's README says what the host in front of the enclave sees from these, and what a front that
+serves the public needs instead. Every one of these checks, the seal's included, is one check
 at a time, with a 20 s deadline, and writes the page's verdict on the signer, kept in memory for the
 page's life: not trusted (a pin refusal), not the pinned one, or unreachable (not answering, or a check
 past its deadline, which spans the node and L1 reads too). While a verdict stands,
@@ -88,11 +110,11 @@ window. The link is read before the wallet learns the token, so a
 failed read leaves nothing registered. The connect request asks for the pin's two utility calls, and a
 grant without them closes every token action. A wallet that cannot be pinned stops at the bridge's
 preflight, after its own checks, and again at the spend, before anything is spent; a read the pin failed shows the pin's
-words in place of what an earlier read showed, and is not read again on its own. A send whose notes no S1 covers (a send
-across labels, an unshield) would leave notes the wallet never shows, so those are closed before any wallet
+words in place of what an earlier read showed, and is not read again on its own. A spend whose notes no S1 covers (an
+unshield) would leave notes the wallet never shows, so it is closed before any wallet
 request, with the reason in words, and so are both withdrawals to Ethereum, since of the hub's exits only
-the ragequit goes out through the enclave here; the connect request leaves them all out. A private send from
-one label publishes an S1, and stays open (below). That leaves nothing on the page that funds a public balance, which is
+the ragequit goes out through the enclave here; the connect request leaves them all out. A private send, from
+one label or from several in one transaction, publishes an S1, and stays open (below). That leaves nothing on the page that funds a public balance, which is
 what pays a payment request, so Request a payment is closed the same way. The pin is per token address, which a restarted local stack derives
 anew, so a restart never meets an earlier pin. Every other build bundles `discovery-pin.stub.ts`, which
 pins nothing and closes nothing.
@@ -110,20 +132,29 @@ Collect all leaves out an exit the policy refuses, or one whose own settle reque
 and sends the rest; the dialog marks it Left out, still listed, and that row's Collect says why. A
 signer that is unreachable, busy or at its limit, or a node that contradicts itself, still sends
 nothing. Each Collect all takes the largest exits first, and those an earlier one left out after the
-others, until the page reloads. Every other build bundles `ragequit-s1.stub.ts`, and its ragequit goes
-out through the exits adapter.
+others, until the page reloads. The Exits screen shows a payee's last complete list of exits and, as
+a listing reads them, the rows it has not shown yet; a transaction's read rows take the place of its
+unread ones, a row the last list shows stays until a listing ends without it, and a listing that
+fails leaves the last list. Status reads take turns with the listing's. Once the first reads have
+taken the free slots, three reads in four go to the largest exit waiting and the fourth to the
+oldest: an exit is passed only by larger or older ones, and starts within four of its lane's reads
+for each older one waiting, plus four. Every other build bundles `ragequit-s1.stub.ts`, and its
+ragequit goes out through the exits adapter.
 
-The same build's private send from one label goes out through the enclave as well (`#screened-s1`). While
+The same build's private send goes out through the enclave as well (`#screened-s1`), packed as any other
+build packs it, up to eight labels to a transaction; a transaction of one label goes as a one-label send. While
 an Aztec wallet is connected, the page reads the ASP bot's latest signed record (`/v1/records/latest`,
 within the wallet's size bound) in the background, every tenth of the oldest age a send takes, at the same
-pace whether the tab shows or not. A send reads nothing from the bot itself, except that one the page
-refuses because the record leaves its label out asks the posted list about that label, which downloads the
-lists when they moved since the last check. Before any wallet request it takes the last record read and
-checks it at its own tip with the enclave's record checks, so it can say why a record will not do with
-nothing sent. The wallet then builds the sponsored `transfer_private` under that record, checks the
-record again itself, and seals the validity request (`sealSpendRequest`); the page
-checks and sends it as it does a ragequit. Every other build bundles `screened-s1.stub.ts`, and its send
-goes out through the token sends.
+pace whether the tab shows or not. A send reads nothing from the bot itself: one the page refuses
+because the record leaves its label out checks that label against the lists the background load holds,
+and says nothing of the posted list while those are not loaded. Before any wallet request it takes the
+last record read and checks it at its own tip with the enclave's record checks, so it can say why a
+record will not do with nothing sent, and every label of a transaction is checked against that one record.
+The wallet then builds the sponsored `transfer_private`, or `transfer_private_labels` for several labels, under
+that record, checks the record again itself, and seals the validity request (`sealSpendRequest`); the
+page checks and sends it as it does a ragequit. The S1 dates the transaction out ten minutes after its anchor,
+which the preview says before the wallet asks; a send the node lists no deadline for is held until that time.
+Every other build bundles `screened-s1.stub.ts`, and its send goes out through the token sends.
 
 A stack build whose target carries a deposit (the local stack, and the own pool on testnet when its
 deployment file bounds its mock ASP) offers Mint and deposit to a registered owner: one dialog that
@@ -154,9 +185,14 @@ not rule it out. And a reorganization, after the check or before it on a backend
 replaced blocks, can still bring in a deposit read as missing.
 
 Two rules hold in every build. A collect first shows the account it is sent from and the payee, and
-says when that transaction links the two in public; it refuses the signed-in pool owner's address
-unless the user accepts that link for it. Collect all does the same for up to 16 ready exits of one
-payee in one Ethereum transaction to Multicall3, offered only where Multicall3's pinned code is. Its
+says when that transaction links the two in public, naming the pool owner's address when it is the
+payee. A payee collecting its own exit, the owner included, adds no link and is asked nothing; the
+signed-in pool owner's address paying another payee is refused, in the review and again at the
+hand-off, unless the user accepts that link for it. Every review, whoever sends it, also says that an
+account which ever sent a bridge in ties that bridge to the exit when it collects; the page knows only
+the bridges it sent itself, so it checks no history and never calls a sender clear of one. Collect all
+does the same for up to 16 ready exits of one payee in one Ethereum transaction to Multicall3,
+offered only where Multicall3's pinned code is. Its
 review lists every exit and the total and shows Multicall3's address in full, since the wallet shows
 a call to it, not to the portal; the user's acceptance of the owner's address covers exactly the
 exits listed. While the wallet asks, the dialog says which of them the transaction carries, since
@@ -173,7 +209,9 @@ one the node dropped, holds its account's sends until a Refresh reads that trans
 reverted, or unknown to the node past its own deadline (see When a send is done); one whose wallet call
 failed after it was handed over holds until the page reloads. A send with no public step (a private
 send, opening a request) cannot revert, so a reverted answer for one holds the same way and only a read
-of it included, or unknown past its deadline, releases it.
+of it included, or unknown past its deadline, releases it. Such a send holds no other account: a second
+payment may be meant. Every dialog that pays someone says another account has one, by its name while
+the connection shares it, and the held texts say that switching accounts does not show that it failed.
 
 ### Ethereum for a local demo by hand
 
@@ -190,7 +228,8 @@ Ethereum wallet holding the demo's pool user. It takes two minutes:
 4. Choose "Sign in with Ethereum". A bridge sent from the owner's own address is refused, so choose
    "Send from the local dev account": the bridge, and a collect on the Exits screen afterwards,
    then send from anvil's account 12 with no wallet prompt. A wallet switch or a sign-out ends that
-   choice.
+   choice. This demo sends both from that one account, which ties the bridge to the exit in public;
+   anywhere else, collect from an account that sent no bridge.
 
 ## When a send is done
 
@@ -219,7 +258,11 @@ holds withdrawals from that account's public balance until the node marks that r
 transaction sets no deadline of its own short of the network's 24-hour limit. Withdrawals from a
 label stay open meanwhile, and their dialog says that the earlier withdrawal may still land and that
 paying the same address again could pay it twice. A ragequit is never held, and its dialog says the
-same after a withdrawal from that account's public balance or from any label reverts. The page reads the transaction again before it
+same after a withdrawal from that account's public balance or from any label reverts. When a request
+payment reverts, the page holds request payments, for every account, until the node marks that revert
+final or reads it included: paying the same code again can never land beside it, but paying a new code
+can, and its call sets no deadline. Until then the page says it can still land and asks for no new
+code. Exits, sends and claims stay open. The page reads the transaction again before it
 ends any hold. If it reads included, the page shows it as done by the same rule, in the dialog that sent it
 too, and ends the hold. A transaction the node still lists as pending keeps the hold, past the
 deadline too. Without the transaction's own deadline (below) and without the reverted block's
@@ -240,7 +283,7 @@ ends the hold and says, until dismissed, that that transaction expired and moved
 stated limits apply. Like every release of a hold here, it trusts the node's answers: a node that
 reports a later tip, or a transaction it still holds as unknown, ends the hold early, and a send made
 again then can pay twice from other funds. Without the deadline, such a send holds its account until a
-Refresh reads it included, or reverted when it has a public step, or until the page reloads. For a ragequit and a request payment the page does not
+Refresh reads it included, or reverted when it has a public step, or until the page reloads. For a ragequit the page does not
 read a reverted transaction again, so one included after its block was replaced is
 not shown.
 

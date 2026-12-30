@@ -78,10 +78,9 @@ export function useRequestReason() {
 
 /**
  * Why the account's Send is closed: where the wallet seals each transaction, the page's verdict on the enclave signer
- * and the grant of the one-label `transferPrivate` it dispatches; elsewhere the grant of what it dispatches
- * (`transferBatch` needs `transferLabels`, `transferPair` and `notes`; `transferPrivate`, for a one-label transaction,
- * comes with them, since a grant keeps the token's scopes only all together); then a send in flight or one from this
- * account that may still land. `undefined` when it is open.
+ * first; then the build's refusal or the grant of each action it may dispatch, `transferBatch` (`transferLabels`, with
+ * `transferPair` and `notes` where nothing seals it) and `transferPrivate` for one label; then a send in flight or one
+ * from this account that may still land. `undefined` when it is open.
  */
 export function useSendReason() {
 	const { refusal, tx, aztecAccount, source } = useApp()
@@ -91,7 +90,7 @@ export function useSendReason() {
 	return (): string | undefined => {
 		if (sealed && signer !== undefined) return signer
 		const code =
-			refusal(sealed ? "transferPrivate" : "transferLabels") ?? tx.blocked("transferPrivate", aztecAccount) ?? refusal("notes")
+			refusal("transferLabels") ?? refusal("transferPrivate") ?? tx.blocked("transferPrivate", aztecAccount) ?? refusal("notes")
 		return code === null ? undefined : pageMessageOf(code, page)
 	}
 }

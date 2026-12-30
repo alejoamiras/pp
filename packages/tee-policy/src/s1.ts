@@ -65,8 +65,8 @@ const KEY = /^0x[0-9a-f]{128}$/i
 
 /**
  * The key S1 publishes, and its L1 address, when S1's signature is canonical (`canonicalSignatureV1`) and verifies
- * under that key by `signatureVerifiesV1`. Nothing is recovered, so `v` is a range-checked byte and nothing more. Discovery has no recovery
- * either and applies the same rule, so the two accept exactly the same S1s.
+ * under that key by `signatureVerifiesV1`. Nothing is recovered, so `v` is a range-checked byte and nothing more.
+ * Discovery has no recovery either and applies the same rule, so the two accept exactly the same signatures.
  */
 export function s1Signer(s1: ValidityV1): { publicKey: Buffer; address: Hex } | undefined {
 	const rs = canonicalSignatureV1(s1.signature)

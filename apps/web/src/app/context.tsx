@@ -13,7 +13,7 @@ import {
 } from "react"
 import type { Address, Hash } from "viem"
 import { dispatchRefusal, guardAztec, type Refusal } from "../data/actions"
-import { type AztecAction, pageOffers } from "../data/capabilities"
+import { type AztecAction, pageOffers, sendNeedsSpendWallet } from "../data/capabilities"
 import { type PageOffers, pageMessageOf, type UiCode } from "../data/errors"
 import { bridgeFinished } from "../data/model"
 import { holdsOf } from "../data/reconcile"
@@ -141,7 +141,12 @@ function useAztecSide(source: DataSource, live: LiveStore) {
 		[connection, stage, source],
 	)
 	const aztec = useMemo(
-		() => guardAztec(source.aztec, (a) => dispatchRefusal(grant.current, a, stage, source.deployment)),
+		() =>
+			guardAztec(
+				source.aztec,
+				(a) => dispatchRefusal(grant.current, a, stage, source.deployment),
+				sendNeedsSpendWallet(source.deployment),
+			),
 		[source, stage],
 	)
 	const { ragequitSeed, sendSeed } = source
@@ -169,6 +174,44 @@ function useSignedOutReads(signedIn: boolean) {
 		// The step only: a run's outcome stays with its owner, so an unconfirmed call's warning outlives a sign-out.
 		queryClient.removeQueries({ queryKey: [REGISTRATION_KEY] })
 	}, [signedIn, queryClient])
+}
+
+type ForgetParts = Pick<App, "source" | "bridge" | "eth" | "connect" | "tx" | "collecting" | "leftOut" | "go"> & {
+	setPayees(payees: readonly Address[]): void
+}
+
+/**
+ * Forget this device: drops what this tab keeps of the user's activity. Held sends, revert waits and the lock of a
+ * collect in flight stay, with what ends them, a notice included: each stands for a transaction that may still land,
+ * which the page must not send again meanwhile. A collect, a Collect all or a request status that ends later keeps
+ * nothing, and a sealed send or ragequit not yet handed to the wallet ends at once, so it asks the enclave nothing.
+ * The bridge records and the tab's own memory go after the disconnect, so no read the old connection answers meanwhile
+ * refills it, and go even when the disconnect fails; the tab's memory goes even when the deletion fails. Either failure
+ * rejects the returned promise.
+ */
+function useForget({ source, bridge, eth, connect, tx, collecting, leftOut, setPayees, go }: ForgetParts) {
+	const queryClient = useQueryClient()
+	const { forgetRecipients, forgetNotices } = tx
+	return useCallback(async () => {
+		bridge.close()
+		eth.signOut()
+		source.sendSeed?.forget()
+		source.ragequitSeed?.forget()
+		try {
+			await connect.close().finally(() => source.sessions.forget())
+		} finally {
+			source.allowList.forget()
+			queryClient.clear()
+			source.exits.forget()
+			source.receipts.forgetRequestStatuses()
+			forgetRecipients()
+			forgetNotices()
+			collecting.forget()
+			leftOut.forget()
+			setPayees([])
+			go("home")
+		}
+	}, [bridge, eth, connect, source, queryClient, forgetRecipients, forgetNotices, collecting, leftOut, setPayees, go])
 }
 
 export function AppProvider({ source, frame, children }: Props) {
@@ -220,25 +263,11 @@ export function AppProvider({ source, frame, children }: Props) {
 
 	useSignedOutReads(session !== null)
 
-	const { connect } = side
-	const { forgetRecipients } = tx
-	// Held sends and the revert wait stay: they describe transactions that may still land, which forgetting does not change.
-	const forget = useCallback(async () => {
-		bridge.close()
-		eth.signOut()
-		await connect.close()
-		await source.sessions.forget()
-		source.allowList.forget()
-		queryClient.clear()
-		source.exits.forget()
-		forgetRecipients()
-		setPayees([])
-		go("home")
-	}, [bridge, eth, connect, source, queryClient, forgetRecipients, go])
-
-	const addPayee = useCallback((p: Address) => setPayees((list) => (list.includes(p) ? list : [...list, p])), [])
 	const collecting = useInFlight<CollectFailure>()
 	const leftOut = useLeftOut()
+	const forget = useForget({ source, bridge, eth, connect: side.connect, tx, collecting, leftOut, setPayees, go })
+
+	const addPayee = useCallback((p: Address) => setPayees((list) => (list.includes(p) ? list : [...list, p])), [])
 	const [depositRun, setDepositRun] = useState<DepositRun | null>(null)
 	// The render that changes the session still holds the old run, but no dialog of the new session is open in it.
 	useEffect(() => {

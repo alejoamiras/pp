@@ -42,7 +42,7 @@ const NOIR_ROWS: Record<string, number> = {
 	v1_validity_record: 18,
 	v1_validity_signature: 10,
 	v1_register_signer: 12,
-	v1_validity_discovery: 37,
+	v1_validity_discovery: 35,
 	v1_validity_anchor: 18,
 	v1_block_header: 5,
 }

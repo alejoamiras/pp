@@ -183,8 +183,8 @@ describe("the exits adapter", () => {
 		},
 	)
 
-	const event = (tx: Hex, block: number, amount = 25n): TicketEvent => ({
-		body: { kind: "ragequit", token: TOKEN, payee: PAYEE, amount, label: LABEL },
+	const event = (tx: Hex, block: number, amount = 25n, payee: Address = PAYEE): TicketEvent => ({
+		body: { kind: "ragequit", token: TOKEN, payee, amount, label: LABEL },
 		tx,
 		block,
 		blockHash: `0x${block.toString(16).padStart(64, "0")}`,
@@ -241,7 +241,7 @@ describe("the exits adapter", () => {
 		])
 	})
 
-	test("keeps what the node has finalized for the session: a later poll reads only events above it and no finalized transaction again", async () => {
+	test("keeps what the node has finalized for the session: a later poll reads only events above it and no finalized transaction again, and says which rows it kept", async () => {
 		const r = rig()
 		r.client.exitTicketEvents.mockResolvedValueOnce({ events: [event(TX_A, 5), event(TX_B, 9)], finalized: 7 })
 		expect((await r.exits.tickets(PAYEE)).map((v) => v.key.l2TxHash)).toEqual([TX_A, TX_B])
@@ -251,9 +251,16 @@ describe("the exits adapter", () => {
 		expect(r.client.exitTicketEvents).toHaveBeenLastCalledWith({ payee: PAYEE, fromBlock: 8n })
 
 		r.client.exitTicketEvents.mockResolvedValueOnce({ events: [event(TX_C, 10)], finalized: 9 })
-		expect((await r.exits.tickets(PAYEE)).map((v) => v.key.l2TxHash)).toEqual([TX_A, TX_B, TX_C])
+		const heard: [string | undefined, boolean][] = []
+		const listed = await r.exits.tickets(PAYEE, (rows, kept) => heard.push([rows[0]?.key.l2TxHash, kept]))
+		expect(listed.map((v) => v.key.l2TxHash)).toEqual([TX_A, TX_B, TX_C])
 		expect(r.client.exitTicketEvents).toHaveBeenLastCalledWith({ payee: PAYEE, fromBlock: 10n })
 		expect(txsRead(r)).toEqual([TX_A, TX_B, TX_B, TX_C, TX_C])
+		expect(heard.sort()).toEqual([
+			[TX_A, true],
+			[TX_B, true],
+			[TX_C, false],
+		])
 	})
 
 	test("forgets what it kept for the session, and a listing still running when it forgets keeps nothing", async () => {
@@ -376,66 +383,11 @@ describe("the exits adapter", () => {
 		expect(most).toBe(4)
 	})
 
-	test("reads a row's first status before any row's re-read, however large, so rows polled again cannot hold it back", async () => {
+	test("reads a large exit's status behind 50,000 smaller ones among the first few, and the oldest within four starts", async () => {
 		const r = rig()
-		const ticket = (tx: Hex, amount: bigint) =>
-			({ kind: "public", token: TOKEN, payee: PAYEE, amount, l2TxHash: tx, messageIndexInTx: 0 }) as CoreExitTicket
-		const large = [TX_A, TX_B, TX_C, L2_TX, A32("d4") as Hex].map((tx) => ticket(tx, 100n))
-		for (const t of large) await r.exits.status(t as never)
-		const asked: Hex[] = []
-		const held: (() => void)[] = []
-		r.client.exitStatus.mockImplementation(async (t) => {
-			asked.push(t.l2TxHash)
-			await new Promise<void>((ok) => held.push(ok))
-			return "ready"
-		})
-		const small = ticket(A32("e5") as Hex, 1n)
-		const reads = [...large, small].map((t) => r.exits.status(t as never))
-		await vi.waitFor(() => expect(held).toHaveLength(4))
-		held[0]?.()
-		await vi.waitFor(() => expect(asked).toHaveLength(5))
-		expect(asked[4]).toBe(small.l2TxHash)
-		for (let i = 1; i < 6; i++) {
-			await vi.waitFor(() => expect(held.length).toBeGreaterThan(i))
-			held[i]?.()
-		}
-		await Promise.all(reads)
-	})
-
-	test("ranks a row read again after a failed first read as a re-read, below a smaller row's first read", async () => {
-		const r = rig()
-		const ticket = (tx: Hex, amount: bigint) =>
-			({ kind: "public", token: TOKEN, payee: PAYEE, amount, l2TxHash: tx, messageIndexInTx: 0 }) as CoreExitTicket
-		const large = ticket(TX_A, 100n)
-		r.client.exitStatus.mockRejectedValueOnce(new BridgeClientError("RPC_FAILED", { source: "HttpRequestError" }))
-		await expect(r.exits.status(large as never)).rejects.toMatchObject({ code: "RPC_FAILED" })
-		const asked: Hex[] = []
-		const held: (() => void)[] = []
-		r.client.exitStatus.mockImplementation(async (t) => {
-			asked.push(t.l2TxHash)
-			await new Promise<void>((ok) => held.push(ok))
-			return "ready"
-		})
-		const busy = [TX_B, TX_C, L2_TX, A32("d4") as Hex].map((tx) => r.exits.status(ticket(tx, 1n) as never))
-		await vi.waitFor(() => expect(held).toHaveLength(4))
-		const reads = [r.exits.status(large as never), r.exits.status(ticket(A32("e5") as Hex, 1n) as never)]
-		held[0]?.()
-		await vi.waitFor(() => expect(asked).toHaveLength(5))
-		expect(asked[4]).toBe(A32("e5"))
-		for (let i = 1; i < 6; i++) {
-			await vi.waitFor(() => expect(held.length).toBeGreaterThan(i))
-			held[i]?.()
-		}
-		await Promise.all([...busy, ...reads])
-	})
-
-	test("re-reads rows in the order they came, so a larger row polled again cannot hold back a smaller row's re-read", async () => {
-		const r = rig()
-		const ticket = (tx: Hex, amount: bigint) =>
-			({ kind: "public", token: TOKEN, payee: PAYEE, amount, l2TxHash: tx, messageIndexInTx: 0 }) as CoreExitTicket
-		const small = ticket(TX_A, 1n)
-		const large = ticket(TX_B, 100n)
-		await Promise.all([r.exits.status(small as never), r.exits.status(large as never)])
+		const hash = (i: number) => `0x${i.toString(16).padStart(64, "0")}` as Hex
+		const ticket = (i: number, amount: bigint) =>
+			({ kind: "public", token: TOKEN, payee: PAYEE, amount, l2TxHash: hash(i), messageIndexInTx: 0 }) as CoreExitTicket
 		const asked: Hex[] = []
 		const held: (() => void)[] = []
 		r.client.exitStatus.mockImplementation(async (t) => {
@@ -443,17 +395,81 @@ describe("the exits adapter", () => {
 			await new Promise<void>((ok) => held.push(ok))
 			return "proving"
 		})
-		const busy = [TX_C, L2_TX, A32("d4") as Hex, A32("e5") as Hex].map((tx) => r.exits.status(ticket(tx, 50n) as never))
+		for (let i = 1; i <= 4; i++) void r.exits.status(ticket(i, 1n) as never)
 		await vi.waitFor(() => expect(held).toHaveLength(4))
-		const reads = [r.exits.status(small as never), r.exits.status(large as never)]
+		const [oldest, large] = [ticket(5, 1n), ticket(6, 100_000_000n)]
+		void r.exits.status(oldest as never)
+		for (let i = 0; i < 50_000; i++) void r.exits.status(ticket(10 + i, 2n) as never)
+		void r.exits.status(large as never)
+		for (let i = 0; i < 4; i++) {
+			held[i]?.()
+			await vi.waitFor(() => expect(asked).toHaveLength(5 + i))
+		}
+		// The lane's eighth start is its oldest; the three before it its largest.
+		expect(asked.slice(4)).toEqual([large.l2TxHash, hash(10), hash(11), oldest.l2TxHash])
+	})
+
+	test("reads a large transaction behind 50,000 smaller ones among the first few, and another payee's listing and large exit", async () => {
+		const r = rig()
+		const tx = (i: number) => `0x${(i + 1).toString(16).padStart(64, "0")}` as Hex
+		const [mine, theirs] = [tx(60_000), tx(60_001)]
+		r.client.exitTicketEvents.mockImplementation(async (a) => ({
+			events:
+				a.payee === PAYEE
+					? [...Array.from({ length: 50_000 }, (_, i) => event(tx(i), 3, 1n)), event(mine, 4, 100_000_000n)]
+					: [event(theirs, 5, 100_000_000n, SENDER)],
+			finalized: 0,
+		}))
+		const held: (() => void)[] = []
+		r.client.exitTicketsInTx.mockImplementation(async (h, group) => {
+			await new Promise<void>((ok) => held.push(ok))
+			return group.map((e, i) => ({ ...e.body, l2TxHash: h, messageIndexInTx: i }) as CoreExitTicket)
+		})
+		void r.exits.tickets(PAYEE)
+		await vi.waitFor(() => expect(held).toHaveLength(4))
+		expect(txsRead(r)).toContain(mine)
+		void r.exits.tickets(SENDER)
 		held[0]?.()
-		await vi.waitFor(() => expect(asked).toHaveLength(5))
-		expect(asked[4]).toBe(TX_A)
-		for (let i = 1; i < 6; i++) {
+		await vi.waitFor(() => expect(r.client.exitTicketEvents).toHaveBeenCalledTimes(2))
+		expect(r.client.exitTicketEvents.mock.calls[1]?.[0].payee).toBe(SENDER)
+		await vi.waitFor(() => expect(txsRead(r)).toContain(theirs))
+		expect(txsRead(r)).toHaveLength(5)
+	})
+
+	test("starts a shown row's status read while a long listing's transaction reads wait, and reads the largest transaction next", async () => {
+		const r = rig()
+		const tx = (i: number) => `0x${(i + 1).toString(16).padStart(64, "0")}` as Hex
+		const events = Array.from({ length: 20 }, (_, i) => event(tx(i), 3, i === 19 ? 1000n : 25n))
+		r.client.exitTicketEvents.mockResolvedValue({ events, finalized: 0 })
+		const held: (() => void)[] = []
+		r.client.exitTicketsInTx.mockImplementation(async (h, group) => {
+			await new Promise<void>((ok) => held.push(ok))
+			return group.map((e, i) => ({ ...e.body, l2TxHash: h, messageIndexInTx: i }) as CoreExitTicket)
+		})
+		let txReadsAtStatus = -1
+		r.client.exitStatus.mockImplementation(async () => {
+			txReadsAtStatus = r.client.exitTicketsInTx.mock.calls.length
+			return "proving"
+		})
+		const shown: Hex[] = []
+		const listing = r.exits.tickets(PAYEE, (rows) => shown.push(...rows.map((v) => v.key.l2TxHash)))
+		await vi.waitFor(() => expect(held).toHaveLength(4))
+		held[0]?.()
+		await vi.waitFor(() => expect(shown).toEqual([tx(0)]))
+		// Of five reads started, one is the largest transaction's, ahead of the fifteen smaller ones listed before it.
+		expect(txsRead(r)).toHaveLength(5)
+		expect(txsRead(r)).toContain(tx(19))
+		const status = r.exits.status({ ...events[0]!.body, l2TxHash: tx(0), messageIndexInTx: 0 } as ExitTicket)
+		// The next free slot goes to the status read, ahead of the fifteen transaction reads still waiting.
+		held[1]?.()
+		await expect(status).resolves.toBe("proving")
+		expect(txReadsAtStatus).toBe(5)
+		for (let i = 2; i < 20; i++) {
 			await vi.waitFor(() => expect(held.length).toBeGreaterThan(i))
 			held[i]?.()
 		}
-		await Promise.all([...busy, ...reads])
+		expect((await listing).map((v) => v.key.l2TxHash)).toEqual(events.map((e) => e.tx))
+		expect(shown.toSorted()).toEqual(events.map((e) => e.tx).toSorted())
 	})
 
 	test("joins a status read or a listing to the one already queued or running for the same row or payee", async () => {

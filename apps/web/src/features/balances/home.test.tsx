@@ -107,7 +107,7 @@ describe("home", () => {
 		})
 		await connectAztec(app.user)
 		await screen.findByText("Not every label is listed")
-		screen.getByText(/labels received later may be missing here and from the total/)
+		screen.getByText(/labels received later are missing here and from the total/)
 		expect((await screen.findAllByTestId("label-row")).length).toBeGreaterThan(0)
 		complete = true
 		await app.user.click(screen.getByTestId("disconnect-button"))
@@ -174,6 +174,19 @@ describe("home", () => {
 		for (const name of ["Send from this label", "Unshield"])
 			expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name }))).toBe(false)
 		await waitFor(() => expect(isDisabled(screen.getByRole("button", { name: "Shield" }))).toBe(false))
+	})
+
+	// Fails if the panel's Send opens where the build refuses the multi-label send its plan may dispatch: the port would
+	// refuse it only after the user's Confirm.
+	test("where the wallet seals each send, a build refusing the multi-label send alone closes the panel's Send with that refusal", async () => {
+		if (PIN_POLICY === undefined) throw new Error("this build bundles the discovery pin")
+		const pin = { ...PIN_POLICY, refused: { ...PIN_POLICY.refused, transferLabels: "UNSIGNED_OUTPUTS" as const } }
+		const app = renderApp({ build: { pin, claimS1: true } })
+		await connectAztec(app.user)
+		await screen.findAllByTestId("label-row")
+		const send = screen.getByRole("button", { name: "Send" })
+		await waitFor(() => expect(reasonOf(send)).toBe(pageMessageOf("UNSIGNED_OUTPUTS", pageOffers(app.source.deployment))))
+		expect(isDisabled(send)).toBe(true)
 	})
 
 	// Fails if a page whose pin leaves no way into a public balance offers a payment request nothing on it can pay.

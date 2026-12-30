@@ -20,10 +20,11 @@ The suite is RFC 9180 base mode with DHKEM(P-256, HKDF-SHA256), HKDF-SHA256 and 
 ## Request length
 
 `sealRequest` seals its plaintext byte for byte, and a sealed request is 81 bytes longer (`enc` and the tag). The
-page's `sealForEnclave` (`@pp/bridge-core/validity-request`) and the test wallet's seals pad every `signValidity`
+page's `sealForEnclave` (`@pp/bridge-core/validity-request`) and the test wallet's seal pad every `signValidity`
 request with `padValidityRequest` first, so the host in front of the enclave learns a request's bucket, not its
-length. The enclave's `sign-validity.test.ts` signs a padded request and pins the last bucket to its cap. At the
-floor a request is about 350 KB on the wire: 262,225 bytes sealed, then base64.
+length. The padding hides nothing else: that host still sees each request's network address, time and order, which
+the repository's README states as a limit. The enclave's `sign-validity.test.ts` signs a padded request and pins
+the last bucket to its cap. At the floor a request is about 350 KB on the wire: 262,225 bytes sealed, then base64.
 
 The requests of the policy recordings (`@pp/tee-policy/fixtures`), measured as JSON on the local stack:
 

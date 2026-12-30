@@ -64,6 +64,8 @@ let ragequitDeps: Record<string, unknown> | null = null
 let feedDeps: Record<string, unknown> | null = null
 /** Each record feed built, as the calls made of it, in order. */
 const feeds: string[][] = []
+/** What the loaded requests were asked, in order. */
+const requestCalls: string[] = []
 /** The session chunk's claims sealer, which the sealed send must be handed. */
 const claimsSealer = { watch: { subscribe: () => () => {} }, enclave: { link: async () => ({}) } }
 /** The allow list's own progress callback, and its answer to a Check again. */
@@ -98,6 +100,7 @@ const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> 
 				}),
 				transferBatch: async (_from: unknown, a: unknown) => {
 					batchSeen = structuredClone(a)
+					sendCalls.push("token batch")
 					return { status: "success" }
 				},
 				transferPrivate: async () => sendCalls.push("token sends") && { status: "success" },
@@ -106,7 +109,13 @@ const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> 
 	},
 	requests: {
 		path: "./requests",
-		module: { stackRequests: () => ({ requestCodes: async () => [], requestStatus: async () => ({ status: "waiting" }) }) },
+		module: {
+			stackRequests: () => ({
+				requestCodes: async () => requestCalls.push("codes") && [],
+				requestStatus: async () => requestCalls.push("status") && { status: "waiting" },
+				forgetRequestStatuses: () => requestCalls.push("forget"),
+			}),
+		},
 	},
 	session: {
 		path: "./session",
@@ -133,6 +142,7 @@ const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> 
 				sealedDeps = d
 				return {
 					transferPrivate: async () => sendCalls.push("sealed") && { status: "success" },
+					transferBatch: async () => sendCalls.push("sealed batch") && { status: "success" },
 					forget: () => sendCalls.push("forget"),
 				}
 			},
@@ -187,6 +197,7 @@ beforeEach(() => {
 	allowProgress = null
 	allowCalls.length = 0
 	exitCalls.length = 0
+	requestCalls.length = 0
 	sendCalls.length = 0
 	sealedDeps = null
 	ragequitDeps = null
@@ -376,15 +387,20 @@ test.each(["ragequitSeed", "sendSeed"] as const)(
 // without it reads the ASP's record, or one with it has no background read for its send to take, reads another bot, or
 // hands its send anything but the last record its one feed read, as a send that reads the bot itself.
 test.each([
-	{ s1: true, sent: ["sealed", "forget"] },
-	{ s1: false, sent: ["token sends"] },
-])("a build whose claims publish an S1: $s1; its private send and drops reach $sent", async ({ s1, sent }) => {
+	{ s1: true, sent: ["sealed", "sealed batch", "forget"] },
+	{ s1: false, sent: ["token sends", "token batch"] },
+])("a build whose claims publish an S1: $s1; its private sends and drops reach $sent", async ({ s1, sent }) => {
 	mocked.claimsPublishS1 = s1
 	const source = await (await import("./index")).loadSource()
 	const on = { epoch: 1, handoff: () => {}, live: () => true }
 	await expect(source.aztec.transferPrivate(OWNER, { to: OWNER, amount: 1n, label: 1n }, on)).resolves.toMatchObject({
 		status: "success",
 	})
+	const sends = [
+		{ label: 1n, amount: 1n },
+		{ label: 2n, amount: 1n },
+	]
+	await expect(source.aztec.transferBatch(OWNER, { to: OWNER, sends }, on)).resolves.toMatchObject({ status: "success" })
 	source.sendSeed?.forget()
 	expect(sendCalls).toEqual(sent)
 	if (s1) {
@@ -424,6 +440,17 @@ test("an exits read asked for before a forget that comes while the exits load is
 	await source.exits.status({} as never)
 	source.exits.forget()
 	expect(exitCalls).toEqual(["tickets", "forget", "status", "forget"])
+})
+
+test("a request read asked for before a forget that comes while the requests load is forgotten once it starts", async () => {
+	const source = await (await import("./index")).loadSource()
+	const read = source.aztec.requestCodes(OWNER)
+	source.receipts.forgetRequestStatuses()
+	await expect(read).resolves.toEqual([])
+	expect(requestCalls).toEqual(["codes", "forget"])
+	await source.receipts.requestStatus(1n)
+	source.receipts.forgetRequestStatuses()
+	expect(requestCalls).toEqual(["codes", "forget", "status", "forget"])
 })
 
 test("the adapters see the connection's wallet only once the connector holds one", async () => {

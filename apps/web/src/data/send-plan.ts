@@ -40,8 +40,17 @@ export interface SendLimits {
 	rule?: PlanRule
 }
 
-/** `sealed`: a send whose wallet seals each transaction's one `transfer_private`, so one label per transaction. */
+/**
+ * `sealed`: a send whose wallet builds and seals each transaction, `transfer_private` from one label or
+ * `transfer_private_labels` from several, up to `MAX_SEALED_LABELS`.
+ */
 export type PlanRule = "send" | "sealed" | "exit"
+
+/**
+ * Labels one sealed transaction pays from: at most the wallet intent's `MAX_SEND_LABELS`, which a test pins, since the
+ * page bundle must not load the wallet schema's Aztec imports. A slower proof needs only a lower value here.
+ */
+export const MAX_SEALED_LABELS = 8
 
 export interface SendPlan<R> {
 	/** One entry per transaction, each its label sends in order. */
@@ -158,7 +167,7 @@ export function payEvenShares(caps: readonly bigint[], amount: bigint): bigint[]
  */
 const RULES: Record<PlanRule, { fits(parts: readonly PartShape[]): boolean; split(caps: readonly bigint[], amount: bigint): bigint[] }> = {
 	send: { fits: fitsOneTx, split: payLargestFirst },
-	sealed: { fits: (parts) => parts.length === 1 && fitsOneTx(parts), split: payLargestFirst },
+	sealed: { fits: (parts) => parts.length <= MAX_SEALED_LABELS && fitsOneTx(parts), split: payLargestFirst },
 	exit: { fits: exitFits, split: payEvenShares },
 }
 
