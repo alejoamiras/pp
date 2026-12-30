@@ -112,9 +112,9 @@ grant without them closes every token action. A wallet that cannot be pinned sto
 preflight, after its own checks, and again at the spend, before anything is spent; a read the pin failed shows the pin's
 words in place of what an earlier read showed, and is not read again on its own. A spend whose notes no S1 covers (an
 unshield) would leave notes the wallet never shows, so it is closed before any wallet
-request, with the reason in words, and so are both withdrawals to Ethereum, since of the hub's exits only
-the ragequit goes out through the enclave here; the connect request leaves them all out. A private send, from
-one label or from several in one transaction, publishes an S1, and stays open (below). That leaves nothing on the page that funds a public balance, which is
+request, with the reason in words, and so is the withdrawal from the public balance, which spends such notes too;
+the connect request leaves them out. A private send, from one label or from several in one transaction, and a
+withdrawal from a label, from one label or two in one transaction, publish an S1, and stay open (below). That leaves nothing on the page that funds a public balance, which is
 what pays a payment request, so Request a payment is closed the same way. The pin is per token address, which a restarted local stack derives
 anew, so a restart never meets an earlier pin. Every other build bundles `discovery-pin.stub.ts`, which
 pins nothing and closes nothing.
@@ -153,6 +153,15 @@ that record, checks the record again itself, and seals the validity request (`se
 page checks and sends it as it does a ragequit. The S1 dates the transaction out ten minutes after its anchor,
 which the preview says before the wallet asks; a send the node lists no deadline for is held until that time.
 Every other build bundles `screened-s1.stub.ts`, and its send goes out through the token sends.
+
+The same build's withdrawal from a label goes out through the enclave too (`#screened-exit-s1`), one label or two to
+a transaction while their total fits the token's amounts, so each transaction leaves one ticket. The wallet builds the
+hub's sponsored `exit_private`, or `exit_private_pair` for two labels, for the page's `screened-exit` intent under the
+last record read, checked as a send's, and the page checks and sends it as it does a ragequit. Its review says the
+transaction's window, that a second withdrawal from other notes pays the payee again while the first may still land,
+so its payee is worth a look on Exits first, and that each ticket is collected once Ethereum has finalized its
+epoch's proof. Every other build bundles `screened-exit-s1.stub.ts`, and its withdrawal goes out through the
+withdraw adapter.
 
 A stack build whose target carries a deposit (the local stack, and the own pool on testnet when its
 deployment file bounds its mock ASP) offers Mint and deposit to a registered owner: one dialog that
