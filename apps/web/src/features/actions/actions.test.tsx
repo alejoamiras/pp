@@ -26,7 +26,7 @@ import { signerReason } from "../bridge/SignerStop"
 import { CHECKED_HUB } from "../../data/adapters/checked-hub"
 import { exitDone } from "./ExitDialogs"
 import type { HomeAction } from "../balances/AztecPanel"
-import { heldNames, PAYEE_HINT, SPEND_WINDOW_LINE, UNREAD, unshieldDone } from "./shared"
+import { heldNames, PAYEE_HINT, REPEAT_SEND_LINE, SPEND_WINDOW_LINE, UNREAD, unshieldDone } from "./shared"
 
 afterEach(cleanup)
 
@@ -298,16 +298,49 @@ describe("the action dialogs", () => {
 		expect(live?.()).toBe(false)
 	})
 
-	// Fails if the label's own Send stays open, or says nothing, while the page's verdict on the enclave signer stands: the
-	// panel's button closes, but a dialog opened before the verdict would still ask the wallet to seal and the signer to sign.
-	test("an open label Send closes with the signer's reason and its notice while the verdict stands, and reopens after", async () => {
+	// Fails if the label's own Send or Withdraw stays open, or says nothing, while the page's verdict on the enclave signer
+	// stands: the panel's button closes, but a dialog opened before the verdict would still ask the wallet to seal and the
+	// signer to sign.
+	test.each([
+		[
+			"Send",
+			async (app: ReturnType<typeof renderApp>) => {
+				const dialog = await openDialog(app, LABELS.active, "Send from this label")
+				await app.user.type(dialog.getByLabelText(/Amount/), "5")
+				await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
+				return { dialog, send: () => dialog.getByRole("button", { name: "Send" }) }
+			},
+		],
+		[
+			"Withdraw",
+			async (app: ReturnType<typeof renderApp>) => {
+				const dialog = await openDialog(app, LABELS.active, "Withdraw to Ethereum")
+				await app.user.type(dialog.getByLabelText(/Amount/), "5")
+				await app.user.clear(dialog.getByLabelText("Payee on Ethereum"))
+				await app.user.type(dialog.getByLabelText("Payee on Ethereum"), ACCOUNTS.sender)
+				await app.user.click(await dialog.findByRole("button", { name: "Review" }))
+				const review = within(await dialog.findByTestId("exit-review"))
+				return { dialog, send: () => review.getByRole("button", { name: "Withdraw to Ethereum" }) }
+			},
+		],
+		[
+			"Withdraw across labels",
+			async (app: ReturnType<typeof renderApp>) => {
+				await app.user.click(within(screen.getByTestId("labels-actions")).getByRole("button", { name: "Withdraw to Ethereum" }))
+				const dialog = within(await screen.findByTestId("action-dialog"))
+				await app.user.type(await dialog.findByLabelText(/Amount/), "5")
+				await app.user.clear(dialog.getByLabelText("Payee on Ethereum"))
+				await app.user.type(dialog.getByLabelText("Payee on Ethereum"), ACCOUNTS.sender)
+				await app.user.click(await dialog.findByRole("button", { name: "Review" }))
+				const review = within(await dialog.findByTestId("exit-review"))
+				return { dialog, send: () => review.getByRole("button", { name: "Withdraw to Ethereum" }) }
+			},
+		],
+	])("an open label %s closes with the signer's reason and its notice while the verdict stands, and reopens after", async (_, start) => {
 		const app = renderApp({ build: { checkedHub: CHECKED_HUB, claimS1: true, signer: true } })
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
-		const dialog = await openDialog(app, LABELS.active, "Send from this label")
-		await app.user.type(dialog.getByLabelText(/Amount/), "5")
-		await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
-		const send = () => dialog.getByRole("button", { name: "Send" })
+		const { dialog, send } = await start(app)
 		await waitFor(() => expect(disabled(send())).toBe(false))
 		app.control.failSigner("SIGNER_UNREACHABLE")
 		await act(async () => app.source.signer?.check())
@@ -334,6 +367,18 @@ describe("the action dialogs", () => {
 			},
 		],
 		[
+			"the label's Withdraw",
+			async (app: ReturnType<typeof renderApp>) => {
+				const dialog = await openDialog(app, LABELS.active, "Withdraw to Ethereum")
+				await app.user.type(dialog.getByLabelText(/Amount/), "5")
+				await app.user.clear(dialog.getByLabelText("Payee on Ethereum"))
+				await app.user.type(dialog.getByLabelText("Payee on Ethereum"), ACCOUNTS.sender)
+				await app.user.click(await dialog.findByRole("button", { name: "Review" }))
+				await app.user.click(within(await dialog.findByTestId("exit-review")).getByRole("button", { name: "Withdraw to Ethereum" }))
+				return dialog
+			},
+		],
+		[
 			"the ragequit",
 			async (app: ReturnType<typeof renderApp>) => {
 				const dialog = await openDialog(app, LABELS.active, /Leave to Ethereum/)
@@ -355,7 +400,12 @@ describe("the action dialogs", () => {
 			build: { checkedHub: CHECKED_HUB, claimS1: true },
 			patch: (s) => ({
 				...s,
-				aztec: { ...s.aztec, transferPrivate: (_f, _a, on) => parked(on), ragequit: (_f, _a, on) => parked(on) },
+				aztec: {
+					...s.aztec,
+					transferPrivate: (_f, _a, on) => parked(on),
+					exitPrivate: (_f, _a, on) => parked(on),
+					ragequit: (_f, _a, on) => parked(on),
+				},
 			}),
 		})
 		await connectAztec(app.user)
@@ -520,8 +570,8 @@ describe("the action dialogs", () => {
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
 		const dialog = await openDialog(app, LABELS.active, "Send from this label")
-		// No S1 dates this build's send out.
-		expect(dialog.queryByText(SPEND_WINDOW_LINE)).toBeNull()
+		// No S1 dates this build's send out, and no seal leaves the repeat to the wallet's record.
+		expect([dialog.queryByText(SPEND_WINDOW_LINE), dialog.queryByText(REPEAT_SEND_LINE)]).toEqual([null, null])
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		const to = dialog.getByLabelText("Recipient on Aztec")
 		for (const bad of [0n, 3n]) {
@@ -576,6 +626,7 @@ describe("the action dialogs", () => {
 		await screen.findAllByTestId("label-row")
 		const dialog = await openDialog(app, LABELS.active, "Send from this label")
 		dialog.getByText(SPEND_WINDOW_LINE)
+		dialog.getByText(REPEAT_SEND_LINE)
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
 		await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
 		await app.user.click(dialog.getByRole("button", { name: "Send" }))

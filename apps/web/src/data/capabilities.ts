@@ -25,14 +25,22 @@ export interface CapabilityTargets {
 	readonly claimS1?: boolean
 	/** The hub is checked, so the token's discovery stores a protected output only under an S1: the actions refused for it. */
 	readonly checkedHub?: CheckedHubPolicy
-	/** The build bundles no exit co-signer, so no exit could settle: each is refused before any wallet request. */
+	/**
+	 * The build bundles no exit co-signer, so nothing it sends could leave to Ethereum: it reads only, and refuses every
+	 * send before any wallet request.
+	 */
 	readonly noExitCosigner?: true
 }
 
 /** Why the build refuses an action before any wallet request: its checked hub, or no exit co-signer. */
 export type BuildRefusal = BuildCode
 
-const BUILD_REFUSALS: Record<BuildRefusal, true> = { EXITS_UNAVAILABLE: true, UNSIGNED_OUTPUTS: true, REQUESTS_UNPAYABLE: true }
+const BUILD_REFUSALS: Record<BuildRefusal, true> = {
+	READ_ONLY: true,
+	EXITS_UNAVAILABLE: true,
+	UNSIGNED_OUTPUTS: true,
+	REQUESTS_UNPAYABLE: true,
+}
 
 /** Whether `code` is a refusal of the build's own, which no grant changes. */
 export const isBuildRefusal = (code: string): code is BuildRefusal => Object.hasOwn(BUILD_REFUSALS, code)
@@ -57,18 +65,23 @@ export interface DataScope {
 	privateEvents: { contracts: AztecAddress[] }
 }
 
-type BaseCapabilities = [
-	{ type: "accounts"; canGet: true; canCreateAuthWit: false },
-	{ type: "contracts"; contracts: AztecAddress[]; canRegister: true; canGetMetadata: true },
-	{ type: "simulation"; transactions: { scope: FunctionScope[] }; utilities: { scope: FunctionScope[] } },
-	{ type: "transaction"; scope: FunctionScope[] },
-]
+export interface TransactionScope {
+	type: "transaction"
+	scope: FunctionScope[]
+}
+
+export type Capability =
+	| { type: "accounts"; canGet: true; canCreateAuthWit: false }
+	| { type: "contracts"; contracts: AztecAddress[]; canRegister: true; canGetMetadata: true }
+	| { type: "simulation"; transactions: { scope: FunctionScope[] }; utilities: { scope: FunctionScope[] } }
+	| TransactionScope
+	| DataScope
 
 export interface Manifest {
 	version: "1.0"
 	metadata: { name: "pp"; version: string }
-	/** `data` only from a stage with a private-event read. */
-	capabilities: BaseCapabilities | [...BaseCapabilities, DataScope]
+	/** `transaction` only where the build sends, `data` only from a stage with a private-event read. */
+	capabilities: Capability[]
 }
 
 /** Everything the app does on Aztec; dispatch refuses an action whose scopes were not all granted. */
@@ -140,10 +153,26 @@ const SPONSOR = "sponsor_unconditionally"
 const EMIT_S1 = "emit_validity"
 
 /** The sends whose transaction publishes an S1 where claims publish one. */
-const WITH_S1: ReadonlySet<AztecAction> = new Set(["claim", "ragequit", "transferPrivate", "transferLabels"])
+const WITH_S1: ReadonlySet<AztecAction> = new Set([
+	"claim",
+	"ragequit",
+	"transferPrivate",
+	"transferLabels",
+	"exitPrivate",
+	"exitPrivatePair",
+])
 
-/** The private sends a checked hub lets out only where the wallet seals them, which needs claims that publish an S1. */
-const SEALED_SENDS: ReadonlySet<AztecAction> = new Set(["transferPrivate", "transferLabels"])
+/**
+ * The spends a checked hub lets out only where the wallet seals them, which needs claims that publish an S1, each with the
+ * refusal it reads as elsewhere: a private send's outputs would never show, and a private exit would find no
+ * co-signature at its collect.
+ */
+const SEALED_SPENDS: ReadonlyMap<AztecAction, BuildRefusal> = new Map([
+	["transferPrivate", "UNSIGNED_OUTPUTS"],
+	["transferLabels", "UNSIGNED_OUTPUTS"],
+	["exitPrivate", "EXITS_UNAVAILABLE"],
+	["exitPrivatePair", "EXITS_UNAVAILABLE"],
+])
 
 /** The token calls `action`'s send adds beside its own: `emit_validity` for one of `WITH_S1` where claims publish an S1. */
 const ridersOf = (action: AztecAction, t: CapabilityTargets): FunctionScope[] =>
@@ -151,27 +180,33 @@ const ridersOf = (action: AztecAction, t: CapabilityTargets): FunctionScope[] =>
 
 export const inStage = (action: AztecAction, stage: Stage): boolean => STAGE_ORDER[ACTIONS[action].stage] <= STAGE_ORDER[stage]
 
-const EXITS: ReadonlySet<AztecAction> = new Set(["ragequit", "exitPublic", "exitPrivate", "exitPrivatePair"])
-
 /**
- * Why the build refuses `action` outright, whatever the wallet grants; `undefined` when it does not. A checked hub lets
- * a private send out only where the wallet seals it, which needs claims that publish an S1.
+ * Why the build refuses `action` outright, whatever the wallet grants; `undefined` when it does not. Without an exit
+ * co-signer it refuses every send. A checked hub lets a private send or a private exit out only where the wallet seals it,
+ * which needs claims that publish an S1.
  */
 export const buildRefusal = (
 	action: AztecAction,
 	t: Pick<CapabilityTargets, "checkedHub" | "noExitCosigner" | "claimS1">,
 ): BuildRefusal | undefined =>
+	(t.noExitCosigner && ACTIONS[action].kind === "send" ? "READ_ONLY" : undefined) ??
 	t.checkedHub?.refused[action] ??
-	(SEALED_SENDS.has(action) && t.checkedHub && t.claimS1 !== true ? "UNSIGNED_OUTPUTS" : undefined) ??
-	(t.noExitCosigner && EXITS.has(action) ? "EXITS_UNAVAILABLE" : undefined)
+	(t.checkedHub && t.claimS1 !== true ? SEALED_SPENDS.get(action) : undefined)
 
 /**
- * Which spends a label's allow-list state opens the build offers: a checked hub refuses Unshield, and Send unless the
- * wallet seals it under the ASP's signed record.
+ * Whether the build only reads: one without an exit co-signer could let no money out, so it takes none in. It refuses
+ * every send (`buildRefusal`), and with them the bridge's claim, which closes the bridge itself, and the pool deposit.
+ */
+export const readsOnly = (t: Pick<CapabilityTargets, "noExitCosigner">): boolean => t.noExitCosigner === true
+
+/**
+ * Which spends a label's allow-list state opens the build offers: a checked hub refuses Unshield, and Send and the private
+ * withdrawal unless the wallet seals them under the ASP's signed record.
  */
 export const labelSpendsOf = (t: Pick<CapabilityTargets, "checkedHub" | "noExitCosigner" | "claimS1">): LabelSpends => ({
 	send: buildRefusal("transferPrivate", t) === undefined,
 	unshield: buildRefusal("unshield", t) === undefined,
+	exit: offersPrivateExits(t),
 })
 
 /**
@@ -182,12 +217,17 @@ export const sendNeedsSpendWallet = (t: Pick<CapabilityTargets, "claimS1" | "che
 	t.claimS1 === true && labelSpendsOf(t).send
 
 /** What the build's page offers of the actions its sentences name (`pageMessageOf`). */
-export const pageOffers = (t: Pick<CapabilityTargets, "checkedHub" | "noExitCosigner" | "claimS1">): PageOffers => ({
-	exits: offersExits(t),
-	ragequit: offersRagequit(t),
-	...labelSpendsOf(t),
-	requests: buildRefusal("openRequest", t) === undefined,
-})
+export function pageOffers(t: Pick<CapabilityTargets, "checkedHub" | "noExitCosigner" | "claimS1">): PageOffers {
+	const { send, unshield, exit } = labelSpendsOf(t)
+	return {
+		exits: offersExits(t),
+		privateExits: exit,
+		ragequit: offersRagequit(t),
+		send,
+		unshield,
+		requests: buildRefusal("openRequest", t) === undefined,
+	}
+}
 
 /**
  * What the grant must allow for `action`'s button to open, first refusal first: its own action, and for Request a
@@ -197,11 +237,26 @@ export const grantNeeds = (action: AztecAction): readonly AztecAction[] =>
 	action === "openRequest" ? ["openRequest", "requestCodes"] : [action]
 
 /**
- * Whether the build offers the withdrawals, public and private: refused together, by its checked hub or for want of an
- * exit co-signer, never one by one. The ragequit is `offersRagequit`'s.
+ * Whether the build offers the withdrawal from a public balance, and with it, where the hub is unchecked, the private
+ * ones: without an exit co-signer it refuses every exit, and a checked hub refuses this one alone (`offersPrivateExits`). The
+ * ragequit is `offersRagequit`'s.
  */
 export const offersExits = (t: Pick<CapabilityTargets, "checkedHub" | "noExitCosigner">): boolean =>
 	buildRefusal("exitPublic", t) === undefined
+
+/**
+ * Whether the build offers the private withdrawals from a label, one label or a pair: a checked hub lets them out only where
+ * the wallet seals them, as a private send.
+ */
+export const offersPrivateExits = (t: Pick<CapabilityTargets, "checkedHub" | "noExitCosigner" | "claimS1">): boolean =>
+	buildRefusal("exitPrivate", t) === undefined
+
+/**
+ * Whether the build's private withdrawals go out only through a wallet that builds and seals each (`sealSpendRequest`):
+ * where its claims publish an S1.
+ */
+export const exitNeedsSpendWallet = (t: Pick<CapabilityTargets, "claimS1" | "checkedHub" | "noExitCosigner">): boolean =>
+	t.claimS1 === true && offersPrivateExits(t)
 
 /** Whether the build offers the ragequit: a checked hub that refuses the withdrawals can still let it through. */
 export const offersRagequit = (t: Pick<CapabilityTargets, "checkedHub" | "noExitCosigner">): boolean =>
@@ -215,7 +270,8 @@ export const ragequitNeedsSpendWallet = (t: Pick<CapabilityTargets, "claimS1" | 
 	t.claimS1 === true && offersRagequit(t)
 
 /** Whether the build collects exits on Ethereum: wherever it offers one, since every exit it offers settles there. */
-export const offersCollect = (t: Pick<CapabilityTargets, "checkedHub" | "noExitCosigner">): boolean => offersExits(t) || offersRagequit(t)
+export const offersCollect = (t: Pick<CapabilityTargets, "checkedHub" | "noExitCosigner" | "claimS1">): boolean =>
+	offersExits(t) || offersPrivateExits(t) || offersRagequit(t)
 
 /**
  * Whether the build's collects wait until Ethereum has finalized each exit's proof: where its claims publish an S1, its
@@ -253,35 +309,41 @@ const inBucket = (bucket: ScopeBucket, kind: ActionSpec["kind"]): boolean =>
 
 function scopesIn(bucket: ScopeBucket, stage: Stage, t: CapabilityTargets): FunctionScope[] {
 	const out: FunctionScope[] = []
+	let sends = false
 	// The build refuses some actions outright, so it never asks for them.
 	for (const a of actionsOf(stage).filter((a) => buildRefusal(a, t) === undefined)) {
 		const { contract, fn, kind } = ACTIONS[a]
 		if (!inBucket(bucket, kind)) continue
 		out.push({ contract: t[contract], function: fn })
 		// A rider two sends share is asked for once.
-		if (kind === "send")
+		if (kind === "send") {
+			sends = true
 			out.push(...ridersOf(a, t).filter((r) => !out.some((s) => s.contract === r.contract && s.function === r.function)))
+		}
 	}
-	if (bucket !== "simulation.utilities") out.push({ contract: t.sponsoredFpc, function: SPONSOR })
+	// The sponsor rides in each send, so a build that asks for none asks for it neither.
+	if (bucket !== "simulation.utilities" && sends) out.push({ contract: t.sponsoredFpc, function: SPONSOR })
 	return out
 }
 
 /** The request a wallet sees at connect for `stage`. */
 export function stageManifest(stage: Stage, t: CapabilityTargets): Manifest {
-	const base: BaseCapabilities = [
-		{ type: "accounts", canGet: true, canCreateAuthWit: false },
-		{ type: "contracts", contracts: [t.hub, t.token], canRegister: true, canGetMetadata: true },
-		{
-			type: "simulation",
-			transactions: { scope: scopesIn("simulation.transactions", stage, t) },
-			utilities: { scope: scopesIn("simulation.utilities", stage, t) },
-		},
-		{ type: "transaction", scope: scopesIn("transaction", stage, t) },
-	]
+	const sends = scopesIn("transaction", stage, t)
 	const events = [...new Set(actionsOf(stage).flatMap((a) => requiredEvents(a, t)))]
 	return {
 		version: "1.0",
 		metadata: { name: "pp", version: "0.1.0" },
-		capabilities: events.length === 0 ? base : [...base, { type: "data", privateEvents: { contracts: events } }],
+		capabilities: [
+			{ type: "accounts", canGet: true, canCreateAuthWit: false },
+			{ type: "contracts", contracts: [t.hub, t.token], canRegister: true, canGetMetadata: true },
+			{
+				type: "simulation",
+				transactions: { scope: scopesIn("simulation.transactions", stage, t) },
+				utilities: { scope: scopesIn("simulation.utilities", stage, t) },
+			},
+			// A build that sends nothing asks for no transaction at all: what an empty scope allows is the wallet's reading.
+			...(sends.length === 0 ? [] : [{ type: "transaction", scope: sends } as const]),
+			...(events.length === 0 ? [] : [{ type: "data", privateEvents: { contracts: events } } as const]),
+		],
 	}
 }

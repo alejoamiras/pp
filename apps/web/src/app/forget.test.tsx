@@ -15,9 +15,9 @@ import type { SendHooks } from "./useTx"
 afterEach(cleanup)
 
 const account = (byte: string) => `0x${byte.repeat(32)}` as AztecAddress
-const [EXPIRING, HELD, LANDS, WAITS] = [ACCOUNTS.aztec, account("2d"), account("3e"), account("4f")]
+const [EXPIRING, HELD, LANDS, WAITS, EXITS] = [ACCOUNTS.aztec, account("2d"), account("3e"), account("4f"), account("5a")]
 const hash = (byte: string): Hex => `0x${byte.repeat(32)}`
-const [TX_EXPIRES, TX_HELD, TX_LANDS, TX_WAITS] = [hash("ab"), hash("ac"), hash("ad"), hash("ae")]
+const [TX_EXPIRES, TX_HELD, TX_LANDS, TX_WAITS, TX_EXIT] = [hash("ab"), hash("ac"), hash("ad"), hash("ae"), hash("af")]
 const L1_TX: Hash = `0x${"cd".repeat(32)}`
 const L1_TX_2: Hash = `0x${"ce".repeat(32)}`
 const SLOT = 72
@@ -84,7 +84,7 @@ const SEND = { amount: 5n, changes: [] }
 
 // The request statuses' own forget, and the late scans it ends, are tested in `request-status.test.ts`, under node:
 // bb.js does not hash under jsdom.
-test("Forget this device drops failed collects, left-out turns, notices and request statuses; held sends, revert waits and a collect in flight stay", async () => {
+test("Forget this device drops failed collects, left-out turns, notices and request statuses; held sends and withdrawals, revert waits and a collect in flight stay", async () => {
 	const { at, source } = mount()
 	await act(async () => {
 		await at.app.collecting.run("failed", async () => ({ code: "REVERTED", txHash: L1_TX }))
@@ -95,6 +95,7 @@ test("Forget this device drops failed collects, left-out turns, notices and requ
 	await act(async () => {
 		await at.app.tx.run("transferPrivate", EXPIRING, unanswered(TX_EXPIRES, EXPIRES), { ...SEND, recipient: HELD })
 		await at.app.tx.run("transferPrivate", HELD, unanswered(TX_HELD), { ...SEND, recipient: EXPIRING })
+		await at.app.tx.run("exitPrivate", EXITS, unanswered(TX_EXIT), SEND)
 		await at.app.tx.run("unshield", LANDS, reverted(TX_LANDS, FINALIZED), SEND)
 		// A payment, since the unshield's revert closes unshields for every account until it ends.
 		await at.app.tx.run("payRequest", WAITS, reverted(TX_WAITS, 1_000_000), SEND)
@@ -104,9 +105,14 @@ test("Forget this device drops failed collects, left-out turns, notices and requ
 	})
 	// The revert at the finalized tip read included: it lands, and no dialog watches it, so it leaves a notice.
 	await waitFor(() => expect(at.app.tx.notices.map((n) => n.txHash)).toEqual([TX_LANDS]))
-	const kept = () => [at.app.tx.blocked("transferPrivate", HELD), at.app.tx.blocked("payRequest", WAITS), at.app.collecting.has("flying")]
+	const kept = () => [
+		at.app.tx.blocked("transferPrivate", HELD),
+		at.app.tx.blocked("exitPrivate", EXITS),
+		at.app.tx.blocked("payRequest", WAITS),
+		at.app.collecting.has("flying"),
+	]
 	expect([at.app.collecting.failure("failed")?.txHash, at.app.leftOut.turn("left"), at.app.tx.expired.length]).toEqual([L1_TX, 0, 1])
-	expect(kept()).toEqual(["TX_UNSETTLED", "WAIT_PAYMENT", true])
+	expect(kept()).toEqual(["TX_UNSETTLED", "TX_UNSETTLED", "WAIT_PAYMENT", true])
 
 	const era = at.app.leftOut.era()
 	await act(() => at.app.forget())
@@ -116,7 +122,7 @@ test("Forget this device drops failed collects, left-out turns, notices and requ
 		[],
 		[],
 	])
-	expect(kept()).toEqual(["TX_UNSETTLED", "WAIT_PAYMENT", true])
+	expect(kept()).toEqual(["TX_UNSETTLED", "TX_UNSETTLED", "WAIT_PAYMENT", true])
 	expect(source.receipts.forgetRequestStatuses).toHaveBeenCalledOnce()
 
 	// A collect, and a Collect all's marks, that end after the Forget keep nothing; the collect frees its key.
@@ -141,16 +147,16 @@ function seedHold(): SeedHold {
 	}
 }
 
-test("Forget this device ends every sealed send's and ragequit's attempt before it awaits anything", async () => {
-	const { at, source } = mount((s) => ({ ...s, sendSeed: seedHold(), ragequitSeed: seedHold() }))
-	const live = [source.sendSeed?.attempt(), source.ragequitSeed?.attempt()]
+test("Forget this device ends every sealed send's, withdrawal's and ragequit's attempt before it awaits anything", async () => {
+	const { at, source } = mount((s) => ({ ...s, sendSeed: seedHold(), exitSeed: seedHold(), ragequitSeed: seedHold() }))
+	const live = [source.sendSeed?.attempt(), source.exitSeed?.attempt(), source.ragequitSeed?.attempt()]
 	let seen: (boolean | undefined)[] = []
 	await act(async () => {
 		const forgetting = at.app.forget()
 		seen = live.map((l) => l?.())
 		await forgetting
 	})
-	expect(seen).toEqual([false, false])
+	expect(seen).toEqual([false, false, false])
 })
 
 const DISCONNECT_FAILED = new Error("the wallet did not answer the disconnect")

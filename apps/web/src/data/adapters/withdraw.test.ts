@@ -16,7 +16,7 @@ import { withRoot } from "../../test-utils/record"
 import { kitNotMember } from "../../test-utils/wallet-errors"
 import { stageManifest } from "../capabilities"
 import { NothingSent } from "../errors"
-import type { AllowListPort, AztecSendHooks } from "../ports"
+import type { AllowListPort, IntentHooks } from "../ports"
 import type { AztecAddress, LabelCheck, LabelPath } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
 import { parseGrant } from "../wallet/grant"
@@ -146,7 +146,7 @@ function rig(check: LabelCheck = ACTIVE, wrong?: Exit) {
 	return { wallet, allowList, client, notes, publicBalance, port }
 }
 
-const on = (handoff = vi.fn()): AztecSendHooks & { handoff: ReturnType<typeof vi.fn> } => ({ epoch: 3, handoff })
+const on = (handoff = vi.fn()): IntentHooks & { handoff: ReturnType<typeof vi.fn> } => ({ epoch: 3, handoff, live: () => true })
 const confirmed = { payee: PAYEE, amount: 5n, label: 77n } as const
 const sentPayload = (r: ReturnType<typeof rig>) => r.wallet.sendTx.mock.calls[0]?.[0] as ExecutionPayload
 const seedsOf = (p: ExecutionPayload) => p.capsules.map((c) => [c.contractAddress.toString(), c.storageSlot.toString()])

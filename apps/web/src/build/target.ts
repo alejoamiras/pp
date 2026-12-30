@@ -233,6 +233,10 @@ export const ragequitS1Module = (t: Pick<PublicTarget, "stack">): string =>
 export const screenedS1Module = (t: Pick<PublicTarget, "stack">): string =>
 	t.stack?.manifest.bridge.signer ? "screened-s1.ts" : "screened-s1.stub.ts"
 
+/** The file `#screened-exit-s1` names: the wallet seals a private withdrawal's request only where the page seals claims' S1s. */
+export const screenedExitS1Module = (t: Pick<PublicTarget, "stack">): string =>
+	t.stack?.manifest.bridge.signer ? "screened-exit-s1.ts" : "screened-exit-s1.stub.ts"
+
 /** The file `#checked-hub` names: the deployment's hub is checked only where the page seals claims' S1s. */
 export const checkedHubModule = (t: Pick<PublicTarget, "stack">): string =>
 	t.stack?.manifest.bridge.signer ? "checked-hub.ts" : "checked-hub.stub.ts"

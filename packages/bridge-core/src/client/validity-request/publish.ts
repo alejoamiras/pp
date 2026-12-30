@@ -13,6 +13,7 @@ import { checkValidity } from "@pp/tee-policy/validity"
 import type { Address, Hex, PublicClient } from "viem"
 import { labelledTokenArtifact } from "../../artifacts"
 import { callPayload } from "../payload"
+import { holdsLeaf } from "./anchor"
 import { fail } from "./errors"
 import { isLeafIndex, WORD } from "./ranges"
 import { type SignerLeaf, signerRegistration } from "./tee-registry"
@@ -156,12 +157,14 @@ function canonical(s1: ValidityV1): ValidityV1 | undefined {
 /**
  * Checks an S1 a payload carries (`validityFromCapsule`) against the request the wallet sealed: `s1Signer` verifies it,
  * and its key's address is `expectedTee`; the key's registration message on `teeRegistry`, read on L1, is the
- * `register_signer` leaf of that key for `request.core` at the index the S1 names; its body is the one the shared policy
- * signs for `request`. `s1` and `request` are copied before the first await.
+ * `register_signer` leaf of that key for `request.core` at the index the S1 names, and `request.anchor`'s L1→L2 tree
+ * holds it, so a recipient's wallet can find the key; its body is the one the shared policy signs for `request`. `s1` and
+ * `request` are copied before the first await.
  * @throws ValidityRequestError `S1_INVALID` for a record out of the wire format's ranges, a signature that does not
  *   verify, another signer, another leaf index or another body, or a request the policy refuses;
- *   `SIGNER_UNREGISTERED` for no message or one of another key or link; `NODE_INCONSISTENT` as `signerRegistration`;
- *   a failed L1 read throws as the reader does
+ *   `SIGNER_UNREGISTERED` for no message or one of another key or link; `SIGNER_NOT_IN_ANCHOR` for a registration at or
+ *   past the anchor tree's next leaf; `NODE_INCONSISTENT` as `signerRegistration`; a failed L1 read throws as the reader
+ *   does
  */
 export async function checkPublishedS1(
 	reader: Pick<PublicClient, "readContract">,
@@ -176,6 +179,7 @@ export async function checkPublishedS1(
 	if (typeof expectedTee !== "string" || signer.address !== expectedTee.toLowerCase()) return fail("S1_INVALID")
 	const checked = (await checkedFor(wire)) ?? fail("S1_INVALID")
 	const { index } = await signerRegistration(reader, teeRegistry, checked.request.core, signer)
+	if (!holdsLeaf(checked.request.anchor, index)) return fail("SIGNER_NOT_IN_ANCHOR")
 	if (index !== given.registrationLeafIndex || !sameBody(given, checked.body)) return fail("S1_INVALID")
 }
 

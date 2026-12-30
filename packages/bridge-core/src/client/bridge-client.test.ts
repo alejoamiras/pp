@@ -24,6 +24,7 @@ import {
 	VAULT,
 } from "../test/client-fakes"
 import { MULTICALL3_RUNTIME } from "../../scripts/sandbox/multicall3"
+import { parseStackManifest, type StackManifest, serializeStackManifest } from "../stack-manifest"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../artifacts"
 import { type BridgeClient, bridgeClientOver, type ClientIo, clientIo, createBridgeClient, l1Reader } from "./bridge-client"
 import type { WaitClaimableOptions } from "./claim"
@@ -95,6 +96,8 @@ type Setup = {
 	/** What `eth_getCode` answers at Multicall3's address; an Error makes the read fail, a promise holds it. Unset, the read fails. */
 	code?: Hex | Error | Promise<never>
 	cosigner?: ClientCosigner
+	/** The manifest's fields over `manifest()`'s, parsed as a reader parses them. */
+	manifest?: (m: StackManifest) => StackManifest
 }
 
 function setup(o: Setup = {}) {
@@ -103,7 +106,7 @@ function setup(o: Setup = {}) {
 	const readContract = vi.fn(async (q: { functionName: string }) =>
 		q.functionName in answers ? answers[q.functionName] : chain.reader.readContract(q as never),
 	)
-	const m = manifest()
+	const m = o.manifest ? parseStackManifest(JSON.parse(serializeStackManifest(o.manifest(manifest())))) : manifest()
 	if (o.token) m.bridge!.token = o.token
 	const created = { blockNumber: o.createdAt ?? 100n, removed: false }
 	const getLogs = vi.fn(async (q: { address: Address; fromBlock: bigint; toBlock: bigint }) =>
@@ -631,6 +634,26 @@ describe("createBridgeClient", () => {
 			code: "CHAIN_MISMATCH",
 		})
 		expect(t.node.getL1ToL2MessageIndex).not.toHaveBeenCalled()
+	})
+
+	const pin = {
+		teeRegistry: "0x00000000000000000000000000000000000000e4",
+		pcr0Hash: toHex(5n, { size: 32 }),
+		teeL2Recipient: toHex(6n, { size: 32 }),
+	} as const
+	it.each<[string, number, Partial<NonNullable<StackManifest["bridge"]>>]>([
+		["names a signer", 31337, { ...pin, signer: { url: "http://127.0.0.1:19004" } }],
+		["pins an enclave off chain 31337", 11155111, pin],
+		["leaves the pin out off chain 31337", 11155111, {}],
+	])("builds no public exit where the manifest %s, reading nothing, and still builds a private one", async (_, chainId, bridge) => {
+		const payee: Address = "0x000000000000000000000000000000000000bEEF"
+		const t = setup({ chainId, l1ChainId: chainId, manifest: (m) => ({ ...m, chainId, bridge: { ...m.bridge!, ...bridge } }) })
+		await expect(t.client.exitPublicPayload({ payee, amount: 1n })).rejects.toMatchObject({ code: "EXIT_WITHOUT_S1" })
+		expect([t.reader.getChainId, t.node.getNodeInfo].map((f) => f.mock.calls.length)).toEqual([0, 0])
+		// Its caller adds the S1 a private exit carries there.
+		const path = { index: 1, depth: 1, siblings: [5n, ...Array<bigint>(18).fill(0n)] }
+		const built = await t.client.exitPrivatePayload({ payee, amount: 1n, label: 3n, path })
+		expect(built.calls.map((c) => c.name)).toContain("exit_private")
 	})
 
 	it("refuses a public exit when the deployment check fails", async () => {

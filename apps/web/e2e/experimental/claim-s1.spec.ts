@@ -20,7 +20,7 @@ import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
 import { s1Signer } from "@pp/tee-policy/s1"
 import { DEV_ENCLAVE_KEY } from "@pp/tee-signer"
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
-import { messageOf, pageMessageOf } from "../../src/data/errors"
+import { pageMessageOf } from "../../src/data/errors"
 import { formatAmount, plainAmount } from "../../src/ui/format"
 import { approvedNote, seededStack } from "../stack"
 import { amountOf, connectWallet, openForm, signInToPool, submitted, watchPage } from "../support"
@@ -109,17 +109,15 @@ test("claims a bridged note with an S1 the page sealed to the stack's enclave si
 	await screen.getByRole("button", { name: "Back to balances" }).last().click()
 	const row = page.locator(`[data-testid="label-row"][data-label="${note.label}"]`)
 	await expect(amountOf(row)).toHaveText(`${formatAmount(note.value / 2n, s.decimals)}${s.symbol}`, { timeout: 30_000 })
-	// Its spends that make notes no S1 covers, and its withdrawals, stay closed and say why.
-	for (const [name, code] of [
-		["Unshield", "UNSIGNED_OUTPUTS"],
-		["Withdraw to Ethereum", "EXITS_UNAVAILABLE"],
-	] as const) {
-		const button = row.getByRole("button", { name })
-		await expect(button, name).toBeDisabled()
-		await expect(button, name).toHaveAccessibleDescription(
-			pageMessageOf(code, { exits: false, ragequit: true, send: true, unshield: false, requests: false }),
-		)
-	}
+	// Unshield makes notes no S1 covers, so it stays closed and says why. The private withdrawal goes out through the
+	// wallet's seal, as a send does, so the build no longer refuses it.
+	const offers = { exits: false, privateExits: true, ragequit: true, send: true, unshield: false, requests: false }
+	const unshield = row.getByRole("button", { name: "Unshield" })
+	await expect(unshield).toBeDisabled()
+	await expect(unshield).toHaveAccessibleDescription(pageMessageOf("UNSIGNED_OUTPUTS", offers))
+	await expect(row.getByRole("button", { name: "Withdraw to Ethereum" })).not.toHaveAccessibleDescription(
+		pageMessageOf("EXITS_UNAVAILABLE", offers),
+	)
 	// The ragequit opens, and this wallet's answer to `sealSpendRequest` stops it: no transaction, nothing sealed to the front.
 	// The SDK's handler refuses a method this wallet's schema lacks before the wallet itself is asked, so the wallet's own
 	// call count never sees it; the handler's lines in the wallet's log are the requests the transport carried.
@@ -138,7 +136,7 @@ test("claims a bridged note with an S1 the page sealed to the stack's enclave si
 		.getByRole("button", { name: /^Leave to Ethereum/ })
 		.click()
 	await expect(dialog).toHaveAttribute("data-state", "failed")
-	await expect(dialog.getByText(messageOf("SPEND_SEAL_MISSING"))).toBeVisible()
+	await expect(dialog.getByText(pageMessageOf("SPEND_SEAL_MISSING", offers))).toBeVisible()
 	expect(await sealRequests(), "the wallet received one request to seal the ragequit").toBe(1)
 	expect(posts.slice(beforeRagequit).filter((p) => p.method !== "getAttestation" || p.keys.join() !== "method")).toEqual([])
 	expect(await submitted(frame)).toHaveLength(1)

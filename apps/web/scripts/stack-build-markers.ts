@@ -13,6 +13,7 @@ import { DEMO_SENDER_SENTINEL } from "../src/data/adapters/demo-sender.ts"
 import { EXIT_COSIGNER_SENTINEL } from "../src/data/adapters/exit-cosigner.ts"
 import { POLICY_COSIGNER_SENTINEL } from "../src/data/adapters/exit-cosigner.policy.ts"
 import { RAGEQUIT_S1_SENTINEL } from "../src/data/adapters/ragequit-s1.ts"
+import { SCREENED_EXIT_S1_SENTINEL } from "../src/data/adapters/screened-exit-s1.ts"
 import { SCREENED_S1_SENTINEL } from "../src/data/adapters/screened-s1.ts"
 
 /** The local stack, the same manifest naming the enclave signer, a remote stack, the testnet file, the fixture world. */
@@ -46,6 +47,7 @@ export const MARKERS: readonly Marker[] = [
 	{ what: "the claims S1's sealing", needle: CLAIM_S1_SENTINEL, in: SEALING },
 	{ what: "the ragequit's sealing", needle: RAGEQUIT_S1_SENTINEL, in: SEALING },
 	{ what: "the private send's sealing", needle: SCREENED_S1_SENTINEL, in: SEALING },
+	{ what: "the private withdrawal's sealing", needle: SCREENED_EXIT_S1_SENTINEL, in: SEALING },
 	{ what: "the checked hub's policy", needle: CHECKED_HUB_SENTINEL, in: SEALING },
 	{ what: "the test recipient's mark", needle: TEST_RECIPIENT_MARK, in: [] },
 	{ what: "a beacon, which the test fence can neither block nor record", needle: "sendBeacon", in: [] },

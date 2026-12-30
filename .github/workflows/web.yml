@@ -250,7 +250,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # The claim's S1, the ragequit's S1 and its Collect, and the private send, on the experimental
+  # The claim's S1, the ragequit's S1 and its Collect, and the private send and withdrawal, on the experimental
   # generation, whose enclave signer's front admits this run's app origin alone: its own runner and
   # stack, beside the shards. It took 7 min against the shard jobs' 14 and 15 (22 Dec 2026), so it does not
   # make the check longer; but the private send bounds itself at 15 min, most of it a wait for the bot to sign

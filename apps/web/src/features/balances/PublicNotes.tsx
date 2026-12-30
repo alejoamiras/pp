@@ -1,5 +1,5 @@
 import { useApp } from "../../app/context"
-import { offersExits } from "../../data/capabilities"
+import { offersPrivateExits } from "../../data/capabilities"
 import { usePublicNotes, usePublicNotesCut } from "../../app/queries"
 import { pendingDelta, pendingPublicNotes } from "../../data/pending"
 import type { LabelBalance } from "../../data/ports"
@@ -100,7 +100,7 @@ export function PublicNotes({ account, onUnshield }: { account: AztecAddress; on
 				<p className={CAP}>Public notes</p>
 				<PublicNotesTotal account={account} rows={rows} />
 			</div>
-			<p className="text-xs text-ink-3">{offersExits(source.deployment) ? PUBLIC_NOTES_LINE : PUBLIC_NOTES_LINE_NO_EXITS}</p>
+			<p className="text-xs text-ink-3">{offersPrivateExits(source.deployment) ? PUBLIC_NOTES_LINE : PUBLIC_NOTES_LINE_NO_EXITS}</p>
 			{cut ? (
 				<Callout tone="bad" title="Not every label is listed">
 					<p>

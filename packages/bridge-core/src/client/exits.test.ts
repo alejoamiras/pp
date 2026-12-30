@@ -68,6 +68,29 @@ describe("exit tickets", () => {
 		await expect(allPages(async () => ({ items: [1] }))).rejects.toThrow("gave no cursor")
 	})
 
+	it("weighs each page's items while that page is the last one read, and keeps only those `keep` passes", async () => {
+		const asked: number[] = []
+		const weighed: [number, number][] = []
+		const fetch = async (after: number | undefined) => {
+			const n = after ?? 0
+			asked.push(n)
+			return n < 3 ? { items: [n * 10, n * 10 + 1], next: n + 1 } : { items: [] }
+		}
+		const keep = (x: number) => {
+			weighed.push([x, asked.length])
+			return x % 2 === 0
+		}
+		expect(await allPages(fetch, keep)).toEqual([0, 10, 20])
+		expect(weighed).toEqual([
+			[0, 1],
+			[1, 1],
+			[10, 2],
+			[11, 2],
+			[20, 3],
+			[21, 3],
+		])
+	})
+
 	it("gives identical tickets in one transaction successive occurrences", () => {
 		expect(messageIndices([h(5), h(5)], [h(7), h(5), h(5)])).toEqual([1, 2])
 		expect(messageIndices([h(5), h(5), h(6)], [h(5)])).toEqual([0, undefined, undefined])

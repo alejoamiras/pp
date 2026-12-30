@@ -473,19 +473,22 @@ export interface AztecPort {
 	exitPublic(from: AztecAddress, a: { payee: Address; amount: bigint }, on: AztecSendHooks): Promise<Sent>
 	/**
 	 * The hub's `exit_private` of `amount` of the label to `payee`, a checked spend whose public calls
-	 * name no Aztec account. Reverts whole if the registry dropped the root before its public step.
+	 * name no Aztec account. Reverts whole if the registry dropped the root before its public step. Where claims
+	 * publish an S1, the wallet seals it under the ASP's signed record and its S1 names the exit (`#screened-exit-s1`).
 	 * @throws `OVER_NOTE_CAP` before the handoff when the label's 8 largest notes, read again, cannot cover `amount`
 	 */
-	exitPrivate(from: AztecAddress, a: { payee: Address; amount: bigint; label: bigint }, on: AztecSendHooks): Promise<Sent>
+	exitPrivate(from: AztecAddress, a: { payee: Address; amount: bigint; label: bigint }, on: IntentHooks): Promise<Sent>
 	/**
 	 * `exitPrivate` from up to `MAX_EXIT_LABELS_PER_TX` labels to one payee in one transaction, behind one sponsored
 	 * payment, in the calls `inPairs` groups (two labels to an `exit_private_pair`, any other to `exit_private`), every
 	 * label's path from one record, and each label paying once. Each call publishes one ticket, for its parts' total.
-	 * The whole transaction reverts if the registry dropped the root before its public steps.
-	 * @throws before anything is read, RangeError as `checkedBatch` with that bound; before the handoff, from each
-	 *   label's notes read after the check, `OVER_NOTE_CAP` when a label cannot pay its part; otherwise as `exitPrivate`
+	 * The whole transaction reverts if the registry dropped the root before its public steps. Where the wallet seals it,
+	 * at most `MAX_SEALED_EXIT_LABELS` labels, as one call.
+	 * @throws before anything is read, RangeError as `checkedBatch` with that bound, and where the wallet seals it for
+	 *   parts that total 2^128 or more; before the handoff, from each label's notes read after the check,
+	 *   `OVER_NOTE_CAP` when a label cannot pay its part; otherwise as `exitPrivate`
 	 */
-	exitPrivateBatch(from: AztecAddress, a: { payee: Address; sends: readonly LabelSend[] }, on: AztecSendHooks): Promise<Sent>
+	exitPrivateBatch(from: AztecAddress, a: { payee: Address; sends: readonly LabelSend[] }, on: IntentHooks): Promise<Sent>
 	/**
 	 * Opens a payment request to `from` under a fresh birth label. The send's answer carries only its hash:
 	 * the code comes back to `from`'s wallet as a private event, which `requestCodes` reads.

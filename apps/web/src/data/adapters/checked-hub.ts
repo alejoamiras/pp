@@ -10,11 +10,9 @@ export const CHECKED_HUB_SENTINEL = "pp-checked-hub:signer-builds-only"
 export const CHECKED_HUB: CheckedHubPolicy | undefined = {
 	marker: CHECKED_HUB_SENTINEL,
 	refused: {
-		// Only the ragequit goes out through the enclave on this build (`#ragequit-s1`), and its wallet refuses to send any
-		// other hub exit.
+		// A public balance's exit makes no S1 the enclave signs, so its collect would find no co-signature. The ragequit
+		// and a label's private exit go out through the wallet's seal (`#ragequit-s1`, `#screened-exit-s1`).
 		exitPublic: "EXITS_UNAVAILABLE",
-		exitPrivate: "EXITS_UNAVAILABLE",
-		exitPrivatePair: "EXITS_UNAVAILABLE",
 		// Each makes protected notes in a transaction that publishes no S1, which the token's discovery under a checked hub
 		// never stores. A private send, from one label or several, publishes one through the wallet's seal (`#screened-s1`).
 		transferPair: "UNSIGNED_OUTPUTS",

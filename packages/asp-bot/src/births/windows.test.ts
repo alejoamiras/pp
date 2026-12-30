@@ -1,7 +1,12 @@
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
-import { aspLeaf } from "@pp/bridge-spec"
+import { aspLeaf, buildLeanImt } from "@pp/bridge-spec"
 import { siloedRequestCompletion, siloedRequestEphemeralNullifier } from "@pp/bridge-spec/birth"
+import type { RootRecord } from "@pp/label-paths"
 import { describe, expect, it } from "vitest"
+import { type Ports, Poster } from "../loop"
+import { RecordSigner, type SignedRecord } from "../record-signer"
+import { SnapshotBook } from "../server"
+import { EMPTY_RECORD, recordAfter } from "../../test/fake-registry"
 import type { PaidLog, Receipt, RequestPaid } from "./check"
 import type { Refused, Tally } from "./combine"
 import { type BirthPin, type BirthSource, BirthReader, sum } from "./reader"
@@ -160,5 +165,80 @@ describe("a payment scan in windows", () => {
 			contested: 0,
 		}
 		expect(sum([many, many]).refused).toHaveLength(4_000_000)
+	})
+})
+
+describe("a bot over a payment scan in windows", () => {
+	const SIGNER = {
+		privateKey: `0x${"5e".repeat(31)}01` as const,
+		binding: { chainId: 31337n, rollupVersion: 1n, registry: `0x${"0a".repeat(31)}01` as const },
+		cadenceSec: 300n,
+		windowSec: 600n,
+		inclusionMarginSec: 144n,
+		checkpointLagSec: 60n,
+	}
+	const root = (l: bigint[]) => buildLeanImt(l).root
+
+	// Fails if a scan short of the pin hands the loop a list, which the bot would post with only the births of the
+	// windows read so far, or if a removal keeps the record's root.
+	it("holds every post until the windows reach the pin, posts a removal after them, and does the same after a restart", async () => {
+		// Seven requests paid one to a block, in blocks 2 to 8, served in windows that end before the third payment's
+		// block: two, two, two and one payments, four ticks to the pin.
+		const payments = await Promise.all([2, 3, 4, 5, 6, 7, 8].map((block, i) => paid(BigInt(i + 1), block)))
+		const all = sorted(payments.map((p) => p.leaf)) as bigint[]
+		const node = windowed(payments, 3)
+		const s = { record: { ...EMPTY_RECORD } as RootRecord, pool: [1n, 2n, 3n].map(aspLeaf), time: 1_000n, l1: 10n, keep: -1n }
+		const ports = (r: BirthReader): Ports => ({
+			tip: async () => ({ number: PIN.number, hash: PIN.hash as `0x${string}`, time: s.time, checkpoint: PIN }),
+			record: async () => s.record,
+			poster: async () => 0xb07n,
+			selectL1: async () => ({ number: s.l1, hash: `0x${s.l1.toString(16)}`, timestamp: s.time - 100n }),
+			l1PublishBlock: async () => s.l1,
+			aspRootAt: async () => root(s.pool),
+			aspRoot: async () => root(s.pool),
+			aspLeaves: async () => s.pool,
+			birthLeaves: (tip) => r.leaves(tip),
+			post: async (a, sent) => {
+				sent()
+				s.keep = a.keepPrior
+				s.record = recordAfter(s.record, a)
+				return { inclusionTime: s.time + 72n }
+			},
+			log: () => {},
+		})
+		const bot = () => {
+			const signed: SignedRecord[] = []
+			const signer = new RecordSigner(SIGNER, (x) => signed.push(x))
+			const r = new BirthReader(node.src, [token], intake, () => {})
+			return { p: new Poster(ports(r), new SnapshotBook(), { self: 0xb07n, inclusionMarginSec: 144n, signer }), signed }
+		}
+		const ticks = async (p: Poster, n: number) => {
+			const out = []
+			for (let i = 0; i < n; i++) {
+				out.push(await p.tick())
+				s.time += 30n
+				s.l1 += 1n
+			}
+			return out.map((r) => (r.post ? "posted" : r.reason))
+		}
+		const held = ["births_pending", "births_pending", "births_pending"]
+		const posted = () => [s.record.poolRoot, s.record.priorRoot, s.keep, s.record.birthRoot]
+
+		const first = bot()
+		expect(await ticks(first.p, 4)).toEqual([...held, "posted"])
+		expect([s.record.birthRoot, s.record.birthSize]).toEqual([root(all), 7n])
+		expect(await ticks(first.p, 1)).toEqual(["unchanged"])
+		expect(first.signed.map((x) => x.lists.birth)).toEqual([[], all])
+		s.pool = [1n, 2n].map(aspLeaf)
+		expect(await ticks(first.p, 1)).toEqual(["posted"])
+		expect(posted()).toEqual([root(s.pool), 0n, 0n, root(all)])
+
+		const fresh = bot()
+		s.pool = [1n].map(aspLeaf)
+		expect(await ticks(fresh.p, 3)).toEqual(held)
+		expect(fresh.signed).toEqual([])
+		expect(await ticks(fresh.p, 1)).toEqual(["posted"])
+		expect(posted()).toEqual([root(s.pool), 0n, 0n, root(all)])
+		expect(fresh.signed.map((x) => x.lists.birth)).toEqual([all])
 	})
 })

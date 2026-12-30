@@ -26,9 +26,13 @@ its own, so a front that serves the public must hold one that meets these requir
   its content before the enclave opens it.
 - For `cosignSettle`, the deployment's own registry and portal only, never the addresses a request names; an archive
   root the rollup proved recently, read at L1's finalized block; and an exit the deployment's pinned portal has not
-  paid (`exitPaid`).
+  paid (`exitPaid`). The front checks the root before the request reaches the enclave, whose settle memo keeps one
+  entry per digest it signs.
 - Room in the bound by rate or by caller for an unpaid exit to be asked again at each newly finalized
   checkpoint: a client takes a co-signature only at the checkpoint it asked for.
+- A budget of its own. S1 and S2 spend one budget, and the first signature past it ends the process, so the
+  public's requests could spend what the settles need. The front needs its requests' signatures counted against a
+  budget apart from the rest's, which the enclave does not keep today.
 
 The enclave image runs everything here, so the package exports nothing. No other workspace may depend on or import it,
 and its runtime sources load no workspace but `@pp/tee-policy` (`scripts/ci-cd/tee-fence.test.ts`). The signer loads `secp256k1/bindings.js`

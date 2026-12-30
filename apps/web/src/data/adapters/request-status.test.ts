@@ -297,6 +297,30 @@ describe("a scan longer than one poll", () => {
 		expect(asked).toEqual([0, 90, 95])
 	})
 
+	// The first poll's checkpoint lies past the payment, within the second poll's window: reused, it would skip the payment.
+	test.each([
+		["another request joins the rows", [OPEN], [OPEN, 0xd2n], 0xd2n, [2_050, 2_055], 2_060],
+		["the request's opening moves to an earlier block", [WANTED], [WANTED], WANTED, [2_100, 1_100], 1_500],
+	])(
+		"a checkpoint is reused only for the same requests from the same or a later start: %s",
+		async (_, first, second, paid, [was, now], at) => {
+			const { node } = chainNode(
+				[
+					{ commitment: paid, block: at },
+					{ commitment: 0x5000n, block: 2_100 },
+				],
+				{ proposed: 3_000, finalized: 2_900 },
+			)
+			const statuses = statusesOver(node)
+			const rows = (list: bigint[], block: number) =>
+				new Map(list.map((c) => [c, { block: c === paid ? block : was, finalized: 2_900 }]))
+			statuses.listing(OWNER)(rows(first, was))
+			await expect(statuses.status(first[0]!)).resolves.toEqual({ status: "waiting" })
+			statuses.listing(OWNER)(rows(second, now))
+			await expect(statuses.status(paid)).resolves.toEqual({ status: "paid", amount: 1n, final: true })
+		},
+	)
+
 	test("an older request listed later is read from its own start, not from the newer one's checkpoint", async () => {
 		const OLDER = 0xd1n
 		const { node } = chainNode([{ commitment: OLDER, block: 20 }], { proposed: 3_000, finalized: 2_900 })

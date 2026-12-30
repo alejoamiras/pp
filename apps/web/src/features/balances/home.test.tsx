@@ -9,7 +9,7 @@ import { LABELS } from "../../data/fixtures/seed"
 import { clickSignIn, connectAztec, labelRow, noteRow, publicNoteRow, renderApp, signIn } from "../../test-utils/app"
 import { PUBLIC_NOTES_LINE } from "./PublicNotes"
 import { CHECKED_HUB } from "../../data/adapters/checked-hub"
-import { RECOVERY_PLAIN, RECOVERY_PLAIN_NO_EXITS } from "../../app/copy"
+import { RECOVERY_PLAIN, RECOVERY_PLAIN_SPEND_WALLET } from "../../app/copy"
 
 afterEach(cleanup)
 
@@ -160,20 +160,27 @@ describe("home", () => {
 		expect(screen.queryAllByTestId("label-row").map((r) => r.dataset.label)).not.toContain(LABELS.shielded.toString())
 	})
 
-	// Fails if a page that bundles no exit co-signer leaves an exit button open, or closes a spend that stays possible.
-	test("a page with no exit co-signer closes every exit with its reason and keeps Send, Unshield and Shield open", async () => {
-		const app = renderApp({ patch: (s) => ({ ...s, deployment: { ...s.deployment, noExitCosigner: true } }) })
+	// Fails if a page that bundles no exit co-signer leaves a send open, says it moves funds, offers the pool deposit or
+	// stops reading the balances.
+	test("a page with no exit co-signer shows balances only, says why, and closes every send with that sentence", async () => {
+		const app = renderApp({ build: { noExitCosigner: true } })
+		const why = messageOf("READ_ONLY")
+		expect(screen.getByTestId("page-purpose").textContent).toBe(why)
+		await signIn(app.user)
 		await connectAztec(app.user)
 		await waitFor(() => labelRow(LABELS.active).getByText("Enabled"))
-		const exits = screen.getAllByRole("button", { name: /^(Withdraw to Ethereum|Leave to Ethereum)/ })
-		expect(exits.length).toBeGreaterThanOrEqual(4)
-		for (const button of exits) {
-			expect(isDisabled(button)).toBe(true)
-			expect(reasonOf(button)).toBe(pageMessageOf("EXITS_UNAVAILABLE", pageOffers(app.source.deployment)))
+		await waitFor(() => screen.getByTestId("public-row"))
+		// Every button but the page's navigation and its reads, so a send this list does not name is checked too.
+		const open = ["Balances", "Exits", "Details", "Refresh", "Copy address", "Disconnect", "Sign out"]
+		const sends = screen.getAllByRole("button").filter((b) => !open.includes(b.textContent ?? ""))
+		const names = ["Bridge to Aztec", "Withdraw to Ethereum", "Leave to Ethereum (ragequit)", "Send", "Send from this label"]
+		const shown = [...names, "Unshield", "Shield", "Request a payment", "Pay a request"]
+		expect(shown.filter((name) => !sends.some((b) => b.textContent?.startsWith(name)))).toEqual([])
+		for (const button of sends) {
+			expect(isDisabled(button), button.textContent ?? "").toBe(true)
+			expect(reasonOf(button), button.textContent ?? "").toBe(why)
 		}
-		for (const name of ["Send from this label", "Unshield"])
-			expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name }))).toBe(false)
-		await waitFor(() => expect(isDisabled(screen.getByRole("button", { name: "Shield" }))).toBe(false))
+		expect(screen.queryByRole("button", { name: "Mint and deposit" })).toBeNull()
 	})
 
 	// Fails if the panel's Send opens where the build refuses the multi-label send its plan may dispatch: the port would
@@ -201,30 +208,47 @@ describe("home", () => {
 	})
 
 	// Fails if a checked hub's page, which refuses Unshield, promises Unshield in its legend or a label row, or names Send
-	// other than where its wallet seals it: only claims that publish an S1 let such a page's private send out.
+	// or the withdrawal other than where its wallet seals them: only claims that publish an S1 let such a page's private
+	// spends out.
 	test.each([
-		{ build: "whose wallet seals Send", b: { checkedHub: CHECKED_HUB, claimS1: true as const }, send: true },
+		{ build: "whose wallet seals Send and the withdrawal", b: { checkedHub: CHECKED_HUB, claimS1: true as const }, send: true },
 		{ build: "whose claims publish no S1", b: { checkedHub: CHECKED_HUB }, send: false },
-	])("a checked hub's page $build names Send in its legend and label rows only there", async ({ b, send }) => {
+	])("a checked hub's page $build names Send and the withdrawal in its legend and label rows only there", async ({ b, send }) => {
 		const app = renderApp({ build: b })
 		await connectAztec(app.user)
 		await waitFor(() => labelRow(LABELS.revoked).getByText("Not enabled yet"))
 		const legend = screen.getByRole("region", { name: "Label states" }).textContent
-		expect(/Send works\./.test(legend ?? "")).toBe(send)
+		expect(/Send and Withdraw to Ethereum work\./.test(legend ?? "")).toBe(send)
+		expect(/\bSend\b|Withdraw to Ethereum/.test(legend ?? "")).toBe(send)
 		expect(legend).not.toMatch(/Unshield/)
 		for (const row of screen.getAllByTestId("label-row")) expect(row.textContent).not.toMatch(/Send and Unshield (work|open|wait)/)
 		// A fresh read of a label not yet in would open nothing where neither spend is offered.
 		expect(labelRow(LABELS.revoked).queryByRole("button", { name: "Check again" }) !== null).toBe(send)
 	})
 
-	// Fails if a page that offers no exit describes leaving, ragequit or a withdrawal as something it does, or if a page
-	// that offers exits loses those words; a checked hub that refuses the withdrawals still offers the ragequit, and with it the
-	// way back to Ethereum the header and the recovery sentence promise.
+	// Fails if a page that offers exits loses its words for leaving, ragequit or a withdrawal; a checked hub that refuses
+	// the withdrawals still offers the ragequit, and with it the way back to Ethereum the header and the recovery
+	// sentence promise, and where its wallet seals the label's withdrawal, that withdrawal's words too, never the public
+	// balance's.
 	test.each([
-		{ build: "exits", b: {}, exits: true, ragequit: true },
-		{ build: "no exit co-signer", b: { noExitCosigner: true as const }, exits: false, ragequit: false },
-		{ build: "a checked hub that refuses the withdrawals", b: { checkedHub: CHECKED_HUB }, exits: false, ragequit: true },
-	])("a page with $build describes leaving only where it offers it", async ({ b, exits, ragequit }) => {
+		{ build: "exits", b: {}, exits: true, privateExits: true, ragequit: true, recovery: RECOVERY_PLAIN },
+		{
+			build: "a checked hub that refuses the withdrawals",
+			b: { checkedHub: CHECKED_HUB },
+			exits: false,
+			privateExits: false,
+			ragequit: true,
+			recovery: RECOVERY_PLAIN,
+		},
+		{
+			build: "a checked hub whose wallet seals the label's withdrawal",
+			b: { checkedHub: CHECKED_HUB, claimS1: true as const },
+			exits: false,
+			privateExits: true,
+			ragequit: true,
+			recovery: RECOVERY_PLAIN_SPEND_WALLET,
+		},
+	])("a page with $build describes leaving only where it offers it", async ({ b, exits, privateExits, ragequit, recovery }) => {
 		const app = renderApp({ build: b })
 		const page = () => document.body.textContent ?? ""
 		screen.getByText(
@@ -232,23 +256,23 @@ describe("home", () => {
 				? "Move labelled funds between the pool on Ethereum and Aztec."
 				: "Move labelled funds from the pool on Ethereum to Aztec.",
 		)
-		screen.getByText(ragequit ? RECOVERY_PLAIN : RECOVERY_PLAIN_NO_EXITS)
+		screen.getByText(recovery)
 		await connectAztec(app.user)
 		await waitFor(() => labelRow(LABELS.active).getByText("Enabled"))
 		await waitFor(() => screen.getByTestId("public-row"))
 		await waitFor(() => screen.getByText(/^Usable on Aztec/))
 		const leaving = [
-			/Withdraw to Ethereum does not show the label/,
-			/Withdrawing from here shows no label/,
-			/protected exit to Ethereum/,
-		]
-		for (const words of leaving) expect(words.test(page()), String(words)).toBe(exits)
+			[/Withdraw to Ethereum does not show the label/, privateExits],
+			[/Withdrawing from here shows no label/, exits],
+			[/protected exit to Ethereum/, privateExits],
+		] as const
+		for (const [words, shown] of leaving) expect(words.test(page()), String(words)).toBe(shown)
 		expect(/Ragequit is public/.test(page())).toBe(ragequit)
 		const shield = () => within(screen.getByTestId("public-row")).getByRole<HTMLButtonElement>("button", { name: "Shield" })
 		await waitFor(() => expect(shield().disabled).toBe(false))
 		await app.user.click(shield())
 		const dialog = await screen.findByTestId("action-dialog")
-		expect(/protected exit to Ethereum/.test(dialog.textContent ?? "")).toBe(exits)
+		expect(/protected exit to Ethereum/.test(dialog.textContent ?? "")).toBe(privateExits)
 	})
 
 	// Fails if a page that refuses opening a payment request says, when the wallet can't list request codes, that the

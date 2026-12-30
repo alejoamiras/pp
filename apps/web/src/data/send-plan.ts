@@ -42,15 +42,19 @@ export interface SendLimits {
 
 /**
  * `sealed`: a send whose wallet builds and seals each transaction, `transfer_private` from one label or
- * `transfer_private_labels` from several, up to `MAX_SEALED_LABELS`.
+ * `transfer_private_labels` from several, up to `MAX_SEALED_LABELS`. `sealedExit`: an exit sealed the same way,
+ * `exit_private` from one label or `exit_private_pair` from two.
  */
-export type PlanRule = "send" | "sealed" | "exit"
+export type PlanRule = "send" | "sealed" | "exit" | "sealedExit"
 
 /**
  * Labels one sealed transaction pays from: at most the wallet intent's `MAX_SEND_LABELS`, which a test pins, since the
  * page bundle must not load the wallet schema's Aztec imports. A slower proof needs only a lower value here.
  */
 export const MAX_SEALED_LABELS = 8
+
+/** Labels one sealed exit burns: the wallet intent's `MAX_EXIT_LABELS`, which a test pins, as `MAX_SEALED_LABELS`. */
+export const MAX_SEALED_EXIT_LABELS = 2
 
 export interface SendPlan<R> {
 	/** One entry per transaction, each its label sends in order. */
@@ -70,6 +74,9 @@ interface Payer {
 	full: PartShape
 }
 
+/** A part as the packing sees it: its label's part at the cap, so what any share of the plan pays stays within it. */
+type CappedPart = PartShape & { amount: bigint }
+
 /** Largest cap first; ties by the smaller label (one entry per label), so equal funds always plan alike. */
 const payOrder = (a: Payer, b: Payer): number => (a.cap !== b.cap ? (a.cap > b.cap ? -1 : 1) : a.label < b.label ? -1 : 1)
 
@@ -83,7 +90,8 @@ function payerOf<R>(f: LabelFunds<R>): Payer | null {
 
 /**
  * `able` in pay order, each with the transaction it rides in, packed next-fit until `maxTxs` transactions are full.
- * One part alone fits either rule (a send's at most 3 + 10), so a new transaction never starts over budget. A
+ * One part alone fits every rule (a send's at most 3 + 10; a cap is below 2^128), so a new transaction never starts
+ * over budget. A
  * send's last part may pay less than its label's cap: it takes no more notes than at the cap, and change is free, so
  * it fits where its cap's part was packed. A
  * `maxTxs` that is not a whole number rounds down; `NaN` admits none.
@@ -93,12 +101,13 @@ function packed(able: readonly Payer[], { maxTxs, rule = "send" }: SendLimits): 
 	const limit = Math.floor(maxTxs)
 	const out: { payer: Payer; tx: number }[] = []
 	let tx = 0
-	let parts: PartShape[] = []
+	let parts: CappedPart[] = []
 	for (const payer of able) {
-		parts = [...parts, payer.full]
+		const part = { ...payer.full, amount: payer.cap }
+		parts = [...parts, part]
 		if (!fits(parts)) {
 			tx++
-			parts = [payer.full]
+			parts = [part]
 		}
 		if (!(tx < limit)) break
 		out.push({ payer, tx })
@@ -163,12 +172,17 @@ export function payEvenShares(caps: readonly bigint[], amount: bigint): bigint[]
 /**
  * Each rule's packing and split. One-amount exits and unshields share evenly because a ticket or credit that equals
  * a label's whole balance can be matched to the bridge that funded it, and a tiny last ticket costs more to collect
- * than it pays.
+ * than it pays. A sealed exit's pair sums its parts as a u128 before any write, so two labels whose caps reach 2^128
+ * go as two transactions: past it the wallet would refuse the intent.
  */
-const RULES: Record<PlanRule, { fits(parts: readonly PartShape[]): boolean; split(caps: readonly bigint[], amount: bigint): bigint[] }> = {
+const RULES: Record<PlanRule, { fits(parts: readonly CappedPart[]): boolean; split(caps: readonly bigint[], amount: bigint): bigint[] }> = {
 	send: { fits: fitsOneTx, split: payLargestFirst },
 	sealed: { fits: (parts) => parts.length <= MAX_SEALED_LABELS && fitsOneTx(parts), split: payLargestFirst },
 	exit: { fits: exitFits, split: payEvenShares },
+	sealedExit: {
+		fits: (parts) => parts.length <= MAX_SEALED_EXIT_LABELS && parts.reduce((sum, p) => sum + p.amount, 0n) < 1n << 128n,
+		split: payEvenShares,
+	},
 }
 
 /**

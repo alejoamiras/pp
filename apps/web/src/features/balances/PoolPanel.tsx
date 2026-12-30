@@ -1,6 +1,6 @@
 import type { Left } from "@pp/bridge-core/batch"
 import { useId } from "react"
-import { useApp, usePageMessage, useSignerVerdict } from "../../app/context"
+import { useApp, usePageMessage, usePageOffers, useSignerVerdict } from "../../app/context"
 import { useLive } from "../../app/live"
 import { usePool } from "../../app/queries"
 import { useBridgeable } from "../../app/useBridgeable"
@@ -8,7 +8,8 @@ import { awaitsApproval } from "../../data/bridge-driver"
 import { awaitsWallet, type BridgeMachine, claimOut, holdsBridges, showsBridge, verifiedOf } from "../../data/bridge-machine"
 import { claimSet, groupBridges } from "../../data/bridge-group"
 import type { BridgeRecordView, PoolNoteView } from "../../data/stack-types"
-import { codeOf, messageOf, UNCERTAIN_WORST_CASE } from "../../data/errors"
+import { isBuildRefusal } from "../../data/capabilities"
+import { codeOf, messageOf, pageMessageOf, UNCERTAIN_WORST_CASE } from "../../data/errors"
 import { bridgeFinished, IN_FLIGHT_STATE, type NoteRow, poolNotesView, WENT_THROUGH_STATE } from "../../data/model"
 import type { Session } from "../../data/ports"
 import { GONE, isUnread, type PoolState } from "../../data/reconcile"
@@ -31,7 +32,7 @@ import { TITLES } from "../bridge/Failure"
 import { SignerStop, signerReason } from "../bridge/SignerStop"
 import { EthereumSignIn } from "../connect/EthereumSignIn"
 import { OwnerTag } from "../connect/OwnerTag"
-import { DepositEntry, useDepositDialog } from "./DepositDialog"
+import { DepositEntry, useDepositDialog, usePageDeposit } from "./DepositDialog"
 import { RegistrationGate, useRegisteredHere } from "./Registration"
 
 const BUSY = new Set(["starting", "proving", "sending", "preflight"])
@@ -60,16 +61,21 @@ function useScreenBusy(): string | undefined {
 
 /**
  * Why this note's bridge, or the main one, cannot start, or `undefined`; `unavailable`: the session has no bridge part.
- * For a button that `sends` or claims, the page's verdict on the enclave signer comes first.
+ * For a button that `sends` or claims, the page's verdict on the enclave signer comes first, then a build's refusal of
+ * the claim, which no wallet changes; Check again reads only, so neither closes it.
  */
 function useBridgeBlock(unavailable = false, sends = true): string | undefined {
 	const { connection, refusal } = useApp()
+	const page = usePageOffers()
 	const busy = useScreenBusy()
 	const signer = signerReason(useSignerVerdict().verdict)
+	const claim = refusal("claim")
+	const built = claim !== null && isBuildRefusal(claim)
 	if (sends && signer !== undefined) return signer
+	if (sends && built) return pageMessageOf(claim, page)
 	if (unavailable) return messageOf("BRIDGE_UNAVAILABLE")
 	if (!connection) return messageOf("AZTEC_NOT_CONNECTED")
-	if (refusal("claim") !== null) return "Your Aztec wallet did not allow claiming. Connect again and allow it."
+	if (claim !== null && !built) return "Your Aztec wallet did not allow claiming. Connect again and allow it."
 	return busy
 }
 
@@ -472,9 +478,10 @@ function noNotesText(first: boolean, deposits: boolean): string {
 /** `none`: the pool lists no note at all for the owner, spent and exited ones included. */
 function NoNotes({ session, none, onDeposit }: { session: Session; none: boolean; onDeposit(): void }) {
 	const registered = useRegisteredHere(session)
+	const deposits = usePageDeposit(session) !== undefined
 	return (
 		<EmptyState title="No notes yet" action={<DepositEntry session={session} onOpen={onDeposit} variant="primary" />}>
-			{noNotesText(registered && none, session.deposit !== undefined)}
+			{noNotesText(registered && none, deposits)}
 		</EmptyState>
 	)
 }
@@ -482,6 +489,7 @@ function NoNotes({ session, none, onDeposit }: { session: Session; none: boolean
 function PoolNotes({ session, onDeposit }: { session: Session; onDeposit(): void }) {
 	const { connection, bridge } = useApp()
 	const pool = usePool(session, connection?.accounts ?? [], bridge)
+	const deposits = usePageDeposit(session) !== undefined
 	if (pool.isPending)
 		return (
 			<Loading status="Reading your pool notes…" paused={pool.isPaused}>
@@ -506,7 +514,7 @@ function PoolNotes({ session, onDeposit }: { session: Session; onDeposit(): void
 		<div className="grid gap-3">
 			<BridgesInProgress pool={pool.data} onCheck={() => void pool.refetch()} />
 			{view.rows.length > 0 ? <MainBridge pool={pool.data} /> : null}
-			{session.deposit ? (
+			{deposits ? (
 				<div>
 					<DepositEntry session={session} onOpen={onDeposit} />
 				</div>

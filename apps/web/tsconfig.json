@@ -20,6 +20,7 @@
 			"#claim-s1": ["./src/data/adapters/claim-s1.ts"],
 			"#ragequit-s1": ["./src/data/adapters/ragequit-s1.ts"],
 			"#screened-s1": ["./src/data/adapters/screened-s1.ts"],
+			"#screened-exit-s1": ["./src/data/adapters/screened-exit-s1.ts"],
 			"#checked-hub": ["./src/data/adapters/checked-hub.ts"]
 		}
 	},

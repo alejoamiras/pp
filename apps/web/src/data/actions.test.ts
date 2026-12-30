@@ -37,8 +37,8 @@ const CHECKED_AS: Record<AztecAction, Refusal | null> = {
 	unshield: "UNSIGNED_OUTPUTS",
 	unshieldPair: "UNSIGNED_OUTPUTS",
 	exitPublic: "EXITS_UNAVAILABLE",
-	exitPrivate: "EXITS_UNAVAILABLE",
-	exitPrivatePair: "EXITS_UNAVAILABLE",
+	exitPrivate: null,
+	exitPrivatePair: null,
 	shield: null,
 	openRequest: "REQUESTS_UNPAYABLE",
 	payRequest: null,
@@ -56,7 +56,29 @@ const FULL: Grant = {
 	scopes: new Set(ALL.flatMap((a) => requiredScopes(a, T))),
 	privateEvents: [T.token],
 }
-const EXITS: AztecAction[] = ["ragequit", "exitPublic", "exitPrivate", "exitPrivatePair"]
+/** The actions whose call is a send: what a build without an exit co-signer refuses. */
+const SENDS_OF_ALL = ALL.filter((a) => requiredScopes(a, T).some((k) => k.startsWith("transaction|")))
+/** Each port member by whether it sends; a new member fails to compile until it is named here. */
+const MEMBERS: Record<keyof AztecPort, "send" | "read"> = {
+	balancesByLabel: "read",
+	notesByLabel: "read",
+	publicBalance: "read",
+	transferPrivate: "send",
+	transferBatch: "send",
+	unshield: "send",
+	unshieldBatch: "send",
+	shield: "send",
+	ragequit: "send",
+	exitPublic: "send",
+	exitPrivate: "send",
+	exitPrivateBatch: "send",
+	openRequest: "send",
+	payRequest: "send",
+	requestCodes: "read",
+	publicNotesByLabel: "read",
+	publicNoteValues: "read",
+	unshieldPublicNotes: "send",
+}
 
 describe("dispatch", () => {
 	test("allows what was requested and granted in full", () => {
@@ -182,10 +204,11 @@ describe("dispatch", () => {
 		expect(requiredScopes("claim", s1).filter((k) => !plain.has(k))).toHaveLength(2)
 	})
 
-	// Fails if a checked hub's build lets a withdrawal, a send whose notes no S1 covers, or a payment request nothing on
-	// it can pay reach the wallet, or refuses anything else (the ragequit, which publishes an S1, included); or if an
-	// unchecked hub's build refuses for it.
-	test("a checked hub's deployment refuses its withdrawals and the sends that publish no S1 before the grant and the port", async () => {
+	// Fails if a checked hub's build lets the public withdrawal, a send whose notes no S1 covers, or a payment request
+	// nothing on it can pay reach the wallet, or refuses anything else (the ragequit and the sealed sends and private
+	// withdrawals, which publish an S1, included); if an unchecked hub's build refuses for it; or if a checked hub's build
+	// whose claims publish no S1 lets out a private send or withdrawal, which nothing there seals.
+	test("a checked hub's deployment refuses its public withdrawal and the sends that publish no S1 before the grant and the port", async () => {
 		const checked = { ...T, claimS1: true, checkedHub: CHECKED_HUB }
 		const scopes = new Set(ALL.flatMap((a) => requiredScopes(a, checked)))
 		const full: Grant = { accounts: [], contracts: [T.hub, T.token], scopes, privateEvents: [T.token] }
@@ -198,7 +221,7 @@ describe("dispatch", () => {
 		const refusal = (a: AztecAction) => dispatchRefusal(full, a, "2e", checked)
 		const members: [keyof AztecPort, Refusal | null][] = [
 			["ragequit", null],
-			["exitPrivateBatch", "EXITS_UNAVAILABLE"],
+			["exitPrivateBatch", null],
 			// Its wallet seals a send from several labels, never the pair, which stays refused.
 			["transferBatch", null],
 			["unshieldBatch", "UNSIGNED_OUTPUTS"],
@@ -215,49 +238,50 @@ describe("dispatch", () => {
 			else await expect(sent, member).rejects.toMatchObject({ name: "BridgeFailure", code: why })
 			expect(inner, member).toHaveBeenCalledTimes(why === null ? 1 : 0)
 		}
+		const unsealed = { ...T, checkedHub: CHECKED_HUB }
+		const sealedSpends = ["transferPrivate", "transferLabels", "exitPrivate", "exitPrivatePair"] as const
+		expect(sealedSpends.map((a) => dispatchRefusal(full, a, "2e", unsealed))).toEqual([
+			"UNSIGNED_OUTPUTS",
+			"UNSIGNED_OUTPUTS",
+			"EXITS_UNAVAILABLE",
+			"EXITS_UNAVAILABLE",
+		])
 	})
 
-	// Fails if a build with no exit co-signer lets an exit reach the wallet, whose burn would land with nothing to settle
-	// it, refuses anything else, or asks for an exit at connect; or if a build that bundles one refuses an exit.
-	test("a build that bundles no exit co-signer refuses every exit before the grant, and asks for none", () => {
+	// Fails if a build with no exit co-signer lets a send reach the wallet, whatever the grant, refuses a read, or lets a
+	// checked hub's refusals stand in for its own; or if a build that bundles one refuses anything.
+	test("a build that bundles no exit co-signer refuses every send before the grant, one with a checked hub too, and no read", () => {
+		const both = { ...T, claimS1: true, checkedHub: CHECKED_HUB, noExitCosigner: true as const }
+		const all: Grant = { ...FULL, scopes: new Set(ALL.flatMap((a) => requiredScopes(a, both))) }
 		for (const a of ALL) {
-			const why = EXITS.includes(a) ? "EXITS_UNAVAILABLE" : null
+			const why = SENDS_OF_ALL.includes(a) ? "READ_ONLY" : null
 			expect(dispatchRefusal(FULL, a, "2e", UNSIGNED), a).toBe(why)
 			expect(canDispatch(FULL, a, "2e", UNSIGNED), a).toBe(why === null)
 			expect(dispatchRefusal(null, a, "2e", UNSIGNED), a).toBe(why ?? "AZTEC_NOT_CONNECTED")
+			expect(dispatchRefusal(all, a, "2e", both), a).toBe(why)
 			expect(dispatchRefusal(FULL, a, "2e", T), a).toBeNull()
-		}
-		const asked = (t: typeof T) => JSON.stringify(stageManifest("2e", t))
-		for (const fn of ["ragequit", "exit_public", "exit_private", "exit_private_pair"]) {
-			expect(asked(T), fn).toContain(`"${fn}"`)
-			expect(asked(UNSIGNED), fn).not.toContain(`"${fn}"`)
 		}
 	})
 
-	// Fails if a wallet that grants exactly what such a build asks cannot run every action the build keeps open, or if a
-	// checked hub's refusals give way to this one on a build that has both, or the ragequit the hub lets through goes out
-	// there.
-	test("a grant of the reduced request runs every other action, and a checked hub's build keeps the hub's refusals", () => {
+	// Fails if a wallet that grants exactly what such a build asks cannot run every read.
+	test("a grant of the reduced request runs every read", () => {
 		const asked = stageManifest("2e", UNSIGNED)
 		const granted = parseGrant(asked, answer(undefined, asked))
-		for (const a of ALL) expect(dispatchRefusal(granted, a, "2e", UNSIGNED), a).toBe(EXITS.includes(a) ? "EXITS_UNAVAILABLE" : null)
-		const both = { ...T, claimS1: true, checkedHub: CHECKED_HUB, noExitCosigner: true as const }
-		const all: Grant = { ...FULL, scopes: new Set(ALL.flatMap((a) => requiredScopes(a, both))) }
-		for (const a of ALL)
-			expect(dispatchRefusal(all, a, "2e", both), a).toBe(CHECKED_AS[a] ?? (EXITS.includes(a) ? "EXITS_UNAVAILABLE" : null))
+		for (const a of ALL) expect(dispatchRefusal(granted, a, "2e", UNSIGNED), a).toBe(SENDS_OF_ALL.includes(a) ? "READ_ONLY" : null)
 	})
 
 	test.each([
-		{ t: UNSIGNED, build: "no exit co-signer", why: "EXITS_UNAVAILABLE" },
+		{ t: UNSIGNED, build: "no exit co-signer", why: "READ_ONLY" },
 		{ t: T, build: "an exit co-signer", why: null },
-	])("a build with $build: each exit member reaches the port only when it can settle", async ({ t, why }) => {
-		for (const member of ["ragequit", "exitPublic", "exitPrivate", "exitPrivateBatch"] as const) {
+	])("a build with $build: each sending member reaches the port only where it can settle, each read always", async ({ t, why }) => {
+		for (const [member, kind] of Object.entries(MEMBERS) as [keyof AztecPort, "send" | "read"][]) {
 			const inner = vi.fn(async () => ({ txHash: "0x01" as const, status: "success" as const }))
 			const port = guardAztec({ [member]: inner } as unknown as AztecPort, (a) => dispatchRefusal(FULL, a, "2e", t))
 			const sent = (port[member] as (...a: unknown[]) => Promise<unknown>)(ACCOUNT, {}, { epoch: 1, handoff: () => {} })
-			if (why === null) await expect(sent, member).resolves.toMatchObject({ status: "success" })
-			else await expect(sent, member).rejects.toMatchObject({ name: "BridgeFailure", code: why })
-			expect(inner, member).toHaveBeenCalledTimes(why === null ? 1 : 0)
+			const refused = why !== null && kind === "send"
+			if (refused) await expect(sent, member).rejects.toMatchObject({ name: "BridgeFailure", code: why })
+			else await expect(sent, member).resolves.toMatchObject({ status: "success" })
+			expect(inner, member).toHaveBeenCalledTimes(refused ? 0 : 1)
 		}
 	})
 

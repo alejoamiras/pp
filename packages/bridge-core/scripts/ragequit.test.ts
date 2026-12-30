@@ -83,6 +83,36 @@ describe("ragequit arguments", () => {
 		err.mockRestore()
 	})
 
+	it("refuses the experimental generation's manifest before any probe or key, and takes the default one", async () => {
+		const pin = {
+			teeRegistry: "0x00000000000000000000000000000000000000e4",
+			pcr0Hash: toHex(5n, { size: 32 }),
+			teeL2Recipient: toHex(6n, { size: 32 }),
+		} as const
+		const file = (name: string, signer: boolean) => {
+			const path = join(dir, name)
+			const bridge = { ...manifest().bridge!, ...pin, ...(signer ? { signer: { url: "http://127.0.0.1:19004" } } : {}) }
+			writeFileSync(path, serializeStackManifest({ ...manifest(), bridge }))
+			return path
+		}
+		const err = vi.spyOn(console, "error").mockImplementation(() => {})
+		const reached = async (path: string) => {
+			const read: string[] = []
+			const env = new Proxy({ PP_STACK_MANIFEST: path } as Record<string, string | undefined>, {
+				get: (t, k: string) => {
+					read.push(k)
+					return t[k]
+				},
+			})
+			const chains = vi.fn(async () => [31337, 31337])
+			await main(["--settle-only", "--payee", PAYEE], env, () => {}, chains)
+			return { probed: chains.mock.calls.length, read }
+		}
+		expect(await reached(file("experimental.json", true))).toEqual({ probed: 0, read: ["PP_STACK_MANIFEST"] })
+		expect(await reached(file("default.json", false))).toEqual({ probed: 1, read: ["PP_STACK_MANIFEST", "PP_L1_KEY"] })
+		err.mockRestore()
+	})
+
 	it.each<[string, () => Promise<readonly number[]>, number]>([
 		["an L1 RPC on another chain", async () => [1, 31337], 2],
 		["a node following another chain", async () => [31337, 1], 2],

@@ -560,18 +560,20 @@ describe("validityFromCapsule", () => {
 })
 
 describe("checkPublishedS1", () => {
-	/** A world's request, the S1 published for it at leaf 41, and a reader holding that key's registration there. */
-	async function world(privateKey = generatePrivateKey()) {
+	/** The last leaf the world's anchor holds: its L1→L2 tree ends at the second deposit's message, leaf 11. */
+	const HELD = 11n
+	/** A world's request, the S1 published for it at leaf `at`, and a reader holding that key's registration there. */
+	async function world(privateKey = generatePrivateKey(), at = HELD) {
 		const w = await oneRecipientWorld()
 		const signed = await signedBody((await expectedBody(w)) as ValidityBodyV1, privateKey)
 		const publicKey = Buffer.from(privateKeyToAccount(privateKey).publicKey.slice(4), "hex")
 		const leaf = async (index: bigint) => (await registerSignerLeaf(w.core, publicKey, index)).toString() as Hex
 		return {
 			request: w.request,
-			s1: publishedValidityV1(signed, 41n),
+			s1: publishedValidityV1(signed, at),
 			tee: signed.signer,
 			leaf,
-			registered: readerOf(await leaf(41n), 41n),
+			registered: readerOf(await leaf(at), at),
 		}
 	}
 
@@ -584,7 +586,7 @@ describe("checkPublishedS1", () => {
 		const given = structuredClone(s1)
 		const pending = checkPublishedS1(registered, REGISTRY, tee, given, live)
 		live.outputs = []
-		given.registrationLeafIndex = 40n
+		given.registrationLeafIndex = HELD - 1n
 		await expect(pending).resolves.toBeUndefined()
 	})
 
@@ -594,17 +596,26 @@ describe("checkPublishedS1", () => {
 		const other = privateKeyToAccount(generatePrivateKey()).address
 		const { signature: forged } = await signedBody({ ...s1, linkHash: `0x${"ab".repeat(32)}` }, privateKey)
 		const { request: another } = await world(privateKey)
-		const otherLeaf = readerOf(await leaf(42n), 41n)
+		const otherLeaf = readerOf(await leaf(HELD + 1n), HELD)
 		// Each check starts when the loop reaches it: one started early can reject before it is awaited, unhandled.
 		const cases: [() => Promise<void>, string][] = [
 			[() => checkPublishedS1(registered, REGISTRY, other, s1, request), "S1_INVALID"],
 			[() => checkPublishedS1(registered, REGISTRY, tee, { ...s1, signature: forged }, request), "S1_INVALID"],
-			[() => checkPublishedS1(registered, REGISTRY, tee, { ...s1, registrationLeafIndex: 40n }, request), "S1_INVALID"],
+			[() => checkPublishedS1(registered, REGISTRY, tee, { ...s1, registrationLeafIndex: HELD - 1n }, request), "S1_INVALID"],
 			[() => checkPublishedS1(otherLeaf, REGISTRY, tee, s1, request), "SIGNER_UNREGISTERED"],
 			[() => checkPublishedS1(readerOf(`0x${"00".repeat(32)}`, 0n), REGISTRY, tee, s1, request), "SIGNER_UNREGISTERED"],
 			[() => checkPublishedS1(registered, REGISTRY, tee, s1, another), "S1_INVALID"],
 		]
 		for (const [check, code] of cases) expect(await codeOf(check())).toBe(code)
+	})
+
+	// Fails if a wallet sends an S1 whose key's registration its anchor's L1→L2 tree does not hold yet: a recipient's
+	// wallet would find no registration for it there.
+	it("refuses a registration at the anchor tree's next leaf, and passes one below it", async () => {
+		const next = await world(undefined, HELD + 1n)
+		expect(await codeOf(checkPublishedS1(next.registered, REGISTRY, next.tee, next.s1, next.request))).toBe("SIGNER_NOT_IN_ANCHOR")
+		const last = await world(undefined, HELD)
+		await expect(checkPublishedS1(last.registered, REGISTRY, last.tee, last.s1, last.request)).resolves.toBeUndefined()
 	})
 
 	it("refuses, before any L1 read, an S1 whose signature ECDSA takes only modulo n: its rebuilt point's x is r + n", async () => {

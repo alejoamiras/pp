@@ -34,6 +34,7 @@ import {
 	parseDataMode,
 	ragequitS1Module,
 	resolveTarget,
+	screenedExitS1Module,
 	screenedS1Module,
 } from "./src/build/target.ts"
 import { testnetTarget } from "./src/build/testnet.ts"
@@ -90,6 +91,7 @@ export default defineConfig(async ({ mode, isPreview }): Promise<UserConfig> => 
 				{ find: /^#claim-s1$/, replacement: join(root, "src", "data", "adapters", claimS1Module(target)) },
 				{ find: /^#ragequit-s1$/, replacement: join(root, "src", "data", "adapters", ragequitS1Module(target)) },
 				{ find: /^#screened-s1$/, replacement: join(root, "src", "data", "adapters", screenedS1Module(target)) },
+				{ find: /^#screened-exit-s1$/, replacement: join(root, "src", "data", "adapters", screenedExitS1Module(target)) },
 				{ find: /^#checked-hub$/, replacement: join(root, "src", "data", "adapters", checkedHubModule(target)) },
 				// Every module's "zod", dependencies included, is the setup, which runs before its importer in
 				// whatever chunk either lands; the setup itself reaches zod through "zod/v4".
