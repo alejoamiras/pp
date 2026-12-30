@@ -3,10 +3,6 @@
 		"tests": 4,
 		"seconds": 173
 	},
-	"test/integration/stack/births.stack.test.ts": {
-		"tests": 1,
-		"seconds": 40
-	},
 	"test/integration/stack/bridge.stack.test.ts": {
 		"tests": 3,
 		"seconds": 50
@@ -38,10 +34,6 @@
 	"test/integration/stack/private-exit.stack.test.ts": {
 		"tests": 1,
 		"seconds": 27
-	},
-	"test/integration/stack/public-exit.stack.test.ts": {
-		"tests": 1,
-		"seconds": 31
 	},
 	"test/integration/stack/reprove.stack.test.ts": {
 		"tests": 3,

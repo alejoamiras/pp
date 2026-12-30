@@ -480,7 +480,7 @@ describe("withS1", () => {
 	it("names the block of the header the S1 was requested at, beside the S1 as given, after the payload's calls", async () => {
 		const { w, s1 } = await anchored()
 		const given = structuredClone(s1)
-		const own = await callPayload(labelledTokenArtifact, OTHER, "open_request", [])
+		const own = await callPayload(labelledTokenArtifact, OTHER, "name", [])
 		const pending = withS1(own, TOKEN, s1, w.anchor)
 		s1.registrationLeafIndex += 1n
 		own.capsules.push(new Capsule(TOKEN, VALIDITY_ANCHOR_SLOT, [new Fr(9)]))
@@ -495,7 +495,7 @@ describe("withS1", () => {
 				.map((c) => c.scope),
 		).toEqual([undefined, undefined])
 		expect(published.calls.map((c) => [c.to.toString(), c.name])).toEqual([
-			[OTHER.toString(), "open_request"],
+			[OTHER.toString(), "name"],
 			[TOKEN.toString(), "emit_validity"],
 		])
 	})

@@ -7,7 +7,7 @@ import { sponsoredFpcAddress } from "../../../src/client/payload"
 import { settleBatchGas } from "../../../src/client/settle-batch"
 import { publicCallsOf, selectorOf } from "../public-calls"
 import { captureSentTxs } from "../wallet-internals"
-import { labelBalance, publicBalance, send, sender } from "./support/actors"
+import { labelBalance, send, sender } from "./support/actors"
 import { exitKit, freshPayee } from "./support/exit-kit"
 import { poolPath } from "./support/pool-path"
 
@@ -61,7 +61,6 @@ describe("private exit", () => {
 			expect(effect.data.publicDataWrites.length).toBeGreaterThan(0)
 			expect(effect.data.publicDataWrites.every((w) => w.leafSlot.equals(feeLeaf))).toBe(true)
 			expect(await labelBalance(dev, holder.address, label)).toBe(15n)
-			expect(await publicBalance(dev, holder.address)).toBe(0n)
 
 			const [ticket, ...rest] = await client.exitTickets({ payee })
 			expect(rest).toEqual([])

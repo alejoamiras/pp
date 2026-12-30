@@ -23,7 +23,6 @@ test("the experimental stack's group needs each of its cases, TP1's three by nam
 		"TP7 x",
 		"AP1 x",
 		"AP2 x",
-		"TR6 x",
 		"TP8 x",
 	]
 	const passed = ids.map((t): [string, string] => [t, "passed"])

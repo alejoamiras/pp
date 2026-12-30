@@ -42,11 +42,13 @@ async function assertPrivateExitStage(d: ClientDeployment, node: ExitPrivateNode
 /**
  * The hub's `exit_private` of `amount` of the sender's `label` notes to `payee`, checked against
  * `path` to the registry's one root (through the label's subtree, then the other subtree's root), paid
- * by the SponsoredFPC, for the holder's wallet to send. The hub sends the public exit's content and ticket, which `exitTickets` reads and `settle`
- * pays. At most 8 notes of the label are spent; the change keeps the label. `a` must be the caller's
- * copy: it is read after the awaits.
- * @throws BridgeClientError `SPEND_MISMATCH` naming the refused field in `source`: what
- * `exitPublicPayload` refuses, a label outside [1, p), a path the circuit's format rejects;
+ * by the SponsoredFPC, for the holder's wallet to send. The hub sends the v1 exit content and its
+ * ticket, which `exitTickets` reads and `settle` pays. At most 8 notes of the label are spent; the
+ * change keeps the label. `a` must be the caller's copy: it is read after the awaits.
+ * @throws BridgeClientError `SPEND_MISMATCH` naming the refused field in `source`: a payee that is
+ * zero, wider than 160 bits, mixed-case with a failing checksum, or the portal (which the hub
+ * refuses), an amount of zero or of 2^128 or more, a label outside [1, p), a path the circuit's
+ * format rejects;
  * `STAGE_UNSUPPORTED` (`HubClass`, `TokenClass`, `NoRegistry`); `DEPLOYMENT_MISMATCH` for a missing
  * instance
  */

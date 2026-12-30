@@ -1,12 +1,11 @@
 /**
- * The two-label private exit and unshield on a local network, where TXE cannot reach: the exit pair's
- * one Outbox message for the sum, consumed from the real Outbox, with one record's expiry and no holder
- * in its public calls (P1); both pairs refused as setup-phase calls (P2); and each pair proven under one
- * record and reverted whole, both labels kept, once a post retires that root before inclusion (P3, P4).
+ * The two-label private exit on a local network, where TXE cannot reach: its one Outbox message for the
+ * sum, consumed from the real Outbox, with one record's expiry and no holder in its public calls (P1); the
+ * pair refused as a setup-phase call (P2); and the pair proven under one record and reverted whole, both
+ * labels kept, once a post retires that root before inclusion (P3).
  *
- * Both pairs share this file, and so one world on the suite's network: they need the same holder with
- * two claimed labels and the same registry posts, and this suite runs on every pull request, which the
- * token's own network suite does not. The cases share one chain and one holder, in order.
+ * This suite runs on every pull request, which the token's own network suite does not. The cases share
+ * one chain and one holder, in order.
  */
 import { getPublicEvents } from "@aztec-labs/aztec.js/events"
 import type { FeePaymentMethod } from "@aztec-labs/aztec.js/fee"
@@ -32,7 +31,6 @@ import {
 	newHolder,
 	postRoots,
 	proverOf,
-	publicBalance,
 	seeded,
 	sendDeposit,
 	untilConsumable,
@@ -87,7 +85,7 @@ async function expectRevertedWhole(world: World, proven: Proven) {
 	expect(effect.data.publicLogs.filter((l) => l.contractAddress.equals(world.hub) || l.contractAddress.equals(world.token))).toEqual([])
 }
 
-describe("the exit and unshield pairs on a local network", () => {
+describe("the exit pair on a local network", () => {
 	let world: World
 	let holder: Holder
 	const [a, b] = [newDeposit(HELD), newDeposit(HELD)] as [Deposit, Deposit]
@@ -101,11 +99,6 @@ describe("the exit and unshield pairs on a local network", () => {
 				part(amounts[0], a.label, pathOf(0)),
 				part(amounts[1], b.label, pathOf(1)),
 			]),
-			world.token,
-		)
-	const unshieldPair = (amounts: [bigint, bigint]) =>
-		seeded(
-			holder.token.methods.unshield_pair([part(amounts[0], a.label, pathOf(0)), part(amounts[1], b.label, pathOf(1))]),
 			world.token,
 		)
 	const balances = async () => [await labelBalance(holder, a.label), await labelBalance(holder, b.label)]
@@ -174,21 +167,16 @@ describe("the exit and unshield pairs on a local network", () => {
 		console.log(`P1: Outbox depth ${acceptance.depth}; exit pair to Outbox consume ${((Date.now() - started) / 1000).toFixed(1)} s`)
 	})
 
-	it('P2: each pair simulates in the app phase, and run ahead of the sponsor it fails with "setup phase"', async () => {
+	it('P2: the exit pair simulates in the app phase, and run ahead of the sponsor it fails with "setup phase"', async () => {
 		const paid = holder.opts.fee as { paymentMethod: FeePaymentMethod }
 		// Any call the app phase takes carries the setup phase's pair; this one reads a mapping.
 		const app = holder.hub.methods.portal_for(world.token)
-		for (const [name, pair] of [
-			["the exit pair", exitPair([1n, 1n])],
-			["the unshield pair", unshieldPair([1n, 1n])],
-		] as const) {
-			// The same call in the app phase simulates, so the phase is the only difference.
-			await pair.simulate({ from: holder.address, fee: holder.opts.fee } as never)
-			await expect(
-				app.simulate({ from: holder.address, fee: { ...paid, paymentMethod: runInSetup(paid.paymentMethod, pair) } } as never),
-				name,
-			).rejects.toThrow(/setup phase/)
-		}
+		const pair = exitPair([1n, 1n])
+		// The same call in the app phase simulates, so the phase is the only difference.
+		await pair.simulate({ from: holder.address, fee: holder.opts.fee } as never)
+		await expect(
+			app.simulate({ from: holder.address, fee: { ...paid, paymentMethod: runInSetup(paid.paymentMethod, pair) } } as never),
+		).rejects.toThrow(/setup phase/)
 	})
 
 	it("P3: an exit pair proven under one record reverts whole once a post retires its root before inclusion, and both labels stay", async () => {
@@ -205,30 +193,5 @@ describe("the exit and unshield pairs on a local network", () => {
 		expect((await land(world.base.node, proven)).executionResult).toBe(TxExecutionResult.REVERTED)
 		await expectRevertedWhole(world, proven)
 		expect(await balances()).toEqual(before)
-	})
-
-	it("P4: an unshield pair queues one public credit of the sum, and proven under one record it reverts whole once a post retires its root, both labels kept", async () => {
-		const before = await balances()
-		const proven = await prove(proverOf(holder), unshieldPair([4n, 3n]))
-		// One credit of the sum: neither part is in a public call.
-		expect(publicCallsOf(proven.tx)).toEqual([
-			{
-				to: world.token.toString(),
-				from: world.token.toString(),
-				calldata: [
-					await selectorOf(labelledTokenArtifact, "finish_unshield"),
-					holder.address.toBigInt(),
-					7n,
-					combineRoots(pool.root, birth),
-				],
-			},
-		])
-		expect((await world.base.node.simulatePublicCalls(proven.tx, false)).revertReason).toBeUndefined()
-		await postRoots(world, { sequence: 4n, l1Block: 4n }, pool.root, buildLeanImt([aspLeaf(randomField())]).root)
-		expect((await world.base.node.simulatePublicCalls(proven.tx, false)).revertReason?.message).toMatch(/^Assertion failed/)
-		expect((await land(world.base.node, proven)).executionResult).toBe(TxExecutionResult.REVERTED)
-		await expectRevertedWhole(world, proven)
-		expect(await balances()).toEqual(before)
-		expect(await publicBalance(holder)).toBe(0n)
 	})
 })

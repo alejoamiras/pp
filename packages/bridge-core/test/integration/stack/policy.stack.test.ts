@@ -1,5 +1,4 @@
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
-import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { Capsule, ExecutionPayload, type TxHash } from "@aztec-labs/stdlib/tx"
 import { SPEND_WINDOW } from "@pp/bridge-spec"
@@ -12,12 +11,10 @@ import { privateKeyToAccount } from "viem/accounts"
 import { createAztecNodeDebugClient } from "@aztec-labs/stdlib/interfaces/client"
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest"
 import { STACK_X_PAGE_ORIGIN } from "../../../scripts/stack-x"
-import { tokenBridgeHubArtifact } from "../../../src/artifacts"
 import type { ClaimDraft } from "../../../src/client/claim"
 import { type Cosign, type PolicyExitCosigner, settleData } from "../../../src/client/exits-chain"
 import type { ExitPin } from "../../../src/client/exits"
 import { bridgeNode } from "../../../src/client/node-transport"
-import { callPayload, sponsored } from "../../../src/client/payload"
 import { httpSigner, PolicySignerRefused, policyExitCosigner, type SignerTransport } from "../../../src/client/policy-signer"
 import { settlePublicParts, settleRequestFor } from "../../../src/client/settle-request"
 import { readTeePin, teePinInputOf } from "../../../src/client/tee-pin"
@@ -36,7 +33,7 @@ import {
 } from "../../../src/client/validity-request"
 import { rollupEndpointsOf } from "../../../src/generation-bindings"
 import { withOneOutputSeed } from "../../../src/output-seed"
-import { labelBalance, publicBalance, seedOf, send, sender } from "./support/actors"
+import { labelBalance, seedOf, send, sender } from "./support/actors"
 import { exitKit, freshPayee, oneTransaction } from "./support/exit-kit"
 import {
 	claimedWithS1,
@@ -294,44 +291,6 @@ describe("the policy signer, out of process", () => {
 			expect(await k.balanceOf(payee)).toBe(40n)
 		})
 	})
-	it("TR6 an unshield lands, and its public exit is refused by the client and the policy signer, while the registry holds no dev key to co-sign it; the unshield's change, which no S1 covers, is stored by no device", async () => {
-		await k.timed("TR6", async () => {
-			const { client, holder, label } = await claimedWithS1(k, signer, 100n, [40n])
-			const dev = k.dev()
-			const unshield = await k.unshield(holder, label, 25n)
-			// The unshield published no S1, so the token's discovery drops its change of 15.
-			expect(await labelBalance(dev, holder.address, label)).toBe(0n)
-			expect(await publicBalance(dev, holder.address)).toBe(25n)
-			const payee = freshPayee()
-			await expect(client.exitPublicPayload({ payee, amount: 25n })).rejects.toMatchObject({ code: "EXIT_WITHOUT_S1" })
-			// Built by hand, as the client builds it on a deployment without a policy signer: the hub takes it.
-			const { hub, token } = k.m.bridge!
-			const args = [AztecAddress.fromStringUnsafe(token), EthAddress.fromString(payee), 25n]
-			const exit = await callPayload(tokenBridgeHubArtifact, AztecAddress.fromStringUnsafe(hub), "exit_public", args)
-			const burn = await send(dev, holder.address, await sponsored(exit))
-			expect(await publicBalance(dev, holder.address)).toBe(0n)
-			const [ticket, ...rest] = await client.exitTickets({ payee })
-			expect(rest).toEqual([])
-			expect(ticket).toMatchObject({ kind: "public", payee, amount: 25n, l2TxHash: burn.txHash.toString() })
-			await k.until(client, ticket!, "ready")
-
-			const c = await k.settleContext()
-			const { at } = (await k.witness(ticket!))!
-			await expect(settleRequestFor(c, ticket!, at)).rejects.toMatchObject({ code: "S1_MISSING" })
-			const { effect: _, teeRegistry: __, ...parts } = await settlePublicParts(c, ticket!, at)
-			expect(await signer.cosignSettleOnceFinal(withoutS1(parts))).toEqual({ ok: false, error: "S2_S1_MISSING" })
-			// The dev key co-signs without the policy, and this generation's registry does not hold it.
-			await expect(k.client().settle(ticket!, await sender(k.m))).rejects.toMatchObject({
-				code: "SIMULATION_REVERTED",
-				revert: "UnregisteredSigner",
-			})
-			expect(await k.balanceOf(payee)).toBe(0n)
-			expect(await client.exitStatus(ticket!)).toBe("ready")
-
-			expect((await rediscovered(dev, holder)).filter((n) => n.t0.equals(unshield.txHash))).toEqual([])
-		})
-	})
-
 	it("TP3 an honest exit that published no S1 is refused S2 by the policy signer, its change is stored by no device, the dev key's co-signature is refused by the registry, and nothing settles", async () => {
 		await k.timed("TP3", async () => {
 			const { client, holder, label } = await claimedWithS1(k, signer, 100n, [40n])
