@@ -27,7 +27,7 @@ import { forgeArtifact } from "./creation"
 import { addressWord, pcr0Hash, uintWord } from "./tee-pins"
 import { deployedRuntime, scratchHome, writeKeyFile } from "./test-support"
 import { toStackManifest } from "./manifest"
-import { serializeStackManifest } from "@pp/bridge-core"
+import { serializeStackManifest, settlesThroughPolicy } from "@pp/bridge-core"
 import { DEPLOYED_BRIDGE_FIELDS } from "@pp/bridge-core/deploy"
 import { LOCAL_ASP } from "@pp/bridge-core/sandbox"
 import { ASP_RECORD_MARGIN_SEC, type ValidityLinkContext, ValidityRequestError, validityLinkOf } from "@pp/bridge-core/validity-request"
@@ -118,6 +118,11 @@ describe("the deployment file", () => {
 			})
 		expect(() => assertTransport(onFork(loopback(9000)), fork, false)).not.toThrow()
 		expect(() => assertTransport(onFork(pool1.pool.aspApiUrl), fork, false)).toThrow(/loopback stand-in/)
+	})
+
+	it("projects a generation pinned to its enclave as one that settles through the enclave's policy", () => {
+		const g8 = committed.find(([f]) => f === "testnet-own-g8.json")?.[1]
+		expect(settlesThroughPolicy(toStackManifest(parseDeployment(g8)))).toBe(true)
 	})
 
 	it("projects a stack manifest without the factory's transaction once pool and bridge exist, and the bot once expected names it", () => {

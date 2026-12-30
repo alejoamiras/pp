@@ -102,7 +102,7 @@ describe("windowedLogs", () => {
 	// Past both engines' argument caps (V8's near 125,000, Bun's below a million), so a spread of one window throws on each.
 	it("keeps a window's logs one by one, so a window holding more logs than one call takes arguments is read whole", async () => {
 		const log = { removed: false, blockNumber: 150n }
-		const many = Array.from({ length: 1_500_000 }, () => ({ ...log }))
+		const many = new Array(1_500_000).fill(log)
 		const found = await windowedLogs(100n, 200n, false, async () => many)
 		expect(found.length).toBe(many.length)
 	})
