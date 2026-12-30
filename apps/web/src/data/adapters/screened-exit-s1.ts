@@ -102,9 +102,11 @@ export function screenedExitS1(d: ScreenedDeps & { sealer: Pick<EnclaveSealer, "
 			{
 				action: actionOf(ask),
 				labels: ask.parts.map((p) => p.label),
-				// The hub refuses a zero payee and the portal only inside the wallet's simulation.
+				// The hub refuses a zero payee and the portal only inside the wallet's simulation. The payee must be the
+				// parsed address itself: the seed's key and the wallet's intent carry it as given.
 				first: () => {
-					if (!parsePayee(ask.payee, d.targets.portal).ok) throw new BridgeFailure("PAYEE_INVALID")
+					const parsed = parsePayee(ask.payee, d.targets.portal)
+					if (!parsed.ok || parsed.payee !== ask.payee) throw new BridgeFailure("PAYEE_INVALID")
 				},
 				spendable: (attempt) => spendable(from, ask, attempt),
 				intent: (seed, record) => intentOf(from, ask, seed, record),

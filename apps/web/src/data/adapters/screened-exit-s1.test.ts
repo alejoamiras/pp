@@ -171,6 +171,7 @@ describe("the page's private withdrawal through the wallet's seal", () => {
 		["a payee that is the portal", { a: { ...EXIT, payee: getAddress(TARGETS.portal) } }, "PAYEE_INVALID", 1],
 		["a zero payee", { a: { ...EXIT, payee: getAddress(A20("00")) } }, "PAYEE_INVALID", 1],
 		["a payee without its checksum", { a: { ...EXIT, payee: PAYEE.toLowerCase() as typeof PAYEE } }, "PAYEE_INVALID", 1],
+		["a payee with spaces around it", { a: { ...EXIT, payee: ` ${PAYEE} ` as typeof PAYEE } }, "PAYEE_INVALID", 1],
 		["a label its notes cannot pay", { notes: [10n] }, "OVER_NOTE_CAP", 10],
 		["an intent the page dropped", { live: () => false }, "CONTEXT_CHANGED", 4],
 		["a grant without the hub's exit_private", { grant: grantWithout("exit_private", "2e") }, "NOT_GRANTED", 4],
@@ -288,5 +289,19 @@ describe("the page's private withdrawal through the wallet's seal", () => {
 		await outcome(stale.run())
 		const [once, again] = stale.intents().map((i) => i.outputSeed)
 		expect(again).not.toBe(once)
+	})
+
+	// Fails if the seed's key leaves out the payee or a part, so an exit that pays someone else, another amount or
+	// another label goes out under the seed a different exit was sealed with.
+	test.each([
+		["another payee", { ...EXIT, payee: getAddress(A20("dd")) }],
+		["another amount", { ...EXIT, amount: 49n }],
+		["another label", { ...EXIT, label: 1n }],
+	])("right after an exit, one to %s draws its own seed", async (_, other) => {
+		const r = rig({ sign: refusing("BUSY") })
+		await outcome(r.run(EXIT))
+		await outcome(r.run(other))
+		const [kept, drawn] = r.intents().map((i) => i.outputSeed)
+		expect(drawn).not.toBe(kept)
 	})
 })
