@@ -298,6 +298,7 @@ export async function harness(tee: string, world: SpendWorld<RagequitWorld | Scr
 	const sealed: { x: Hex; y: Hex; plaintext: string }[] = []
 	const pins: TeePinResult[] = []
 	const clock = { now: 0 }
+	let handles = 0
 	/** The chain's latest block as the node reports it; a test moves its time. */
 	const tip: { header: { globalVariables: { timestamp: bigint } } } = { header: w.anchor }
 	const node = {
@@ -318,6 +319,7 @@ export async function harness(tee: string, world: SpendWorld<RagequitWorld | Scr
 		setup: {
 			pin: PIN,
 			bridge: { hub: w.core.hub, token: w.core.token, portal: w.core.portal },
+			feePayer: word("fe"),
 			link: async () => link,
 			creation: async (_core, t0) => {
 				calls.push("creation")
@@ -362,9 +364,11 @@ export async function harness(tee: string, world: SpendWorld<RagequitWorld | Scr
 		seal: async (recipient, plaintext) => {
 			calls.push("seal")
 			sealed.push({ x: bytesToHex(recipient.x), y: bytesToHex(recipient.y), plaintext: new TextDecoder().decode(plaintext) })
-			return { payload: Uint8Array.of(0xab, sealed.length), responseKey: new Uint8Array(16).fill(0xef) }
+			// Each seal's own response key, so an answer sealed under another's does not open.
+			return { payload: Uint8Array.of(0xab, sealed.length), responseKey: new Uint8Array(16).fill(0xef).fill(sealed.length, 0, 1) }
 		},
 		now: () => clock.now,
+		handle: () => new Uint8Array(16).fill(++handles),
 	}
 	const seals = new SpendSeals()
 	const session = await appSession({ [SPEND_SEAL_REQUEST]: (i: string, t: string) => sealSpend(i, t, deps, seals) })

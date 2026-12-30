@@ -94,8 +94,8 @@ takes the next unused actor, a retry takes a spare, and no actor is reused.
 
 - `plain`: a stock wallet-sdk wallet. Wallet-specific RPCs answer `Unknown wallet method`.
 - `full`: loads `@nulo-sh/wallet-sdk-schema-patch` and answers `registerToken` and
-  `isTokenRegistered`, then registers `@pp/bridge-core/wallet-schema` and answers `sealSpendRequest`,
-  building and sealing a ragequit or a screened spend itself: `transfer_private`,
+  `isTokenRegistered`, then registers `@pp/bridge-core/wallet-schema` and answers `sealSpendRequest` and
+  `sendSealedSpend`, building and sealing a ragequit or a screened spend itself: `transfer_private`,
   `transfer_private_labels`, or `exit_private` or `exit_private_pair`, through `@pp/bridge-core/transfer-payload`'s `screenedSpendCalls`. A screened
   spend's ASP record it checks under its own link's trust, before consent at the tip and again at the
   simulation's anchor. The notes it spends come from the PXE's
@@ -103,13 +103,17 @@ takes the next unused actor, a retry takes a spare, and no actor is reused.
   the method. The account may be one it got from its secret alone, on a device that held nothing of it:
   `apps/web/e2e/experimental/ragequit-s1.spec.ts` leaves that way. It seals the request with the spend's
   `nhkM`, padded to its bucket (`padValidityRequest`, `@pp/tee-seal`), and only an account imported with
-  `dedicated` keeps an `nhkM`, in memory only. It never seals a request the page drafted.
+  `dedicated` keeps an `nhkM`, in memory only. It never seals a request the page drafted, and keeps the
+  key that opens the enclave's answer. It answers a page's `simulateTx` only for the preflight's payload
+  and no `profileTx` (`test-wallet/page-calls.ts`). It is the reference for
+  [`packages/bridge-core/WALLET.md`](../bridge-core/WALLET.md), which says where it departs from a real wallet.
 
 On a generation whose manifest names a policy signer (`policy`), every `sendTx` runs a send-time check
 (`test-wallet/spend-sends.ts`): sends hold one slot in turn, with a 10-minute deadline. A hub `ragequit`,
-`exit_private` or `exit_private_pair`, or a token `transfer_private` or `transfer_private_labels`, is sent
-only as the payload a kept `sealSpendRequest` entry was built as, with the S1 signed for it, and only when
-its proof spends that request's notes and enqueues exactly its kind's hub and token calls (a ragequit its
+`exit_private` or `exit_private_pair`, or a token `transfer_private` or `transfer_private_labels`, is never
+sent through `sendTx`: it goes out only through `sendSealedSpend`, as the payload a kept `sealSpendRequest`
+entry was built as, with the S1 the enclave's answer carries for it, once, and only when its proof spends
+that request's notes and enqueues exactly its kind's hub and token calls (a ragequit its
 ticket, an exit its ticket and the token's checked burn, a transfer none); the entry must still be live and
 sealed to the latest enclave key when the transaction goes to the node. `exit_public` is refused, and so is
 every other token call that spends a private note: the token's top-level calls are an explicit list
@@ -141,7 +145,7 @@ The wallet accepts only the app id `pp` and the sandbox's chain. Only the app or
 `window.__ppTestWallet` on the wallet origin: `addAccount` (`dedicated` for the bridge), `calls`, `submitted`,
 `failNext`, `holdNext` (park until `release`), `swallowNext` (run, never answer), `dropNextSubmission` (record
 the transaction at the node hand-off, never forward it), `declineNextGrant`, `denyNextConsent`, `consents`,
-`sealSpendRequest` and `utility` (a utility call with no scopes, outside `calls`, so a spec reads what the PXE
+`sealSpendRequest`, `sendSealedSpend`, `sendAgain` (the last send again, as the page asked it) and `utility` (a utility call with no scopes, outside `calls`, so a spec reads what the PXE
 holds without syncing). The seal reaches the wallet through the `getWallet` the SDK's handler holds
 (`endpoint.ts`), so it runs the method an app's call runs.
 

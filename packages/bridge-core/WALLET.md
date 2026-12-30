@@ -1,0 +1,86 @@
+# What a wallet implements for this bridge
+
+The wallet keeps the account's keys, and everything that recognises its notes: where received ones came from, and the
+nullifiers of spends that were not broadcast. It gives them only to the enclave it checked itself. It builds, asks
+about and sends every spend. The page says what the user wants and carries sealed messages; it sees amounts, labels,
+the notes its own transactions create, and what was broadcast.
+
+The methods this adds to the Aztec wallet SDK's `WalletSchema` are in [`src/wallet-schema.ts`](src/wallet-schema.ts).
+The kit's test wallet ([`packages/e2e-kit/test-wallet`](../e2e-kit/test-wallet)) is the reference; the end of this
+page lists where it departs from what a real wallet does.
+
+## Who does what
+
+| Step | Page | Wallet |
+|---|---|---|
+| Connect | Asks for the accounts, contracts and scopes it uses, nothing more | Grants what the user picks; enforces it on every call |
+| Read balances | Calls the token's label reads | Answers them for granted accounts, values only |
+| Claim | Builds and sends the claim | Simulates the preflight's payload; sends the claim |
+| Spend (send, withdrawal, ragequit) | Sends an intent; checks the payload against it and the anchor against its own node; relays the sealed request and the sealed answer | Builds, simulates, seals to the enclave it checked; opens the answer, checks the S1, sends once |
+| After the send | Reads the transaction from its node | Remembers the outcome for the handle |
+
+## Calls a wallet answers a page
+
+1. Serve one origin and one app id; refuse other app ids and chains.
+2. Grant only the accounts the user picks, and enforce the grant on every call, each call inside a `batch` included.
+3. Answer the token's `private_balances_by_label` and `private_notes_by_label` for granted accounts.
+4. Answer a page's `simulateTx` only for the preflight's payload, exactly (`preflightPayload`: the SponsoredFPC's
+   `sponsor_unconditionally` alone), from a granted account, with no other option set. Refuse every other
+   simulation, and every `profileTx`; refuse, never answer in part. The wallet's own simulations of the spends it
+   builds are its own and never reach the page.
+
+## `sealSpendRequest(intent, tee)`
+
+5. Bound the intent's length, then parse it yourself: a malformed intent is `INVALID_REQUEST`, not a transport error.
+   Refuse an off-curve recipient, a payee with a bad checksum, and the portal as payee.
+6. Read and check the enclave pin on L1 yourself (code, PCR0, registration, key), and seal only to that key. Track the
+   latest key by L1 block and never roll it back.
+7. For a screened spend, check the ASP record under trust derived from your own read of the link: at the tip before
+   consent, the label's membership included, and again at the simulated anchor, its root on the registry.
+8. Ask consent on every call, a replay included, before any lookup that depends on your accounts. Show the account,
+   the network, the token, the recipient or payee, each label and its amount, the enclave, who pays the fee, and that
+   approving sends the transaction once, within a stated time of the approval. A replay shows the time left; it
+   never extends it.
+9. Seal only for an account you hold that was imported for the bridge. Keep its nullifier key in memory; it leaves
+   only inside sealed plaintext.
+10. Build the payload yourself from the intent; never take a payload, request, link or notes from the page. Put the
+    page's output seed in as the payload's one output-seed capsule.
+11. Simulate exactly that payload, from that account, and anchor the request at the simulation's anchor header.
+12. Identify the spent notes from the simulation's nullifiers, with each note's randomness and creating transaction.
+13. Build the request with the shared builders, which run the enclave's policy before they return. Pad it to its
+    bucket, then seal it.
+14. Keep each sealed spend in memory, bounded, until a fixed time after the approval: its payload, anchor header,
+    request, link, digest and the key that opens the enclave's answer. That key never leaves the wallet. Allow one
+    build at a time, with two waiting; past that, `SPEND_BUSY`.
+15. Answer the strict result, with a fresh random `handle` for the kept spend, or one code from the closed list; no
+    free text.
+
+## `sendSealedSpend(handle, answer)`
+
+16. Bound the answer's length (`MAX_SEALED_ANSWER_CHARS`) and alphabet before decoding it. Find the live kept spend
+    for the handle, sealed to the latest key; otherwise `SPEND_UNKNOWN`.
+17. Open the answer with the spend's key. An enclave refusal is returned as its code (`ENCLAVE_SEALED_REFUSALS`, or
+    `ENCLAVE_REFUSED` for a code not among them). An S1 is checked against your own request: the key's registration
+    in the anchor's L1→L2 tree (`signerInAnchor`), the body the policy signs for that request (`publishedS1`), and
+    the registration leaf that key's (`checkPublishedS1`).
+18. Publish the S1 into the payload you built (`withS1`) and send it under the send-time check below, once.
+19. Remember each handle's outcome while the wallet runs, bounded: the same handle again, at once or later, answers the
+    same transaction hash, `SPEND_SEND_UNCERTAIN`, or the same refusal. Only `TRANSIENT_SEALED_SEND_REFUSALS` keep
+    the spend for a new answer; every other refusal drops it, and a new attempt is a new seal. A reload loses this
+    memory, as it loses the kept spends.
+20. Answer only the strict result (`SendSealedSpendResultSchema`): the hash or one code. No SDK or PXE error text and
+    no offchain output.
+
+## `sendTx`
+
+21. On a deployment with a policy signer, refuse every spend the page sends through `sendTx`: a ragequit, a screened
+    transfer or exit, the hub's public exit, and every other token call that spends a private note.
+22. Run every send, a sealed one included, under one send slot with a deadline. Before a proven spend reaches the node,
+    check its enqueued calls and the S1 it logs, rebuild the request from the proof's effects and require it to equal
+    the kept one.
+23. Fail with `SPEND_SEND_MESSAGES` only, and report `SPEND_SEND_UNCERTAIN` once the node was called.
+
+## Where the test wallet departs from a real one
+
+It approves every consent and discovery itself, grants every account it holds, reads notes through the PXE's debug
+API, and exposes fault hooks on `window.__ppTestWallet`. None of these belong in a real wallet.

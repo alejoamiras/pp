@@ -1,5 +1,11 @@
 import { WalletSchema } from "@aztec-labs/aztec.js/wallet"
-import { registerWalletSchema, type SealSpendResult, SPEND_SEAL_REQUEST } from "@pp/bridge-core/wallet-schema"
+import {
+	registerWalletSchema,
+	type SealSpendResult,
+	type SendSealedSpendResult,
+	SPEND_SEAL_REQUEST,
+	SPEND_SEND_SEALED,
+} from "@pp/bridge-core/wallet-schema"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { appSession } from "./app-session"
 
@@ -57,5 +63,20 @@ describe("the frame's endpoint", () => {
 		await expect(keyed.sealSpendRequest("{}", "0x01")).resolves.toEqual(CONSENT_DENIED)
 		const e = await endpoint({ ok: false, refusal: "CONSENT_DENIED", detail: "free text" })
 		await expect(e.sealSpendRequest("{}", "0x01")).rejects.toThrow()
+	})
+
+	it("answers the hook's and an app's sendSealedSpend through the same getWallet, and rejects a result that carries anything beside its code", async () => {
+		registerWalletSchema(WalletSchema)
+		const unknown: SendSealedSpendResult = { ok: false, refusal: "SPEND_UNKNOWN" }
+		const wallet = { [SPEND_SEND_SEALED]: vi.fn(async (): Promise<unknown> => unknown) }
+		const e = await appSession(wallet)
+		expect(await e.appCall(SPEND_SEND_SEALED, "0x01", "AA==")).toMatchObject({ result: unknown })
+		await expect(e.sendSealedSpend("0x01", "AA==")).resolves.toEqual(unknown)
+		expect(wallet[SPEND_SEND_SEALED].mock.calls).toEqual([
+			["0x01", "AA=="],
+			["0x01", "AA=="],
+		])
+		wallet[SPEND_SEND_SEALED].mockResolvedValue({ ...unknown, detail: "the node said why" })
+		await expect(e.sendSealedSpend("0x01", "AA==")).rejects.toThrow()
 	})
 })

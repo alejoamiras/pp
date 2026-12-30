@@ -3,10 +3,10 @@ import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { Gas, type GasFees, GasSettings, ManaUsageEstimate } from "@aztec-labs/stdlib/gas"
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
-import { ExecutionPayload } from "@aztec-labs/stdlib/tx"
 import { guarded } from "./boundary"
 import { BridgeClientError } from "./errors"
-import { sponsored, sponsoredFpcAddress } from "./payload"
+import { preflightPayload } from "../wallet-schema"
+import { sponsoredFpcAddress } from "./payload"
 
 /** What a passing preflight keeps of the Aztec wallet: enough to ask again whether it holds the recipient, and where. */
 export type BoundWallet = {
@@ -178,8 +178,7 @@ export function preflight(
 		if (!(await wallet.getAccounts()).some((x) => x.item.toString().toLowerCase() === wanted))
 			throw new BridgeClientError("RECIPIENT_NOT_IN_WALLET")
 		await assertSponsorCovers(ctx.node)
-		const empty = await sponsored(new ExecutionPayload([], [], []))
-		await wallet.simulateTx(empty, { from: recipient }).catch(() => {
+		await wallet.simulateTx(await preflightPayload(), { from: recipient }).catch(() => {
 			throw new BridgeClientError("FEE_PATH_FAILED")
 		})
 		ctx.preflights.record(id, recipient, wallet, network)

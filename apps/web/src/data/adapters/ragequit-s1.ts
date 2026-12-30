@@ -10,11 +10,7 @@ import type { Fr } from "@aztec-labs/aztec.js/fields"
 import { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import { withOneOutputSeed } from "@pp/bridge-core"
 import { ragequitCalls } from "@pp/bridge-core/ragequit-payload"
-import type { SpendS1Expectation, ValidityLink } from "@pp/bridge-core/validity-request"
-import { ragequitContentV1 } from "@pp/bridge-spec"
-import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
-import { l2ToL1MessageHash } from "@pp/bridge-spec/cosign"
-import type { Address, Hex, PublicClient } from "viem"
+import type { PublicClient } from "viem"
 import type { StackManifestJson } from "../../build/target"
 import { type CapabilityTargets, registeredBy, requiredScopes } from "../capabilities"
 import { ragequitChunks } from "../chunks"
@@ -96,14 +92,6 @@ async function intended(tx: SealedSpend["tx"], d: RagequitDeps["targets"], exit:
 	return built
 }
 
-/** What the page asks of the S1: the enclave it sealed to, the link, the wallet's anchor and the exit's message. */
-function expectation(link: ValidityLink, tee: Address, anchorHash: Hex, exit: Exit): SpendS1Expectation {
-	const { hub, rollupVersion, portal, chainId } = link.core
-	const content = ragequitContentV1({ payee: exit.payee, amount: exit.amount, label: exit.label })
-	const message = l2ToL1MessageHash({ hub, rollupVersion, portal, chainId, content })
-	return { kind: "ragequit", tee, linkHash: linkHashV1(link.core), anchorHash, exitMessageHashes: [message] }
-}
-
 /**
  * Steps before the wallet builds anything: the connection, so the notes are read from its wallet and no other's; the one
  * exact chunk of them; the page's signer check, whose refusal no failed link read can stand in for; the link; then the
@@ -131,13 +119,11 @@ async function admitted(d: RagequitDeps, e: SealerEnclave, from: AztecAddress, e
  * @throws before the handoff, BridgeFailure: `NO_EXACT_CHUNKS`; a `ClaimS1Code` from the signer check or signing step,
  *   or `RAGEQUIT_CAP_REACHED`; `CONTEXT_CHANGED`, `RECIPIENT_NOT_IN_WALLET`, `NOT_GRANTED` or `SPONSOR_EMPTY`; a
  *   `SpendCode` from the wallet's seal; `SPEND_MISMATCH` for a payload other than the intent's; `RPC_INCONSISTENT` for an
- *   anchor the page's node does not hold; any other as `asSealFailure`. Past it, as `sendThroughWallet`, with
- *   `NothingSent` over the wallet's send refusals (`spendUnsent`)
+ *   anchor the page's node does not hold; any other as `asSealFailure`. Past it, as `sendSealed`
  */
 export function ragequitS1(d: RagequitDeps & { sealer: Pick<EnclaveSealer, "enclave"> }, o: RagequitSeams = {}): SealedRagequit {
 	const { enclave } = d.sealer
 	const seeds = seedKeeper()
-	const token = SdkAddress.fromStringUnsafe(d.targets.token)
 
 	async function prepared(from: AztecAddress, exit: Exit, epoch: number, attempt: SpendAttempt): Promise<SealedReady> {
 		const { tee, link } = await admitted(d, enclave, from, exit, epoch)
@@ -149,13 +135,13 @@ export function ragequitS1(d: RagequitDeps & { sealer: Pick<EnclaveSealer, "encl
 			if (err instanceof AnchorStale) attempt.drop()
 			throw err
 		})
-		return { sealed, built, header, link, expect: expectation(link, tee, sealed.anchor.hash, exit) }
+		return { sealed, built, header, link, tee, kind: "ragequit" }
 	}
 
 	const ragequit: Ragequit = async (from, exit, on) => {
 		const attempt = seeds.attempt([on.epoch, from, exit.payee, exit.label, exit.amount].join(":"), on.live)
 		const ready = await prepared(from, exit, on.epoch, attempt).catch((err: unknown) => Promise.reject(asSpendFailure(err)))
-		const to = { epoch: on.epoch, from, contracts: registeredBy("ragequit"), token, on, refused: asSpendFailure }
+		const to = { epoch: on.epoch, from, contracts: registeredBy("ragequit"), on, refused: asSpendFailure }
 		return sendSealed(d, enclave, ready, to, attempt, o)
 	}
 	return { ragequit, forget: () => seeds.clear() }

@@ -11,17 +11,24 @@ import { tokenBridgeHubArtifact } from "./artifacts"
 import { callPayload, sponsored } from "./client/payload"
 import { outputSeedCapsule } from "./output-seed"
 import {
+	ENCLAVE_SEALED_REFUSALS,
+	MAX_ASP_RECORD_BYTES,
+	preflightPayload,
 	registerWalletSchema,
+	SEALED_SEND_REFUSALS,
 	SealSpendRequestSchema,
 	SealSpendResultSchema,
+	SendSealedSpendResultSchema,
+	SendSealedSpendSchema,
 	SPEND_SEAL_REQUEST,
+	SPEND_SEND_MESSAGES,
+	SPEND_SEND_SEALED,
 	SPEND_WALLET_REFUSALS,
-	MAX_ASP_RECORD_BYTES,
 	SpendIntentV1Schema,
 	WALLET_REFUSALS,
 } from "./wallet-schema"
 
-const ok = { ok: true, payload: `0x${"ab".repeat(80)}`, responseKey: `0x${"cd".repeat(16)}` }
+const ok = { ok: true, payload: `0x${"ab".repeat(80)}`, handle: `0x${"cd".repeat(16)}` }
 
 describe("wallet schema", () => {
 	it("refuses with one closed list, the wallet's own checks in order and the pin's codes in between", () => {
@@ -44,7 +51,7 @@ describe("wallet schema", () => {
 		const { wire } = await spendOk()
 		expect(SealSpendResultSchema.safeParse(wire).success).toBe(true)
 		expect(SealSpendResultSchema.parse({ ok: false, refusal: "CONSENT_DENIED" })).toEqual({ ok: false, refusal: "CONSENT_DENIED" })
-		const { payload, responseKey } = ok
+		const { payload, handle } = ok
 		const refused = [
 			{ ...wire, note: "x" },
 			{ ok: false, refusal: "CONSENT_DENIED", detail: "x" },
@@ -53,26 +60,33 @@ describe("wallet schema", () => {
 			{ ...wire, payload: payload.toUpperCase().replace("0X", "0x") },
 			{ ...wire, payload: "0x" },
 			{ ...wire, payload: `${payload}a` },
-			{ ...wire, responseKey: `0x${"cd".repeat(15)}` },
-			{ ...wire, responseKey: `0x${"cd".repeat(17)}` },
-			// What a wallet answered to the method this schema no longer has: no anchor, no transaction.
-			{ ok: true, payload, responseKey },
+			{ ...wire, handle: `0x${"cd".repeat(15)}` },
+			{ ...wire, handle: `0x${"cd".repeat(17)}` },
+			// The key that opens the enclave's answer never crosses to the page.
+			{ ...wire, responseKey: handle },
+			{ ok: true, payload, handle },
 			{ ...wire, ok: "true" },
 		]
 		for (const r of refused) expect(SealSpendResultSchema.safeParse(r).success, JSON.stringify(r).slice(0, 120)).toBe(false)
 	})
 
-	it("adds only its own method to a schema, once, and nothing when another patch holds its name", () => {
+	it("adds only its own methods to a schema, once, and nothing when another patch holds either name", () => {
 		const other = z.function({ input: z.tuple([]), output: z.void() })
 		const schema: Record<string, unknown> = { getAccounts: other }
 		registerWalletSchema(schema)
 		// Frozen: registering again writes nothing.
 		registerWalletSchema(Object.freeze(schema))
-		expect(schema).toEqual({ getAccounts: other, [SPEND_SEAL_REQUEST]: SealSpendRequestSchema })
+		expect(schema).toEqual({
+			getAccounts: other,
+			[SPEND_SEAL_REQUEST]: SealSpendRequestSchema,
+			[SPEND_SEND_SEALED]: SendSealedSpendSchema,
+		})
 		expect(schema.getAccounts).toBe(other)
-		const held: Record<string, unknown> = { [SPEND_SEAL_REQUEST]: other }
-		expect(() => registerWalletSchema(held)).toThrow(/another patch/)
-		expect(held).toEqual({ [SPEND_SEAL_REQUEST]: other })
+		for (const name of [SPEND_SEAL_REQUEST, SPEND_SEND_SEALED]) {
+			const held: Record<string, unknown> = { [name]: other }
+			expect(() => registerWalletSchema(held)).toThrow(/another patch/)
+			expect(held).toEqual({ [name]: other })
+		}
 	})
 
 	it("is one method the SDK validates on both sides once registered, and the SDK has no way to seal a page's draft", async () => {
@@ -110,6 +124,41 @@ async function spendOk() {
 	const answer = { ...ok, anchor: { number: 7, hash: word(0xb10cn) }, tx }
 	return { tx, wire: JSON.parse(jsonStringify(answer)) as Record<string, unknown> }
 }
+
+describe("sendSealedSpend", () => {
+	it("answers a transaction hash or one code: the enclave's, then the wallet's check, then the send's", () => {
+		expect(SEALED_SEND_REFUSALS).toEqual([
+			...ENCLAVE_SEALED_REFUSALS,
+			"ENCLAVE_REFUSED",
+			"RESPONSE_MALFORMED",
+			"S1_INVALID",
+			"SIGNER_UNREGISTERED",
+			"SIGNER_NOT_IN_ANCHOR",
+			"NODE_INCONSISTENT",
+			"L1_UNAVAILABLE",
+			"SPEND_UNKNOWN",
+			...SPEND_SEND_MESSAGES,
+		])
+		expect(ENCLAVE_SEALED_REFUSALS.slice(-5)).toEqual(["REQUEST_MALFORMED", "METHOD_REFUSED", "BUSY", "UNAVAILABLE", "CAP_REACHED"])
+		const txHash = word(0x7a5n)
+		expect(SendSealedSpendResultSchema.parse({ ok: true, txHash })).toEqual({ ok: true, txHash })
+		const refused = [
+			{ ok: true, txHash, offchainEffects: [] },
+			{ ok: true, txHash: txHash.toUpperCase().replace("0X", "0x") },
+			{ ok: true, txHash: word(BN254_P) },
+			{ ok: false, refusal: "BUSY", detail: "x" },
+			{ ok: false, refusal: "Simulation error: x" },
+		]
+		for (const r of refused) expect(SendSealedSpendResultSchema.safeParse(r).success, JSON.stringify(r)).toBe(false)
+	})
+
+	it("is the one simulation a page may ask: the sponsor's call alone, from no account's code", async () => {
+		const p = await preflightPayload()
+		expect(p.calls.map((c) => c.name)).toEqual(["sponsor_unconditionally"])
+		expect([p.authWitnesses, p.capsules, p.extraHashedArgs]).toEqual([[], [], []])
+		expect(p.feePayer).toEqual(p.calls[0]!.to)
+	})
+})
 
 describe("sealSpendRequest", () => {
 	it("refuses with the wallet's codes, then the build's own", () => {

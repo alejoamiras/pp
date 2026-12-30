@@ -36,7 +36,7 @@ export type SignerLeaf = { readonly tee: Address; readonly index: bigint }
  * `signer`'s registration leaf, read as `registrationMessageOf` reads it, once the L1→L2 tree at `anchor` holds it: an
  * S1 anchored before that names a key a recipient's wallet may not find yet. Run it before the enclave is asked, so a
  * request anchored too early costs none of a note's few signatures, and publish the S1 at the leaf it returns
- * (`publishedS1`, `publishedSpendS1`), so the index published is the index checked.
+ * (`publishedS1`), so the index published is the index checked.
  * @throws ValidityRequestError `SIGNER_NOT_IN_ANCHOR` for a leaf at or past the tree's next one; as `registrationMessageOf`
  */
 export async function signerInAnchor(

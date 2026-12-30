@@ -84,8 +84,10 @@ test("reads its enclave pin from L1 in the browser, asks consent, and keeps the 
 	await inWallet(frame, "denyNextConsent")
 	expect(await seal(dedicated)).toEqual({ ok: false, refusal: "CONSENT_DENIED" })
 
-	expect(await inWallet(frame, "consents")).toEqual([
-		{ accounts: [actor.address], tee, operation: "sealSpend", exit: EXIT },
-		{ accounts: [dedicated], tee, operation: "sealSpend", exit: EXIT },
+	// Each consent says the approval sends the spend once, within the wallet's window of it.
+	const asked = { tee, operation: "sealAndSend", sends: { once: true, withinMs: 10 * 60_000 }, exit: EXIT }
+	expect(await inWallet(frame, "consents")).toMatchObject([
+		{ ...asked, accounts: [actor.address] },
+		{ ...asked, accounts: [dedicated] },
 	])
 })

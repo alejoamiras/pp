@@ -1,5 +1,5 @@
 import type { Seed, TestWalletIdentity, TestWalletProfile } from "./profile"
-import type { SealSpendResult } from "@pp/bridge-core/wallet-schema"
+import type { SealSpendResult, SendSealedSpendResult } from "@pp/bridge-core/wallet-schema"
 import type { ConsentRequest } from "./consent"
 
 /** The suite's control surface, reached through the wallet frame. */
@@ -34,12 +34,14 @@ export interface TestWalletControl {
 	consents: () => Promise<ConsentRequest[]>
 	/** The wallet method an app's `sealSpendRequest` reaches, through the getWallet the SDK's handler holds. */
 	sealSpendRequest: (intent: string, tee: string) => Promise<SealSpendResult>
+	/** The wallet method an app's `sendSealedSpend` reaches, the same way. */
+	sendSealedSpend: (handle: string, answer: string) => Promise<SendSealedSpendResult>
 	/**
-	 * Runs the last `sendTx` the app asked for again, with the same arguments, through the same traced wallet: `null` once
-	 * it is sent, else its error's message.
-	 * @throws Error when no `sendTx` ran yet
+	 * Runs the last send the app asked for, `sendTx` or `sendSealedSpend`, again, with the same arguments, through the same
+	 * traced wallet: the hash it answers, or its error's message or refusal.
+	 * @throws Error when no send ran yet
 	 */
-	sendAgain: () => Promise<string | null>
+	sendAgain: () => Promise<{ txHash: string } | { error: string }>
 	/**
 	 * Runs a utility call (`jsonStringify` of a `FunctionCall`) with no scopes, so it syncs nothing, and outside the
 	 * method count; its result fields as hex.

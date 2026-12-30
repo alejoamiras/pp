@@ -2,6 +2,7 @@ import { NO_WAIT } from "@aztec-labs/aztec.js/contracts"
 import { WalletSchema } from "@aztec-labs/aztec.js/wallet"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
+import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import type { Logger } from "@aztec-labs/foundation/log"
 import {
 	type ContractArtifact,
@@ -11,22 +12,13 @@ import {
 	getAllFunctionAbis,
 	getFunctionReturnType,
 } from "@aztec-labs/stdlib/abi"
-import { AuthWitness } from "@aztec-labs/stdlib/auth-witness"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { Gas, GasSettings } from "@aztec-labs/stdlib/gas"
 import { computeCalldataHash } from "@aztec-labs/stdlib/hash"
 import { PublicCallRequest } from "@aztec-labs/stdlib/kernel"
 import type { PrivateLog } from "@aztec-labs/stdlib/logs"
-import {
-	Capsule,
-	ExecutionPayload,
-	HashedValues,
-	PendingTxReceipt,
-	PublicCallRequestWithCalldata,
-	type Tx,
-	TxHash,
-} from "@aztec-labs/stdlib/tx"
-import { labelledTokenArtifact, OUTPUT_SEED_SLOT, tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
+import { Capsule, ExecutionPayload, PendingTxReceipt, PublicCallRequestWithCalldata, type Tx, TxHash } from "@aztec-labs/stdlib/tx"
+import { labelledTokenArtifact, tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
 import {
 	type SimulatedEffects,
 	VALIDITY_ANCHOR_SLOT,
@@ -35,7 +27,7 @@ import {
 	validityFromCapsule,
 	withS1,
 } from "@pp/bridge-core/validity-request"
-import { registerWalletSchema } from "@pp/bridge-core/wallet-schema"
+import { MAX_SEALED_ANSWER_CHARS, registerWalletSchema, SPEND_SEND_SEALED, type SendSealedSpendResult } from "@pp/bridge-core/wallet-schema"
 import { exitContentV1 } from "@pp/bridge-spec"
 import { validityLogsV1, validitySiloedTagV1 } from "@pp/bridge-spec/aztec/da"
 import { registerSignerLeaf } from "@pp/bridge-spec/aztec/register-signer"
@@ -43,6 +35,7 @@ import { publishedValidityV1, type ValidityBodyV1, type ValidityV1, validityDige
 import type { ScreenedWorld } from "@pp/tee-policy/fixtures"
 import { LABEL, type RagequitWorld } from "@pp/tee-policy/fixtures/ragequit-world"
 import { privateLog } from "@pp/tee-policy/fixtures/synthetic"
+import type { SignedValidityV1 } from "@pp/tee-policy/policy-signer"
 import { ValidityRequestV1Schema } from "@pp/tee-policy/requests"
 import { checkValidity } from "@pp/tee-policy/validity"
 import type { Hex } from "viem"
@@ -154,10 +147,29 @@ async function s1Logs(s1: ValidityV1, token: Hex): Promise<PrivateLog[]> {
 	return (await validityLogsV1(s1)).map((l) => privateLog([tag, ...l.slice(1)]))
 }
 
-/** `body` signed by `key` and published at `leaf`, as the enclave answers and the page publishes it. */
-async function signedS1(body: ValidityBodyV1, key: Hex = KEY, leaf = LEAF): Promise<ValidityV1> {
+/** `body` signed by `key`, as the enclave's answer carries it. */
+async function signedBy(body: ValidityBodyV1, key: Hex = KEY): Promise<SignedValidityV1> {
 	const signature = await sign({ hash: validityDigestV1(body), privateKey: key, to: "hex" })
-	return publishedValidityV1({ ...body, signer: privateKeyToAccount(key).address, signature }, leaf)
+	return { ...body, signer: privateKeyToAccount(key).address, signature }
+}
+
+/** `body` signed by `key` and published at `leaf`, as the wallet publishes the enclave's answer. */
+const signedS1 = async (body: ValidityBodyV1, key: Hex = KEY, leaf = LEAF): Promise<ValidityV1> =>
+	publishedValidityV1(await signedBy(body, key), leaf)
+
+/** The envelope's response label. The suite may not load the enclave's half of the envelope, so it seals as that does. */
+const RESPONSE_AAD = new TextEncoder().encode("pp.bridge.v1/resp")
+
+/**
+ * `value` as the enclave's front hands back its answer to `entry`'s request: its JSON then `pad`, sealed under the
+ * entry's response key as `nonce ‖ AES-128-GCM ciphertext+tag`, in standard base64.
+ */
+async function answerTo(entry: Pick<KeptSpend, "responseKey">, value: unknown, pad = ""): Promise<string> {
+	const key = await crypto.subtle.importKey("raw", Uint8Array.from(entry.responseKey), "AES-GCM", false, ["encrypt"])
+	const iv = crypto.getRandomValues(new Uint8Array(12))
+	const plaintext = new TextEncoder().encode(jsonStringify(value) + pad)
+	const sealed = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: RESPONSE_AAD }, key, plaintext)
+	return Buffer.from([...iv, ...new Uint8Array(sealed)]).toString("base64")
 }
 
 type Proven = { enqueued?: PublicCallRequestWithCalldata[]; logs?: PrivateLog[]; effects?: SimulatedEffects }
@@ -219,22 +231,6 @@ async function proofOf(payload: ExecutionPayload, world: AnyWorld): Promise<Tx> 
 	return provenTx({ enqueued: [ticket], logs, effects: (await simulated(payload, world)).effects })
 }
 
-/** `p` with the parts `o` names in place of its own. */
-const changed = (p: ExecutionPayload, o: Partial<ExecutionPayload>) =>
-	new ExecutionPayload(
-		o.calls ?? p.calls,
-		o.authWitnesses ?? p.authWitnesses,
-		o.capsules ?? p.capsules,
-		o.extraHashedArgs ?? p.extraHashedArgs,
-		"feePayer" in o ? o.feePayer : p.feePayer,
-	)
-
-/** `p`'s capsules with the first at `slot` carrying `data` instead. */
-const replaced = (p: ExecutionPayload, slot: Fr, data: Fr[]) => {
-	const at = p.capsules.findIndex((c) => c.storageSlot.equals(slot))
-	return p.capsules.map((c, i) => (i === at ? new Capsule(c.contractAddress, c.storageSlot, data) : c))
-}
-
 const ticketArgs = ({ w }: SpendWorld) => {
 	const [exit] = w.request.exits
 	return [AztecAddress.fromStringUnsafe(w.core.token), EthAddress.fromString(exit!.payee), exit!.parts[0]!.amount, LABEL]
@@ -243,10 +239,10 @@ const ticketArgs = ({ w }: SpendWorld) => {
 type Step = "simulate" | "prove" | "l1" | "witness" | "transport" | "receipt"
 
 /**
- * A test wallet on a policy generation (unless `policy` is false), whose sends run the SDK's own `sendTx` over fakes, behind a
- * frame endpoint. Each step can be held until the test opens it, or fail once with any value: the simulation, the proof, the S1's
- * registration read, stage (b)'s witness read, the node transport and the receipt wait. Its builder (`seal`) keeps its
- * entries where the check finds them.
+ * A test wallet of the `full` profile on a policy generation (unless `policy` is false), whose sends run the SDK's own
+ * `sendTx` over fakes, behind a frame endpoint. Each step can be held until the test opens it, or fail once with any
+ * value: the simulation, the proof, the S1's registration reads, stage (b)'s witness read, the node transport and the
+ * receipt wait. Its builder (`seal`) keeps its entries where the check finds them.
  */
 async function sendHarness<W extends RagequitWorld | ScreenedWorld = RagequitWorld>(o: { policy?: boolean; world?: SpendWorld<W> } = {}) {
 	const world = (o.world ?? (await spendWorld())) as SpendWorld<W>
@@ -298,6 +294,7 @@ async function sendHarness<W extends RagequitWorld | ScreenedWorld = RagequitWor
 		},
 	}
 	const wallet = new TestWallet(pxe as never, node as never, {} as never, {} as never, silent)
+	wallet.profile = "full"
 	const simulation = {
 		privateExecutionResult: { entrypoint: { offchainEffects: [], nestedExecutionResults: [] } },
 		gasUsed: { totalGas: Gas.empty(), teardownGas: Gas.empty() },
@@ -333,13 +330,21 @@ async function sendHarness<W extends RagequitWorld | ScreenedWorld = RagequitWor
 	const internals = wallet as unknown as { observeSubmissions(): void; sends: SpendSends | null }
 	internals.observeSubmissions()
 	internals.sends = o.policy === false ? null : new SpendSends(setup, new SendSlot(timer))
-	const entered = vi.spyOn(wallet, "sendTx")
+	const entered = [vi.spyOn(wallet, "sendTx"), vi.spyOn(wallet, "sendSealedSpend")]
 	const session = await appSession(wallet)
 
 	/** The page's `sendTx` through the frame's handler: `SENT`, or the exact message it failed with. */
 	const send = async (payload: ExecutionPayload, opts: Record<string, unknown> = {}) => {
 		const reply = (await session.appCall("sendTx", payload, { from: w.owner.address, wait: NO_WAIT, ...opts })) as { error?: string }
 		return reply.error ?? SENT
+	}
+	/** The page's `sendSealedSpend` through the frame's handler: its result, or the handler's error. */
+	const sealedCall = async (handle: string, answer: string) =>
+		(await session.appCall(SPEND_SEND_SEALED, handle, answer)) as { result?: SendSealedSpendResult; error?: string }
+	/** `sealedCall` as one word: `SENT`, the refusal, or the handler's error. */
+	const sendSealed = async (handle: string, answer: string) => {
+		const { result, error } = await sealedCall(handle, answer)
+		return result ? (result.ok ? SENT : result.refusal) : (error ?? "no result")
 	}
 	/** Holds every call of `step` until the returned function runs. */
 	const hold = (step: Step) => {
@@ -351,23 +356,31 @@ async function sendHarness<W extends RagequitWorld | ScreenedWorld = RagequitWor
 		}
 	}
 	const count = (step: Step) => steps.filter((s) => s === step).length
-	/** Seals the world's spend for `seed`, and the payload the page then sends: the wallet's `tx` with its S1 published. */
-	const sealed = async (seed = "05", signed = (body: ValidityBodyV1) => signedS1(body)) => {
+	/**
+	 * Seals the world's spend for `seed`: its handle and kept entry, the body the policy signs for its request, the
+	 * enclave's answer signed by `signs` and sealed under the entry's key, and the S1 the wallet publishes from a good one
+	 * and the payload with it, which the page's `sendTx` is refused.
+	 */
+	const sealed = async (seed = "05", signs: (body: ValidityBodyV1) => Promise<SignedValidityV1> = signedBy) => {
 		const asked =
 			w.request.kind === "screened"
 				? screenedIntent(world as unknown as TransferWorld, seed)
 				: intent(seed, {}, world as unknown as SpendWorld)
-		const answer = await seal.ask(asked)
-		if (!answer.ok) throw new Error(`refused ${answer.refusal}`)
-		const request = await ValidityRequestV1Schema.parseAsync(JSON.parse(seal.sealed.at(-1)!.plaintext).params)
+		const sealedSpend = await seal.ask(asked)
+		if (!sealedSpend.ok) throw new Error(`refused ${sealedSpend.refusal}`)
+		const { handle } = sealedSpend
+		const entry = seal.seals.kept.byHandle(handle, seal.clock.now)!
+		// The request as the enclave parses it out of the sealed plaintext.
+		const request = await ValidityRequestV1Schema.parseAsync(JSON.parse(jsonStringify(entry.request)))
 		const body = await checkValidity(request)
-		const entry = seal.seals.kept.byDigest(validityDigestV1(body), seal.clock.now)!
-		const s1 = await signed(body)
-		const tx = answer.tx as ExecutionPayload
-		return { tx, body, entry, s1, payload: await withS1(tx, token, s1, w.anchor) }
+		const signed = await signs(body)
+		const s1 = await signedS1(body)
+		const tx = sealedSpend.tx as ExecutionPayload
+		const answer = await answerTo(entry, { ok: true, result: signed })
+		return { handle, entry, body, signed, answer, s1, tx, payload: await withS1(tx, token, s1, w.anchor) }
 	}
 	/** Whether the kept map no longer holds `entry`. */
-	const dropped = (entry: KeptSpend) => seal.seals.kept.byDigest(entry.digest, seal.clock.now) !== entry
+	const dropped = (entry: KeptSpend) => seal.seals.kept.byHandle(entry.handle, seal.clock.now) !== entry
 	const ordinary = async () => new ExecutionPayload([await call(labelledTokenArtifact, token, "transfer_public")], [], [])
 	return {
 		world,
@@ -382,6 +395,8 @@ async function sendHarness<W extends RagequitWorld | ScreenedWorld = RagequitWor
 		timer,
 		transported,
 		send,
+		sealedCall,
+		sendSealed,
 		hold,
 		count,
 		proved: () => proofs,
@@ -389,12 +404,14 @@ async function sendHarness<W extends RagequitWorld | ScreenedWorld = RagequitWor
 		dropped,
 		ordinary,
 		reached: (step: Step, n = 1) => waitFor(() => count(step) >= n),
-		entered: (n: number) => waitFor(() => entered.mock.calls.length >= n),
+		/** Returns once the page's `sendTx` and `sendSealedSpend` were entered `n` times in all. */
+		entered: (n: number) => waitFor(() => entered.reduce((sum, spy) => sum + spy.mock.calls.length, 0) >= n),
 		submitted: () => [wallet.submitted.length, transported.length],
 	}
 }
 
 type Harness = Awaited<ReturnType<typeof sendHarness>>
+type Sealed = Awaited<ReturnType<Harness["sealed"]>>
 
 /** `reply` is `code`, nothing reached the node, and, when the check found `entry`, it is no longer kept. */
 function refused(h: Harness, reply: string, code: string, entry?: KeptSpend) {
@@ -421,12 +438,30 @@ describe("the send slot", { timeout: 30_000 }, () => {
 		expect(await h.send(ordinary)).toBe(SENT)
 	})
 
-	it("refuses a protected send whose deadline passes during stage (a) before it proves, and the sends waiting and new as stuck", async () => {
+	it("refuses a sealed send as stuck while a dead send holds the slot, ends its spend, and seals the same intent anew", async () => {
 		const h = await sendHarness()
-		const { payload, entry } = await h.sealed()
+		const s = await h.sealed()
+		const ordinary = await h.ordinary()
+		const prove = h.hold("prove")
+		const late = h.send(ordinary)
+		await h.reached("prove")
+		h.timer.advance(SEND_DEADLINE_MS)
+		expect(await soon(h.sendSealed(s.handle, s.answer))).toBe("SPEND_WALLET_STUCK")
+		expect(h.dropped(s.entry)).toBe(true)
+		prove()
+		refused(h, await late, "SPEND_SEND_REFUSED")
+		expect(await h.sendSealed(s.handle, s.answer)).toBe("SPEND_WALLET_STUCK")
+		const next = await h.sealed()
+		expect(next.handle).not.toBe(s.handle)
+		expect(await h.sendSealed(next.handle, next.answer)).toBe(SENT)
+	})
+
+	it("refuses a sealed send whose deadline passes during its registration read, before it proves, and the sends waiting and new as stuck", async () => {
+		const h = await sendHarness()
+		const { handle, answer, entry } = await h.sealed()
 		const ordinary = await h.ordinary()
 		const read = h.hold("l1")
-		const late = h.send(payload)
+		const late = h.sendSealed(handle, answer)
 		await h.reached("l1")
 		const waiting = h.send(ordinary)
 		await h.entered(2)
@@ -439,12 +474,12 @@ describe("the send slot", { timeout: 30_000 }, () => {
 		expect(await h.send(ordinary)).toBe(SENT)
 	})
 
-	it("refuses a protected send's proof that arrives after its deadline, and the sends waiting and new as stuck", async () => {
+	it("refuses a sealed send's proof that arrives after its deadline, and the sends waiting and new as stuck", async () => {
 		const h = await sendHarness()
-		const { payload, entry } = await h.sealed()
+		const { handle, answer, entry } = await h.sealed()
 		const ordinary = await h.ordinary()
 		const prove = h.hold("prove")
-		const late = h.send(payload)
+		const late = h.sendSealed(handle, answer)
 		await h.reached("prove")
 		const waiting = h.send(ordinary)
 		await h.entered(2)
@@ -456,12 +491,12 @@ describe("the send slot", { timeout: 30_000 }, () => {
 		expect(await h.send(ordinary)).toBe(SENT)
 	})
 
-	it("refuses a protected send whose deadline passes during stage (b), right before the node, and the sends waiting and new as stuck", async () => {
+	it("refuses a sealed send whose deadline passes during stage (b), right before the node, and the sends waiting and new as stuck", async () => {
 		const h = await sendHarness()
-		const { payload, entry } = await h.sealed()
+		const { handle, answer, entry } = await h.sealed()
 		const ordinary = await h.ordinary()
 		const witness = h.hold("witness")
-		const late = h.send(payload)
+		const late = h.sendSealed(handle, answer)
 		await h.reached("witness")
 		const waiting = h.send(ordinary)
 		await h.entered(2)
@@ -473,26 +508,31 @@ describe("the send slot", { timeout: 30_000 }, () => {
 		expect(await h.send(ordinary)).toBe(SENT)
 	})
 
-	it("keeps a holder whose deadline passes during its transport call through its receipt wait, refusing every other send as stuck until it settles", async () => {
-		const h = await sendHarness()
-		const { payload, entry } = await h.sealed()
-		const ordinary = await h.ordinary()
-		const transport = h.hold("transport")
-		const receipt = h.hold("receipt")
-		const late = h.send(payload, { wait: { interval: 0.001 } })
-		await h.reached("transport")
-		const waiting = h.send(ordinary)
-		await h.entered(2)
-		h.timer.advance(SEND_DEADLINE_MS)
-		expect(await soon(waiting)).toBe("SPEND_WALLET_STUCK")
-		expect(await soon(h.send(ordinary))).toBe("SPEND_WALLET_STUCK")
-		transport()
-		await h.reached("receipt")
-		expect(await soon(h.send(ordinary))).toBe("SPEND_WALLET_STUCK")
-		receipt()
-		expect([await late, h.dropped(entry)]).toEqual(["SPEND_SEND_UNCERTAIN", true])
-		expect(await h.send(ordinary)).toBe(SENT)
-		expect(h.submitted()).toEqual([2, 2])
+	it("keeps a holder whose deadline passes during its transport call until its send settles, an ordinary send's receipt wait included, refusing every other send as stuck meanwhile", async () => {
+		for (const sealedSend of [true, false]) {
+			const h = await sendHarness()
+			const { handle, answer, entry } = await h.sealed()
+			const ordinary = await h.ordinary()
+			const transport = h.hold("transport")
+			const receipt = h.hold("receipt")
+			// A sealed send answers once the node took it; an ordinary one here waits for its receipt.
+			const late = sealedSend ? h.sendSealed(handle, answer) : h.send(ordinary, { wait: { interval: 0.001 } })
+			await h.reached("transport")
+			const waiting = h.send(ordinary)
+			await h.entered(2)
+			h.timer.advance(SEND_DEADLINE_MS)
+			expect(await soon(waiting)).toBe("SPEND_WALLET_STUCK")
+			expect(await soon(h.send(ordinary))).toBe("SPEND_WALLET_STUCK")
+			transport()
+			if (!sealedSend) {
+				await h.reached("receipt")
+				expect(await soon(h.send(ordinary))).toBe("SPEND_WALLET_STUCK")
+			}
+			receipt()
+			expect([await late, h.dropped(entry)]).toEqual(sealedSend ? [SENT, true] : ["the receipt wait failed", false])
+			expect(await h.send(ordinary)).toBe(SENT)
+			expect(h.submitted()).toEqual([2, 2])
+		}
 	})
 
 	it("never lets a deadline fire during a receipt wait, and a send that settles after it freed the slot never frees the next holder's", async () => {
@@ -546,43 +586,31 @@ describe("the send slot", { timeout: 30_000 }, () => {
 		expect(h.submitted()).toEqual([9, 9])
 	})
 
-	it("sends a kept entry once: a second send of it, waiting while the first proves, fails at stage (a)", async () => {
+	it("sends an entry evicted from the kept map after its send took it, and drops only that entry", async () => {
 		const h = await sendHarness()
-		const { payload } = await h.sealed()
+		const { handle, answer, entry } = await h.sealed()
 		const prove = h.hold("prove")
-		const first = h.send(payload)
-		await h.reached("prove")
-		const second = h.send(payload)
-		await h.entered(2)
-		prove()
-		expect(await Promise.all([first, second])).toEqual([SENT, "SPEND_SEND_REFUSED"])
-		expect([h.count("prove"), ...h.submitted()]).toEqual([1, 1, 1])
-	})
-
-	it("sends an entry evicted from the kept map after stage (a) took it, and drops only that entry", async () => {
-		const h = await sendHarness()
-		const { payload, entry } = await h.sealed()
-		const prove = h.hold("prove")
-		const sending = h.send(payload)
+		const sending = h.sendSealed(handle, answer)
 		await h.reached("prove")
 		const { kept } = h.seal.seals
-		const stub = (i: number) => ({ ...entry, slot: `stub ${i}`, digest: word(i.toString(16).padStart(2, "0")) })
+		const hex = (i: number) => i.toString(16).padStart(2, "0")
+		const stub = (i: number) => ({ ...entry, slot: `stub ${i}`, handle: `0x${hex(0x80 + i).repeat(16)}` as Hex, digest: word(hex(i)) })
 		for (let i = 0; i < 16; i++) kept.keep(stub(i), h.seal.clock.now)
 		// The same intent sealed again: an entry of the same digest, which the send must not touch.
-		expect((await h.seal.ask(intent())).ok).toBe(true)
-		const again = kept.byDigest(entry.digest, h.seal.clock.now)
-		expect(again).toBeDefined()
-		expect(again).not.toBe(entry)
+		const resealed = await h.seal.ask(intent())
+		if (!resealed.ok) throw new Error(`refused ${resealed.refusal}`)
+		const again = kept.byHandle(resealed.handle, h.seal.clock.now)
+		expect([again?.digest, again === entry]).toEqual([entry.digest, false])
 		prove()
 		expect(await sending).toBe(SENT)
-		expect(kept.byDigest(entry.digest, h.seal.clock.now)).toBe(again)
+		expect(kept.byHandle(resealed.handle, h.seal.clock.now)).toBe(again)
 	})
 
-	it("refuses a protected send whose proven transaction takes no protected branch", async () => {
+	it("refuses a sealed send whose proven transaction takes no protected branch", async () => {
 		const h = await sendHarness()
-		const { payload, entry } = await h.sealed()
+		const { handle, answer, entry } = await h.sealed()
 		h.prover.prove = async () => provenTx({})
-		refused(h, await h.send(payload), "SPEND_SEND_REFUSED", entry)
+		refused(h, await h.sendSealed(handle, answer), "SPEND_SEND_REFUSED", entry)
 		expect(h.proved()).toBe(1)
 	})
 
@@ -598,7 +626,7 @@ describe("the send slot", { timeout: 30_000 }, () => {
 		const a = await h.sealed("05")
 		const b = await h.sealed("06")
 		const prove = h.hold("prove")
-		const both = [h.send(a.payload), h.send(b.payload)]
+		const both = [h.sendSealed(a.handle, a.answer), h.sendSealed(b.handle, b.answer)]
 		await h.reached("prove")
 		await h.entered(2)
 		prove()
@@ -608,11 +636,11 @@ describe("the send slot", { timeout: 30_000 }, () => {
 
 	it("sends an ordinary send that arrives while a ragequit proves, after it", async () => {
 		const h = await sendHarness()
-		const { payload } = await h.sealed()
+		const { handle, answer } = await h.sealed()
 		const ordinary = await h.ordinary()
 		const prove = h.hold("prove")
 		const transport = h.hold("transport")
-		const ragequit = h.send(payload)
+		const ragequit = h.sendSealed(handle, answer)
 		await h.reached("prove")
 		const later = h.send(ordinary)
 		await h.entered(2)
@@ -627,25 +655,112 @@ describe("the send slot", { timeout: 30_000 }, () => {
 	})
 })
 
+describe("a sealed send's outcome", { timeout: 30_000 }, () => {
+	it("answers the same handle sent twice at once from one proof and one transport, both with its hash, and later with that hash and no new proof", async () => {
+		const h = await sendHarness()
+		const { handle, answer, entry } = await h.sealed()
+		const prove = h.hold("prove")
+		const first = h.sealedCall(handle, answer)
+		await h.reached("prove")
+		const second = h.sealedCall(handle, answer)
+		prove()
+		const [a, b] = await Promise.all([first, second])
+		expect(a.result).toEqual({ ok: true, txHash: h.transported[0]?.getTxHash().toString() })
+		expect(b.result).toEqual(a.result)
+		expect([h.proved(), h.count("transport"), h.dropped(entry)]).toEqual([1, 1, true])
+		// Later, and whatever answer comes with it.
+		for (const again of [answer, "AAAA"]) expect((await h.sealedCall(handle, again)).result).toEqual(a.result)
+		expect([h.proved(), h.count("transport"), ...h.submitted()]).toEqual([1, 1, 1, 1])
+	})
+
+	it("answers a lost reply, a transport that fails once the node was called, as uncertain, and the same handle again as uncertain with no second transport", async () => {
+		const h = await sendHarness()
+		const { handle, answer, entry } = await h.sealed()
+		h.failing.set("transport", new Error("the connection dropped"))
+		expect(await h.sendSealed(handle, answer)).toBe("SPEND_SEND_UNCERTAIN")
+		expect(await h.sendSealed(handle, answer)).toBe("SPEND_SEND_UNCERTAIN")
+		expect([h.proved(), h.count("transport"), h.dropped(entry)]).toEqual([1, 1, true])
+	})
+
+	it("ends the spend on a deterministic refusal, the enclave's or the wallet's: drops the entry, answers its handle with that refusal again, and seals the same intent anew under a new handle", async () => {
+		const h = await sendHarness()
+		const refusals: [string, (s: Sealed) => Promise<string>][] = [
+			["S1_INPUT_TX", (s) => answerTo(s.entry, { ok: false, error: "S1_INPUT_TX" })],
+			["S1_INVALID", async (s) => answerTo(s.entry, { ok: true, result: await signedBy({ ...s.body, linkHash: word("ab") }) })],
+		]
+		for (const [code, refusing] of refusals) {
+			const s = await h.sealed()
+			expect(await h.sendSealed(s.handle, await refusing(s)), code).toBe(code)
+			expect(h.dropped(s.entry), code).toBe(true)
+			expect(await h.sendSealed(s.handle, s.answer), code).toBe(code)
+			const next = await h.sealed()
+			expect([next.handle === s.handle, next.entry === s.entry], code).toEqual([false, false])
+		}
+		expect([h.count("simulate"), ...h.submitted()]).toEqual([0, 0, 0])
+		const last = await h.sealed()
+		expect(await h.sendSealed(last.handle, last.answer)).toBe(SENT)
+	})
+
+	it("keeps the spend on a transient refusal, BUSY in the enclave's answer or a failed registration read, and sends the same handle on a good answer then", async () => {
+		const h = await sendHarness()
+		const { handle, answer, entry } = await h.sealed()
+		expect(await h.sendSealed(handle, await answerTo(entry, { ok: false, error: "BUSY" }))).toBe("BUSY")
+		expect(h.dropped(entry)).toBe(false)
+		h.failing.set("l1", new Error("the L1 node is down"))
+		expect(await h.sendSealed(handle, answer)).toBe("L1_UNAVAILABLE")
+		expect([h.dropped(entry), ...h.submitted()]).toEqual([false, 0, 0])
+		expect(await h.sendSealed(handle, answer)).toBe(SENT)
+		expect([h.dropped(entry), ...h.submitted()]).toEqual([true, 1, 1])
+	})
+
+	it("refuses as malformed an answer past its bound, outside standard base64, sealed under another spend's key or opening to no answer, as ENCLAVE_REFUSED a code not the enclave's, and as unknown a handle it holds nothing for", async () => {
+		const h = await sendHarness()
+		const other = await h.sealed("06")
+		const cases: [string, string, (s: Sealed) => Promise<string>][] = [
+			// A good answer but for its padding, which would open and send.
+			[
+				"past the bound",
+				"RESPONSE_MALFORMED",
+				(s) => answerTo(s.entry, { ok: true, result: s.signed }, " ".repeat(MAX_SEALED_ANSWER_CHARS)),
+			],
+			// `atob` skips the line break, so a good answer would open.
+			["outside base64", "RESPONSE_MALFORMED", async (s) => `${s.answer.slice(0, 76)}\n${s.answer.slice(76)}`],
+			["another key", "RESPONSE_MALFORMED", (s) => answerTo(other.entry, { ok: true, result: s.signed })],
+			["no answer", "RESPONSE_MALFORMED", (s) => answerTo(s.entry, { ok: "yes" })],
+			["no result", "RESPONSE_MALFORMED", (s) => answerTo(s.entry, { ok: true })],
+			["another code", "ENCLAVE_REFUSED", (s) => answerTo(s.entry, { ok: false, error: "NOT_A_CODE" })],
+		]
+		for (const [what, code, answering] of cases) {
+			const s = await h.sealed()
+			refused(h, await h.sendSealed(s.handle, await answering(s)), code, s.entry)
+			expect(h.dropped(other.entry), what).toBe(false)
+		}
+		refused(h, await h.sendSealed(`0x${"77".repeat(16)}`, other.answer), "SPEND_UNKNOWN")
+		expect(h.count("l1")).toBe(0)
+		expect(await h.sendSealed(other.handle, other.answer)).toBe(SENT)
+	})
+})
+
 describe("the send-time check", { timeout: 30_000 }, () => {
 	it("sends the kept entry's payload with its S1 when the proof spends the request's notes, and drops the entry", async () => {
 		const h = await sendHarness()
-		const { payload, entry, s1 } = await h.sealed()
-		expect(await h.send(payload)).toBe(SENT)
+		const { handle, answer, entry, s1 } = await h.sealed()
+		expect(await h.sendSealed(handle, answer)).toBe(SENT)
 		expect(h.dropped(entry)).toBe(true)
 		const [tx] = h.transported
 		expect(tx!.data.getNonEmptyPrivateLogs()).toEqual(await s1Logs(s1, h.world.w.core.token))
 		expect(h.wallet.submitted.map((s) => s.hash)).toEqual([tx!.getTxHash().toString()])
 	})
 
-	it("refuses, before any proof, a ragequit that carries no S1 the wallet kept: none, a claims or screened S1, or an anchor capsule alone", async () => {
-		const h = await sendHarness()
-		const { tx, body } = await h.sealed()
-		const published = async (kind: ValidityBodyV1["kind"]) => withS1(tx, h.token, await signedS1({ ...body, kind }), h.world.w.anchor)
-		const anchorOnly = new ExecutionPayload(tx.calls, [], [...tx.capsules, new Capsule(h.token, VALIDITY_ANCHOR_SLOT, [new Fr(5)])])
-		for (const payload of [tx, await published("claims"), await published("screened"), anchorOnly])
-			refused(h, await h.send(payload), "SPEND_SEND_REFUSED")
-		expect(h.count("simulate")).toBe(0)
+	it("refuses at the page's sendTx, before any proof, every protected payload, the kept entry's own with its S1 included, and leaves the entry kept", async () => {
+		const worlds: AnyWorld[] = [await spendWorld(), await transferWorld(), await transferWorld({ shape: "pairExit" })]
+		for (const world of worlds) {
+			const h = await sendHarness({ world })
+			const { tx, payload, handle, answer, entry } = await h.sealed()
+			for (const p of [tx, payload]) refused(h, await h.send(p), "SPEND_SEND_REFUSED")
+			expect([h.count("simulate"), h.dropped(entry)]).toEqual([0, false])
+			expect(await h.sendSealed(handle, answer)).toBe(SENT)
+		}
 	})
 
 	it("refuses, before any proof, the hub's exit_public as unsupported, and a private exit or a send from several labels that carries no S1", async () => {
@@ -706,91 +821,40 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		expect([replies, h.submitted()]).toEqual([cases.map(() => "SPEND_SEND_REFUSED"), [0, 0]])
 	})
 
-	it("refuses, before any proof, a validity capsule out of its one layout, or two of them", async () => {
-		const h = await sendHarness()
-		const { tx, payload, entry } = await h.sealed()
-		const [own] = payload.capsules.filter((c) => c.storageSlot.equals(VALIDITY_PAYLOAD_SLOT))
-		const fields = own!.data
-		const max = fields.length - 1
-		const at = (i: number, v: bigint) => fields.map((f, j) => (j === i ? new Fr(v) : f))
-		const length = Number(fields[max]!.toBigInt())
-		const variants = [fields.slice(1), at(max, 0n), at(max, BigInt(max) + 1n), at(max, BigInt(length) - 1n), at(length, 1n), at(0, 7n)]
-		const withCapsules = (capsules: Capsule[]) => new ExecutionPayload(payload.calls, [], [...tx.capsules, ...capsules])
-		const anchor = payload.capsules.filter((c) => c.storageSlot.equals(VALIDITY_ANCHOR_SLOT))
-		for (const data of variants)
-			refused(h, await h.send(withCapsules([new Capsule(h.token, VALIDITY_PAYLOAD_SLOT, data), ...anchor])), "SPEND_SEND_REFUSED")
-		refused(h, await h.send(withCapsules([own!, own!, ...anchor])), "SPEND_SEND_REFUSED")
-		expect(h.count("simulate")).toBe(0)
-		expect(h.dropped(entry)).toBe(false)
-	})
-
-	it("refuses, before any proof, an S1 the kept request was not signed, and drops the entry", async () => {
+	it("refuses, before any proof, an answer whose S1 the kept request was not signed, or whose key's registration does not hold for its link, by the check's code, and drops the entry", async () => {
 		const h = await sendHarness()
 		const other = generatePrivateKey()
 		const forged = async (body: ValidityBodyV1) => ({
-			...(await signedS1(body)),
-			signature: (await signedS1({ ...body, linkHash: word("ab") })).signature,
+			...(await signedBy(body)),
+			signature: (await signedBy({ ...body, linkHash: word("ab") })).signature,
 		})
-		const unregistered = { key: word("00") }
-		const cases: [(b: ValidityBodyV1) => Promise<ValidityV1>, (() => void)?][] = [
-			[forged],
-			[(b) => signedS1(b, other)],
-			[(b) => signedS1(b, KEY, LEAF + 1n)],
-			[signedS1, () => Object.assign(h.registered, unregistered)],
+		const own = { ...h.registered }
+		/** What the enclave signed, the registration L1 holds, and the refusal. */
+		const cases: [string, (b: ValidityBodyV1) => Promise<SignedValidityV1>, Partial<typeof own>, string][] = [
+			["a signature over another body", forged, {}, "S1_INVALID"],
+			["another key's signature", (b) => signedBy(b, other), {}, "S1_INVALID"],
+			["another body", (b) => signedBy({ ...b, siloedNoteHashes: [word("0c")] }), {}, "S1_INVALID"],
+			["no registration", signedBy, { key: word("00") }, "SIGNER_UNREGISTERED"],
+			["another link's registration", signedBy, { key: word("0d") }, "SIGNER_UNREGISTERED"],
+			["a registration that is no field element", signedBy, { key: word("ff") }, "NODE_INCONSISTENT"],
 		]
-		for (const [signed, arrange] of cases) {
-			const { payload, entry } = await h.sealed("05", signed)
-			arrange?.()
-			refused(h, await h.send(payload), "SPEND_SEND_REFUSED", entry)
+		for (const [what, signs, registration, code] of cases) {
+			Object.assign(h.registered, own, registration)
+			const { handle, answer, entry } = await h.sealed("05", signs)
+			expect(await h.sendSealed(handle, answer), what).toBe(code)
+			expect([h.dropped(entry), ...h.submitted()], what).toEqual([true, 0, 0])
 		}
-		// A body other than the kept request's names no entry.
-		const { tx, body } = await h.sealed()
-		const another = await signedS1({ ...body, siloedNoteHashes: [word("0c")] })
-		refused(h, await h.send(await withS1(tx, h.token, another, h.world.w.anchor)), "SPEND_SEND_REFUSED")
 		expect(h.count("simulate")).toBe(0)
 	})
 
 	// Fails if the wallet sends an S1 whose key's registration the request's anchor does not hold yet, which a
 	// recipient's wallet could not find there.
-	it("refuses, before any proof, an S1 registered at the anchor tree's next leaf, and drops the entry", async () => {
+	it("refuses, before any proof, an answer whose key is registered at the anchor tree's next leaf, and drops the entry", async () => {
 		const h = await sendHarness()
 		const next = LEAF + 1n
 		Object.assign(h.registered, { key: await signerLeafAt(h.world.w, next), index: next })
-		const { payload, entry } = await h.sealed("05", (b) => signedS1(b, KEY, next))
-		refused(h, await h.send(payload), "SPEND_SEND_REFUSED", entry)
-		expect(h.count("simulate")).toBe(0)
-	})
-
-	it("refuses, before any proof, a payload other than the kept entry's with its S1, or options of its own, and drops the entry", async () => {
-		const h = await sendHarness()
-		const other = await AztecAddress.random()
-		const witness = new AuthWitness(Fr.random(), [Fr.random()])
-		const payloads: ((p: ExecutionPayload) => Promise<ExecutionPayload> | ExecutionPayload)[] = [
-			async (p) => changed(p, { calls: [...p.calls, await call(labelledTokenArtifact, h.token, "transfer_public")] }),
-			(p) => changed(p, { calls: p.calls.slice(0, -1) }),
-			(p) => changed(p, { calls: p.calls.map((c, i) => (i === 0 ? FunctionCall.from({ ...c, args: [...c.args, Fr.ZERO] }) : c)) }),
-			(p) => changed(p, { capsules: [...p.capsules, new Capsule(h.token, OUTPUT_SEED_SLOT, [Fr.ONE])] }),
-			(p) => changed(p, { capsules: replaced(p, OUTPUT_SEED_SLOT, [new Fr(9)]) }),
-			(p) => changed(p, { capsules: replaced(p, VALIDITY_ANCHOR_SLOT, [new Fr(4)]) }),
-			(p) => changed(p, { authWitnesses: [witness] }),
-			(p) => changed(p, { extraHashedArgs: [new HashedValues([Fr.ONE], Fr.random())] }),
-			(p) => changed(p, { feePayer: other }),
-		]
-		for (const change of payloads) {
-			const { payload, entry } = await h.sealed()
-			refused(h, await h.send(await change(payload)), "SPEND_SEND_REFUSED", entry)
-		}
-		const options = [
-			{ from: other },
-			{ additionalScopes: [other] },
-			{ sendMessagesAs: other },
-			{ authWitnesses: [witness] },
-			{ capsules: [new Capsule(h.token, OUTPUT_SEED_SLOT, [Fr.ONE])] },
-		]
-		for (const opts of options) {
-			const { payload, entry } = await h.sealed()
-			refused(h, await h.send(payload, opts), "SPEND_SEND_REFUSED", entry)
-		}
+		const { handle, answer, entry } = await h.sealed()
+		refused(h, await h.sendSealed(handle, answer), "SIGNER_NOT_IN_ANCHOR", entry)
 		expect(h.count("simulate")).toBe(0)
 	})
 
@@ -826,50 +890,50 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 			}),
 		]
 		for (const [i, proof] of proofs.entries()) {
-			const { payload, entry, s1, body } = await h.sealed()
+			const { handle, answer, entry, s1, body } = await h.sealed()
 			h.prover.prove = async (p) => provenTx(await proof(p, s1, body))
-			refused(h, await h.send(payload), "SPEND_SEND_REFUSED", entry)
+			refused(h, await h.sendSealed(handle, answer), "SPEND_SEND_REFUSED", entry)
 			// Refused by the check of this proof, not by one before it.
 			expect(h.proved()).toBe(i + 1)
 		}
 	})
 
-	it("refuses an expired entry or one that expires during its registration read, and of two entries that share a digest sends only the newer", async () => {
+	it("refuses an expired entry or one that expires during its registration read as unknown, and of two entries that share a digest sends only the newer", async () => {
 		const h = await sendHarness()
-		const { payload } = await h.sealed()
+		const { handle, answer } = await h.sealed()
 		h.seal.clock.now = KEPT_SPEND_MS
-		refused(h, await h.send(payload), "SPEND_SEND_REFUSED")
+		refused(h, await h.sendSealed(handle, answer), "SPEND_UNKNOWN")
 
 		const late = await sendHarness()
-		const { payload: next, entry } = await late.sealed()
+		const { handle: next, answer: nextAnswer, entry } = await late.sealed()
 		const read = late.hold("l1")
-		const sending = late.send(next)
+		const sending = late.sendSealed(next, nextAnswer)
 		await late.reached("l1")
 		late.seal.clock.now = KEPT_SPEND_MS
 		read()
-		refused(late, await sending, "SPEND_SEND_REFUSED", entry)
+		refused(late, await sending, "SPEND_UNKNOWN", entry)
 		expect(late.count("simulate")).toBe(0)
 
 		const whole = await sendHarness({ world: await spendWorldWithoutChange() })
 		const older = await whole.sealed("05")
 		const newer = await whole.sealed("06")
 		expect(newer.entry.digest).toBe(older.entry.digest)
-		refused(whole, await whole.send(older.payload), "SPEND_SEND_REFUSED", newer.entry)
-		expect(whole.count("simulate")).toBe(0)
-		expect(await whole.send((await whole.sealed("06")).payload)).toBe(SENT)
+		refused(whole, await whole.sendSealed(older.handle, older.answer), "SPEND_UNKNOWN")
+		expect([whole.count("l1"), whole.dropped(newer.entry)]).toEqual([0, false])
+		expect(await whole.sendSealed(newer.handle, newer.answer)).toBe(SENT)
 	})
 
 	it("refuses a send whose entry a newer one of the same digest replaced during its registration read, and keeps the newer", async () => {
 		const h = await sendHarness({ world: await spendWorldWithoutChange() })
 		const older = await h.sealed("05")
 		const read = h.hold("l1")
-		const sending = h.send(older.payload)
+		const sending = h.sendSealed(older.handle, older.answer)
 		await h.reached("l1")
 		const newer = await h.sealed("06")
 		expect(newer.entry.digest).toBe(older.entry.digest)
 		read()
-		refused(h, await sending, "SPEND_SEND_REFUSED")
-		expect(h.seal.seals.kept.byDigest(newer.entry.digest, h.seal.clock.now)).toBe(newer.entry)
+		refused(h, await sending, "SPEND_UNKNOWN")
+		expect(h.dropped(newer.entry)).toBe(false)
 		expect(h.count("simulate")).toBe(0)
 	})
 
@@ -880,9 +944,9 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		]
 		for (const [what, lapse] of lapses) {
 			const h = await sendHarness()
-			const { payload, entry } = await h.sealed()
+			const { handle, answer, entry } = await h.sealed()
 			const open = h.hold("prove")
-			const sending = h.send(payload)
+			const sending = h.sendSealed(handle, answer)
 			await h.reached("prove")
 			lapse(h)
 			open()
@@ -894,8 +958,8 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 
 	it("sends a screened transfer's kept payload with its S1 when its proof spends the request's notes and enqueues nothing", async () => {
 		const h = await sendHarness({ world: await transferWorld() })
-		const { payload, entry } = await h.sealed()
-		expect(await h.send(payload)).toBe(SENT)
+		const { handle, answer, entry } = await h.sealed()
+		expect(await h.sendSealed(handle, answer)).toBe(SENT)
 		expect(h.dropped(entry)).toBe(true)
 		const owner = h.world.w.owner.address
 		const publicSteps = [
@@ -908,7 +972,7 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 				const tx = await proofOf(p, h.world)
 				return { ...tx, getPublicCallRequestsWithCalldata: () => [step] } as Tx
 			}
-			expect(await h.send(next.payload), step.request.contractAddress.toString()).toBe("SPEND_SEND_REFUSED")
+			expect(await h.sendSealed(next.handle, next.answer), step.request.contractAddress.toString()).toBe("SPEND_SEND_REFUSED")
 			expect(h.dropped(next.entry)).toBe(true)
 		}
 		expect([h.transported.length, h.proved()]).toEqual([1, 1 + publicSteps.length])
@@ -921,31 +985,11 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		const burn = await enqueued(h.token, "finish_checked_burn", [Fr.random()], undefined, labelledTokenArtifact)
 		const steps = [[ticket, ticket], [], [ticket, exitTicket], [ticket, burn]]
 		for (const step of steps) {
-			const { payload, entry } = await h.sealed()
+			const { handle, answer, entry } = await h.sealed()
 			h.prover.prove = async (p) => ({ ...(await proofOf(p, h.world)), getPublicCallRequestsWithCalldata: () => step }) as Tx
-			refused(h, await h.send(payload), "SPEND_SEND_REFUSED", entry)
+			refused(h, await h.sendSealed(handle, answer), "SPEND_SEND_REFUSED", entry)
 		}
 		expect(h.proved()).toBe(steps.length)
-	})
-
-	it("refuses, before any proof, a screened transfer whose argument or seed differs from its entry's, or a transfer carrying a ragequit's S1, and drops the entry", async () => {
-		const h = await sendHarness({ world: await transferWorld() })
-		const amount = (c: FunctionCall) => FunctionCall.from({ ...c, args: c.args.map((a, i) => (i === 1 ? a.add(Fr.ONE) : a)) })
-		const tampered: ((p: ExecutionPayload) => ExecutionPayload)[] = [
-			(p) => changed(p, { calls: p.calls.map((c) => (c.name === "transfer_private" ? amount(c) : c)) }),
-			(p) => changed(p, { capsules: replaced(p, OUTPUT_SEED_SLOT, [new Fr(9)]) }),
-		]
-		for (const change of tampered) {
-			const { payload, entry } = await h.sealed()
-			refused(h, await h.send(change(payload)), "SPEND_SEND_REFUSED", entry)
-		}
-		expect(h.count("simulate")).toBe(0)
-
-		const r = await sendHarness()
-		const { s1, entry } = await r.sealed()
-		const transfer = new ExecutionPayload([await call(labelledTokenArtifact, r.token, "transfer_private")], [], [])
-		refused(r, await r.send(await withS1(transfer, r.token, s1, r.world.w.anchor)), "SPEND_SEND_REFUSED", entry)
-		expect(r.count("simulate")).toBe(0)
 	})
 
 	it("sends a screened transfer whose proof also makes other nullifiers and note hashes, and refuses one that misses its spend, alters its output or sends a message", async () => {
@@ -959,7 +1003,7 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		}
 		const sent = await h.sealed()
 		proving((e) => ({ nullifiers: [...e.nullifiers, Fr.random()], noteHashes: [...e.noteHashes, Fr.random()] }))
-		expect(await h.send(sent.payload)).toBe(SENT)
+		expect(await h.sendSealed(sent.handle, sent.answer)).toBe(SENT)
 		expect(h.dropped(sent.entry)).toBe(true)
 
 		const message = { contractAddress: h.hub, message: { recipient: EthAddress.fromString(h.world.w.core.portal), content: Fr.ONE } }
@@ -969,9 +1013,9 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 			["an L2-to-L1 message", () => ({ l2ToL1Msgs: [message] })],
 		]
 		for (const [what, edit] of lapses) {
-			const { payload, entry } = await h.sealed()
+			const { handle, answer, entry } = await h.sealed()
 			proving(edit)
-			expect(await h.send(payload), what).toBe("SPEND_SEND_REFUSED")
+			expect(await h.sendSealed(handle, answer), what).toBe("SPEND_SEND_REFUSED")
 			expect(h.dropped(entry), what).toBe(true)
 		}
 		expect([h.transported.length, h.proved()]).toEqual([1, 1 + lapses.length])
@@ -980,8 +1024,8 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 	it("sends a screened exit's kept payload with its S1 when its proof enqueues exactly its checked burn and ticket", async () => {
 		for (const shape of ["oneExit", "pairExit"] as const) {
 			const h = await sendHarness({ world: await transferWorld({ shape }) })
-			const { payload, entry } = await h.sealed()
-			expect(await h.send(payload), shape).toBe(SENT)
+			const { handle, answer, entry } = await h.sealed()
+			expect(await h.sendSealed(handle, answer), shape).toBe(SENT)
 			expect([h.dropped(entry), h.transported.length], shape).toEqual([true, 1])
 		}
 	})
@@ -1007,9 +1051,9 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 			[burn, await publicCall(h.token, ticket.calldata)],
 		]
 		for (const step of steps) {
-			const { payload, entry } = await h.sealed()
+			const { handle, answer, entry } = await h.sealed()
 			h.prover.prove = async (p) => ({ ...(await proofOf(p, h.world)), getPublicCallRequestsWithCalldata: () => step }) as Tx
-			refused(h, await h.send(payload), "SPEND_SEND_REFUSED", entry)
+			refused(h, await h.sendSealed(handle, answer), "SPEND_SEND_REFUSED", entry)
 		}
 		const effectsOf = (tx: Tx): SimulatedEffects => ({
 			nullifiers: tx.data.getNonEmptyNullifiers(),
@@ -1035,7 +1079,7 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 			["another amount", async (tx) => ({ effects: { ...effectsOf(tx), l2ToL1Msgs: message(exit!.payee, sum - 1n) } })],
 		]
 		for (const [what, lapse] of lapses) {
-			const { payload, entry, body } = await h.sealed()
+			const { handle, answer, entry, body } = await h.sealed()
 			h.prover.prove = async (p) => {
 				const tx = await proofOf(p, h.world)
 				const own = {
@@ -1045,7 +1089,7 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 				}
 				return provenTx({ ...own, ...(await lapse(tx, body)) })
 			}
-			expect(await h.send(payload), what).toBe("SPEND_SEND_REFUSED")
+			expect(await h.sendSealed(handle, answer), what).toBe("SPEND_SEND_REFUSED")
 			expect([h.submitted(), h.dropped(entry)], what).toEqual([[0, 0], true])
 		}
 		expect(h.proved()).toBe(steps.length + lapses.length)
@@ -1053,8 +1097,8 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 
 	it("sends a transfer from two labels with its S1 when its proof enqueues nothing, and refuses one that enqueues an exit's call", async () => {
 		const h = await sendHarness({ world: await transferWorld({ shape: "labelsTransfer" }) })
-		const { payload, entry } = await h.sealed()
-		expect(await h.send(payload)).toBe(SENT)
+		const { handle, answer, entry } = await h.sealed()
+		expect(await h.sendSealed(handle, answer)).toBe(SENT)
 		expect(h.dropped(entry)).toBe(true)
 		const exitArgs = [h.token, EthAddress.fromString(`0x${"bb".repeat(20)}`), 1n]
 		const steps = [
@@ -1064,7 +1108,7 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		for (const step of steps) {
 			const next = await h.sealed("06")
 			h.prover.prove = async (p) => ({ ...(await proofOf(p, h.world)), getPublicCallRequestsWithCalldata: () => step }) as Tx
-			expect(await h.send(next.payload)).toBe("SPEND_SEND_REFUSED")
+			expect(await h.sendSealed(next.handle, next.answer)).toBe("SPEND_SEND_REFUSED")
 			expect(h.dropped(next.entry)).toBe(true)
 		}
 		expect([h.transported.length, h.proved()]).toEqual([1, 1 + steps.length])
@@ -1106,18 +1150,17 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		expect(h.proved()).toBe(cases.length)
 	})
 
-	it("maps a protected send's other failures by whether the node was called, never by their words, and drops the entry", async () => {
+	it("maps a sealed send's other failures by whether the node was called, never by their words, and drops the entry", async () => {
 		const h = await sendHarness()
 		const cases: [Step, string, string][] = [
 			["simulate", "SPEND_SEND_UNCERTAIN", "SPEND_SEND_REFUSED"],
 			["prove", "SPEND_EXIT_UNSUPPORTED", "SPEND_SEND_REFUSED"],
 			["transport", "SPEND_SEND_REFUSED", "SPEND_SEND_UNCERTAIN"],
-			["receipt", "SPEND_SEND_REFUSED", "SPEND_SEND_UNCERTAIN"],
 		]
 		for (const [step, words, code] of cases) {
-			const { payload, entry } = await h.sealed()
+			const { handle, answer, entry } = await h.sealed()
 			h.failing.set(step, new Error(words))
-			const reply = await h.send(payload, step === "receipt" ? { wait: { interval: 0.001 } } : {})
+			const reply = await h.sendSealed(handle, answer)
 			expect([step, reply, h.dropped(entry)]).toEqual([step, code, true])
 		}
 	})
@@ -1162,9 +1205,10 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		expect(h.submitted()).toEqual([2, 2])
 	})
 
-	it("on a generation with no policy, sends a ragequit with no S1 and takes no slot", async () => {
+	it("on a generation with no policy, sends a ragequit with no S1 and takes no slot, and refuses a sealed send", async () => {
 		const h = await sendHarness({ policy: false })
-		const { tx } = await h.sealed()
+		const { tx, handle, answer } = await h.sealed()
+		expect(await h.sendSealed(handle, answer)).toBe("SPEND_SEND_REFUSED")
 		const prove = h.hold("prove")
 		const both = [h.send(tx), h.send(tx)]
 		await h.reached("prove", 2)

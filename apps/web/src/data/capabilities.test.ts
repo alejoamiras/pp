@@ -40,11 +40,11 @@ const PUBLIC = fn(T.token, "balance_of_public")
 
 describe("the stage manifests", () => {
 	test.each([
-		["2a", manifest(A, A, [], views)],
-		["2b", manifest([...A, PUBLIC, ...B], [...A, ...B], [], views)],
-		["2c", manifest([...A, PUBLIC, ...B, ...C], [...A, ...B, ...C])],
-		["2d", manifest([...A, PUBLIC, ...B, ...C, ...D], [...A, ...B, ...C, ...D])],
-		["2e", manifest([...A, PUBLIC, ...B, ...C, ...D, ...E], [...A, ...B, ...C, ...D, ...E])],
+		["2a", manifest([], A, [], views)],
+		["2b", manifest([PUBLIC], [...A, ...B], [], views)],
+		["2c", manifest([PUBLIC], [...A, ...B, ...C])],
+		["2d", manifest([PUBLIC], [...A, ...B, ...C, ...D])],
+		["2e", manifest([PUBLIC], [...A, ...B, ...C, ...D, ...E])],
 	] as const)("stage %s equals its literal and names no wildcard", (stage, literal) => {
 		const m = stageManifest(stage, T)
 		expect(m).toEqual(literal)
@@ -52,30 +52,40 @@ describe("the stage manifests", () => {
 	})
 })
 
+describe("what the page simulates", () => {
+	// Fails if the page asks to simulate any send, which would let a wallet hand it what a spend's calls ask of the
+	// account's keys, or drops the sponsor's call the claim's preflight simulates.
+	test("asks to simulate no send, only the public views and the sponsor's call the claim's preflight runs alone", () => {
+		const m = stageManifest("2e", { ...T, claimS1: true })
+		const sim = m.capabilities.find((c) => c.type === "simulation")
+		expect(sim?.type === "simulation" && sim.transactions.scope).toEqual([PUBLIC, sponsor])
+		expect(requiredScopes("claim", T)).toContain(`simulation.transactions|${T.sponsoredFpc}|sponsor_unconditionally`)
+		for (const action of ["ragequit", "transferPrivate", "exitPrivate", "shield", "payRequest"] as const)
+			expect(
+				requiredScopes(action, T).filter((k) => k.startsWith("simulation.")),
+				action,
+			).toEqual([])
+	})
+})
+
 describe("claims that publish an S1", () => {
 	// Fails if a build whose claims publish an S1 connects without the token's `emit_validity`, which its claim, its
-	// ragequit and its sealed sends and exits call and the wallet would refuse, asks for it twice, or if a build without
-	// one asks for it.
-	test("ask for the token's emit_validity once in both send buckets, which the claim, the ragequit, the sends and the exits need", () => {
+	// ragequit and its sealed sends and exits call and the wallet would refuse, asks for it twice, asks to simulate it,
+	// or if a build without one asks for it.
+	test("ask for the token's emit_validity once, to send, which the claim, the ragequit, the sends and the exits need", () => {
 		for (const action of ["claim", "ragequit", "transferPrivate", "transferLabels", "exitPrivate", "exitPrivatePair"] as const) {
 			const added = requiredScopes(action, { ...T, claimS1: true }).filter((k) => !requiredScopes(action, T).includes(k))
-			expect(added, action).toEqual([`simulation.transactions|${T.token}|emit_validity`, `transaction|${T.token}|emit_validity`])
+			expect(added, action).toEqual([`transaction|${T.token}|emit_validity`])
 		}
 		const emit = fn(T.token, "emit_validity")
 		const s1 = { ...T, claimS1: true }
 		for (const stage of ["2a", "2e"] as const) {
 			const plain = stageManifest(stage, T)
 			const sealing = stageManifest(stage, s1)
-			const [, , sim, sent] = plain.capabilities
-			if (sim?.type !== "simulation" || sent?.type !== "transaction") throw new Error("a sending build's request lists both")
+			const [, , , sent] = plain.capabilities
+			if (sent?.type !== "transaction") throw new Error("a sending build's request lists its sends")
 			expect(sealing.capabilities).toEqual(
-				plain.capabilities.map((c) =>
-					c === sim
-						? { ...sim, transactions: { scope: [...A.slice(0, 1), emit, ...sim.transactions.scope.slice(1)] } }
-						: c === sent
-							? { ...sent, scope: [...A.slice(0, 1), emit, ...sent.scope.slice(1)] }
-							: c,
-				),
+				plain.capabilities.map((c) => (c === sent ? { ...sent, scope: [...A.slice(0, 1), emit, ...sent.scope.slice(1)] } : c)),
 			)
 			expect(JSON.stringify(plain)).not.toContain("emit_validity")
 		}
@@ -92,7 +102,7 @@ describe("a deployment whose wallet discovery is pinned", () => {
 		const kept = [A[0], emit, fn(T.hub, "ragequit")]
 		const pins = [fn(T.token, "store_discovery_pin"), fn(T.token, "discovery_pin")]
 		const payable = [B[0], B[1], ...C.filter((s) => s.function !== "open_request"), ...E]
-		expect(pinned).toEqual(manifest([...kept, PUBLIC, ...payable], [...kept, ...payable], [events], [...publicNoteViews, ...pins]))
+		expect(pinned).toEqual(manifest([PUBLIC], [...kept, ...payable], [events], [...publicNoteViews, ...pins]))
 		expect(JSON.stringify(stageManifest("2e", { ...T, claimS1: true }))).not.toMatch(/discovery_pin/)
 	})
 })

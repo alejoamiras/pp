@@ -30,8 +30,6 @@ export { type ScreenedRequestInput, screenedValidityRequest } from "./screened"
 export {
 	checkPublishedS1,
 	publishedS1,
-	publishedSpendS1,
-	type SpendS1Expectation,
 	VALIDITY_ANCHOR_SLOT,
 	VALIDITY_PAYLOAD_SLOT,
 	validityCapsule,

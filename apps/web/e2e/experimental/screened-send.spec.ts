@@ -212,6 +212,7 @@ test("sends from two bridged labels in one transaction to the other account unde
 	const asked = async () => ({
 		seals: await walletCalls(frame, "sealSpendRequest"),
 		consents: (await inWallet(frame, "consents")).length,
+		sealedSends: await walletCalls(frame, "sendSealedSpend"),
 		sent: (await submitted(frame)).length,
 	})
 	const claimedOnly = await asked()
@@ -251,6 +252,7 @@ test("sends from two bridged labels in one transaction to the other account unde
 	expect(await asked(), "the wallet built, approved and sent the transfer once").toEqual({
 		seals: claimedOnly.seals + 1,
 		consents: claimedOnly.consents + 1,
+		sealedSends: claimedOnly.sealedSends + 1,
 		sent: claimedOnly.sent + 1,
 	})
 	// The one consent is for both labels' parts, ascending, to the recipient: the multi-label intent.
@@ -265,15 +267,15 @@ test("sends from two bridged labels in one transaction to the other account unde
 	const s1 = await s1Of(s, (await submitted(frame)).at(-1)?.hash ?? "")
 	expect([s1.kind, s1.exitMessageHashes]).toEqual(["screened", []])
 	expect(s1Signer(s1)?.address).toBe(enclave)
-	// The kit's wallet, not the page, refuses the same payload and S1 again before they reach the node: this drives its
-	// test-only `sendAgain`, so it holds whatever the page does. The page's one send is the count above.
-	const once = { sent: (await submitted(frame)).length, sendTx: await walletCalls(frame, "sendTx") }
-	expect(await inWallet(frame, "sendAgain")).toContain("SPEND_SEND_REFUSED")
-	expect({ sent: (await submitted(frame)).length, sendTx: await walletCalls(frame, "sendTx") }).toEqual({
+	// The kit's wallet answers the same handle and answer again with the transaction it sent, and sends nothing more: this
+	// drives its test-only `sendAgain`, so it holds whatever the page does. The page's one send is the count above.
+	const once = { sent: (await submitted(frame)).length, sealedSends: await walletCalls(frame, "sendSealedSpend") }
+	expect(await inWallet(frame, "sendAgain")).toEqual({ txHash: (await submitted(frame)).at(-1)?.hash })
+	expect({ sent: (await submitted(frame)).length, sealedSends: await walletCalls(frame, "sendSealedSpend") }).toEqual({
 		...once,
-		sendTx: once.sendTx + 1,
+		sealedSends: once.sealedSends + 1,
 	})
-	step("consumed payload refused")
+	step("the same handle answers the same transaction")
 	await dialog.getByRole("button", { name: "Close" }).click()
 	const left = own.notes
 		.map((n) => ({ label: n.label, amount: n.value - (paid.find((p) => p.label === n.label)?.amount ?? 0n) }))

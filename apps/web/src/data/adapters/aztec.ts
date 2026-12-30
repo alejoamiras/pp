@@ -80,6 +80,11 @@ export interface AztecSend {
 	/** Runs once the wallet returns the hash, before the wait for a block. */
 	sent?(): void
 	/**
+	 * The wallet call that sends, in place of `sendTx` of `payload`: a sealed spend's (`sendSealed`), whose payload the
+	 * wallet completes. A `NothingSent` it throws passes through as it is.
+	 */
+	submit?(wallet: Wallet): Promise<TxHash>
+	/**
 	 * Past the handoff, the failure the error of a wallet of `kind` proves sent nothing, as the page names it; `undefined`
 	 * when it proves no such thing. Only a failure the wallet hits before it broadcasts, in a shape measured on that kind
 	 * of wallet, may be named.
@@ -254,8 +259,8 @@ const sponsorEmpty = (node: AztecDeps["node"], payload: ExecutionPayload): Promi
  * asking the user again; they stay the connect's.
  * @throws BridgeFailure `SPONSOR_EMPTY` before the handoff when the payload's fee payer reads empty
  * @throws `NothingSent` over `LIST_MOVED` past the handoff when the wallet's execution failed the label check
- *   in a shape measured on the held wallet's kind (`NOT_MEMBER_SHAPES`), or over what `unsent` names; any other
- *   failure there is unconfirmed
+ *   in a shape measured on the held wallet's kind (`NOT_MEMBER_SHAPES`), over what `unsent` names, or as `submit`
+ *   throws it; any other failure there is unconfirmed
  */
 export async function sendThroughWallet(d: AztecDeps, s: AztecSend): Promise<Sent> {
 	const first = boundTo(d, s.epoch)
@@ -274,11 +279,11 @@ export async function sendThroughWallet(d: AztecDeps, s: AztecSend): Promise<Sen
 	s.handoff()
 	let txHash: TxHash
 	try {
-		;({ txHash } = await held.wallet.sendTx(s.payload, { from: sdk(s.from), wait: NO_WAIT }))
+		txHash = await walletSend(held.wallet, s)
 	} catch (err) {
 		// The wallet's no, and a checked spend's failed label check, sent nothing; any other failure past the
 		// handoff may follow a broadcast. Only a checked spend reads its record again, and only it checks a label.
-		if (isWalletRefusal(err)) throw err
+		if (err instanceof NothingSent || isWalletRefusal(err)) throw err
 		// A classifier that fails proves nothing either way, so the send stays unconfirmed.
 		const unsent = s.unsent ? await s.unsent(err, held.kind).catch(() => undefined) : undefined
 		if (unsent !== undefined) throw new NothingSent(unsent)
@@ -291,6 +296,10 @@ export async function sendThroughWallet(d: AztecDeps, s: AztecSend): Promise<Sen
 	const expiresAt = expiry()
 	return expiresAt === undefined ? sent : { ...sent, expiresAt }
 }
+
+/** `s` as `wallet` sends it: through `s.submit`, else as `sendTx` of its payload. */
+const walletSend = async (wallet: Wallet, s: AztecSend): Promise<TxHash> =>
+	s.submit ? s.submit(wallet) : (await wallet.sendTx(s.payload, { from: sdk(s.from), wait: NO_WAIT })).txHash
 
 /** Reads of the pool for a sent transaction's deadline, and the pause between them: the wallet's node may relay it late. */
 const EXPIRY_READS = 5

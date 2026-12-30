@@ -10,7 +10,7 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import { type AppCapabilities, type Wallet, WalletSchema } from "@aztec-labs/aztec.js/wallet"
 import { hashToEmoji } from "@aztec-labs/wallet-sdk/crypto"
 import { type PendingConnection, WalletManager, type WalletProvider } from "@aztec-labs/wallet-sdk/manager"
-import { registerWalletSchema } from "@pp/bridge-core/wallet-schema"
+import { registerWalletSchema, SPEND_SEND_SEALED } from "@pp/bridge-core/wallet-schema"
 import type { PublicTarget } from "../../build/target"
 import type { Capability, FunctionScope, Manifest } from "../capabilities"
 import { isUserRejection, providerCode } from "../errors"
@@ -59,15 +59,21 @@ export interface RealConnector extends WalletPort {
 	current(): HeldWallet | null
 }
 
+/** The wallet methods that send, which the person may confirm and the wallet proves before they answer. */
+const SENDS: ReadonlySet<PropertyKey> = new Set(["sendTx", SPEND_SEND_SEALED])
+
 /**
- * `wallet`, with each `sendTx` counted in `waits` while the person confirms it and the wallet proves it. Every
- * consumer, bridge-core's claims included, holds this one object for the connection, so identity-keyed caches
- * agree on it.
+ * `wallet`, with each `sendTx` and `sendSealedSpend` counted in `waits` while the person confirms it and the wallet
+ * proves it. Every consumer, bridge-core's claims included, holds this one object for the connection, so
+ * identity-keyed caches agree on it.
  */
 export function sendsTracked(wallet: Wallet, waits: WalletWaits): Wallet {
 	const tracked: Wallet = new Proxy(wallet, {
 		get(target, key) {
-			if (key === "sendTx") return (...args: Parameters<Wallet["sendTx"]>) => waits.track("aztec", () => target.sendTx(...args))
+			if (SENDS.has(key)) {
+				const send = Reflect.get(target, key, target) as (...a: unknown[]) => Promise<unknown>
+				return (...args: unknown[]) => waits.track("aztec", () => send.apply(target, args))
+			}
 			// The SDK's own proxy answers `asWallet` with itself, which would hand out the untracked wallet.
 			if (key === "asWallet") return () => tracked
 			const value: unknown = Reflect.get(target, key, target)

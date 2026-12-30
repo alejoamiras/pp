@@ -4,7 +4,7 @@ import { canDispatch, dispatchRefusal, guardAztec, NotGrantedError, type Refusal
 import { PIN_POLICY } from "./adapters/discovery-pin"
 import { type AztecAction, pinScopes, requiredScopes, sendNeedsSpendWallet, stageManifest } from "./capabilities"
 import type { AztecPort, Stage } from "./ports"
-import { parseGrant } from "./wallet/grant"
+import { parseGrant, scopeKey } from "./wallet/grant"
 import type { Grant } from "./wallet/types"
 
 const at = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as AztecAddress
@@ -201,7 +201,8 @@ describe("dispatch", () => {
 		expect(canDispatch(grant(plain), "claim", "2a", T)).toBe(true)
 		expect(canDispatch(grant(plain), "claim", "2a", s1)).toBe(false)
 		expect(canDispatch(grant(new Set(requiredScopes("claim", s1))), "claim", "2a", s1)).toBe(true)
-		expect(requiredScopes("claim", s1).filter((k) => !plain.has(k))).toHaveLength(2)
+		// Sent, never simulated: the page asks for no simulation of a send.
+		expect(requiredScopes("claim", s1).filter((k) => !plain.has(k))).toEqual([scopeKey("transaction", T.token, "emit_validity")])
 	})
 
 	// Fails if a pinned build lets the public withdrawal, a send whose notes no S1 covers, or a payment request nothing on

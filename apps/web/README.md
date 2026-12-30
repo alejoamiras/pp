@@ -125,9 +125,11 @@ sponsored ragequit for the page's intent (payee, amount, label and an output see
 seals its validity request to the enclave (`sealSpendRequest`). The page checks that the payload is
 exactly the one its intent makes, that its own node holds the wallet's anchor block, and that the
 anchor's L1→L2 tree holds the enclave key's registration (else it draws a new output seed, so the retry
-is built at a new anchor), has the enclave sign the request through the signer's front, checks the S1 against what it asked for, and sends the
-wallet's payload with the S1 published. A wallet without that method stops the ragequit there, with
-nothing sent and the reason in words. Collect and Collect all check the signer first, then ask its
+is built at a new anchor), relays the sealed request through the signer's front, and hands the enclave's
+still sealed answer back to the wallet (`sendSealedSpend`), which opens it, checks the S1 against its own
+request and sends the spend once. The page never holds the key to that answer, and simulates no spend.
+What the wallet does is in [`packages/bridge-core/WALLET.md`](../../packages/bridge-core/WALLET.md). A
+wallet without these methods stops the ragequit there, with nothing sent and the reason in words. Collect and Collect all check the signer first, then ask its
 policy to co-sign each exit from a settle request built over the bridge client's checked deployment. An
 exit reads ready only once Ethereum has finalized its proof, since the policy co-signs nothing else, and
 Collect all leaves out an exit the policy refuses, or one whose own settle request cannot be built yet,
@@ -154,14 +156,14 @@ last record read and checks it at its own tip with the enclave's record checks, 
 record will not do with nothing sent, and every label of a transaction is checked against that one record.
 The wallet then builds the sponsored `transfer_private`, or `transfer_private_labels` for several labels, under
 that record, checks the record again itself, and seals the validity request (`sealSpendRequest`); the
-page checks and sends it as it does a ragequit. The S1 dates the transaction out ten minutes after its anchor,
+page checks and relays it as it does a ragequit. The S1 dates the transaction out ten minutes after its anchor,
 which the preview says before the wallet asks; a send the node lists no deadline for is held until that time.
 Every other build bundles `screened-s1.stub.ts`, and its send goes out through the token sends.
 
 The same build's withdrawal from a label goes out through the enclave too (`#screened-exit-s1`), one label or two to
 a transaction while their total fits the token's amounts, so each transaction leaves one ticket. The wallet builds the
 hub's sponsored `exit_private`, or `exit_private_pair` for two labels, for the page's `screened-exit` intent under the
-last record read, checked as a send's, and the page checks and sends it as it does a ragequit. Its review says the
+last record read, checked as a send's, and the page checks and relays it as it does a ragequit. Its review says the
 transaction's window, that a second withdrawal from other notes pays the payee again while the first may still land,
 so its payee is worth a look on Exits first, and that each ticket is collected once Ethereum has finalized its
 epoch's proof. Every other build bundles `screened-exit-s1.stub.ts`, and its withdrawal goes out through the
@@ -397,4 +399,4 @@ Run from the repository root with `bun run --cwd apps/web <script>`.
 
 ## Recovery
 
-A holder can always leave from a device restored from the account's keys alone, with two exceptions: balance notes tagged under an interactive handshake that the holder's wallet signed for that note's (sender, holder) pair stay hidden until the wallet imports that handshake's ephemeral key (`eph_pk.x`); and change, a claim or a paid payment request whose log the device that built it withheld or wrote unusably, which only a device holding the account's keys can do (shared keys, delegated proving); such a note is lost unless that device still has it. A wallet that signs interactive handshakes must back up each key. A wallet that cannot sign one, such as the embedded test wallet, is not affected by the first unless the account signed one in another wallet. On a build whose manifest names the enclave signer, that leaving takes a wallet that builds spend requests (`sealSpendRequest`), with the account added to it for the bridge. Only the test wallet builds them, from the notes the PXE's debug API lists; no production wallet implements the method, so on such a build an account restored in a real wallet cannot leave through this page yet. `e2e/experimental/ragequit-s1.spec.ts` leaves from a second device whose wallet got the account from its secret alone.
+A holder can always leave from a device restored from the account's keys alone, with two exceptions: balance notes tagged under an interactive handshake that the holder's wallet signed for that note's (sender, holder) pair stay hidden until the wallet imports that handshake's ephemeral key (`eph_pk.x`); and change, a claim or a paid payment request whose log the device that built it withheld or wrote unusably, which only a device holding the account's keys can do (shared keys, delegated proving); such a note is lost unless that device still has it. A wallet that signs interactive handshakes must back up each key. A wallet that cannot sign one, such as the embedded test wallet, is not affected by the first unless the account signed one in another wallet. On a build whose manifest names the enclave signer, that leaving takes a wallet that builds and sends spend requests (`sealSpendRequest`, `sendSealedSpend`), with the account added to it for the bridge. Only the test wallet builds them, from the notes the PXE's debug API lists; no production wallet implements the method, so on such a build an account restored in a real wallet cannot leave through this page yet. `e2e/experimental/ragequit-s1.spec.ts` leaves from a second device whose wallet got the account from its secret alone.

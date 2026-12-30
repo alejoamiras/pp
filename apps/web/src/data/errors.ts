@@ -111,6 +111,7 @@ export type SpendCode =
 	| "SPEND_SEND_REFUSED"
 	| "SPEND_EXIT_UNSUPPORTED"
 	| "SPEND_WALLET_STUCK"
+	| "SPEND_UNKNOWN"
 
 /**
  * Why a collect co-signed by the enclave signer's policy sent nothing, beside the signer's own answers (`ClaimS1Code`):
@@ -366,6 +367,8 @@ const MESSAGES: Record<UiCode, string> = {
 		"This wallet doesn't send that exit on this deployment, so nothing was sent. Your protected notes go back to Ethereum by ragequit; a public balance has no way back here.",
 	SPEND_WALLET_STUCK:
 		"Your wallet is still held by an earlier send that never finished, so this one was not sent. Reload the wallet, then try again. The earlier send may still have reached the network.",
+	SPEND_UNKNOWN:
+		"Your wallet no longer holds this request: it sends a spend only for a few minutes after you approve it, so nothing was sent. Try again; your wallet will ask you to approve it again.",
 	COLLECT_REFUSED:
 		"The bridge's enclave signer refused to co-sign this exit, or this page could not build what the signer checks for it, so nothing was sent. Try again in a few minutes; if it fails again, this page can't collect this exit.",
 	COLLECT_UNSIGNED_EXIT:

@@ -1,11 +1,12 @@
 /**
- * The send-time check of a policy generation. A payload that calls the hub's `ragequit`, or a screened spend's call
- * (the token's `transfer_private` or `transfer_private_labels`, the hub's `exit_private` or `exit_private_pair`), is
- * sent only when it is the payload a kept spend of that kind was built as, plus the S1 the enclave signed for that
- * spend's request, and only when its proof spends that request's notes. The hub's public exit is refused, and so is
- * every other token call that spends a private note, at the payload's top level or as an unshield's public step. Every send holds the wallet's one send slot (`SendSlot`) from its entry until
- * its node transport call settles: stage (a) checks the payload at the entry, stage (b) the proven transaction before
- * it reaches the node, against the slot's holder alone.
+ * The send-time check of a policy generation. A spend, the hub's `ragequit` or a screened spend's call (the token's
+ * `transfer_private` or `transfer_private_labels`, the hub's `exit_private` or `exit_private_pair`), goes out only
+ * through `sendSealed`: the wallet opens the enclave's answer to a kept spend's request, checks its S1 against that
+ * request, publishes it into the payload it built and sends that, once, and only when its proof spends that request's
+ * notes. The page's `sendTx` refuses every such payload, the hub's public exit, and every other token call that spends a
+ * private note, at the payload's top level or as an unshield's public step. Every send holds the wallet's one send slot
+ * (`SendSlot`) from its entry until its node transport call settles: stage (a) checks the payload at the entry, stage
+ * (b) the proven transaction before it reaches the node, against the slot's holder alone.
  *
  * Stated limits: a hub or token call made from another contract's code is checked only as stage (b) reads the proven
  * transaction, through the public calls it enqueues to the hub and the token and its private logs under the token's
@@ -13,26 +14,35 @@
  * private code enqueues no call and publishes no S1, so it is sent when no log that may publish a spend's S1 is
  * published alongside.
  */
-import { NO_FROM } from "@aztec-labs/aztec.js/account"
-import { ExecutionPayloadSchema, type SendOptions } from "@aztec-labs/aztec.js/wallet"
+import { ExecutionPayloadSchema } from "@aztec-labs/aztec.js/wallet"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
-import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
-import type { ExecutionPayload, Tx } from "@aztec-labs/stdlib/tx"
+import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
+import type { ExecutionPayload, Tx, TxHash } from "@aztec-labs/stdlib/tx"
+import { signValiditySealed } from "@pp/bridge-core/policy-signer"
 import {
 	checkPublishedS1,
+	publishedS1,
 	ragequitValidityRequest,
 	type SimulatedEffects,
 	screenedValidityRequest,
+	signerInAnchor,
 	simulatedEffectsOf,
-	VALIDITY_PAYLOAD_SLOT,
-	validityFromCapsule,
+	ValidityRequestError,
 	type WitnessNode,
 	withS1,
 } from "@pp/bridge-core/validity-request"
-import { SPEND_SEND_MESSAGES, type SpendSendMessage } from "@pp/bridge-core/wallet-schema"
+import {
+	ENCLAVE_SEALED_REFUSALS,
+	MAX_SEALED_ANSWER_CHARS,
+	type SealedSendRefusal,
+	type SendSealedSpendResult,
+	SPEND_SEND_MESSAGES,
+	type SpendSendMessage,
+	TRANSIENT_SEALED_SEND_REFUSALS,
+} from "@pp/bridge-core/wallet-schema"
 import { encodeValidityPayloadV1 } from "@pp/bridge-spec/aztec/da"
-import { type ValidityV1, validityDigestV1 } from "@pp/bridge-spec/aztec/validity"
-import type { ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
+import type { ValidityV1 } from "@pp/bridge-spec/aztec/validity"
+import type { SignedValidityV1, ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
 import { type OneS1, oneS1 } from "@pp/tee-policy/s1"
 import type { Address, Hex, PublicClient } from "viem"
 import { ENQUEUED_EXITS, ENQUEUED_UNSHIELDS, hubPublicCall, payloadScope, tokenPublicCall } from "./hub-calls"
@@ -55,17 +65,67 @@ export type SendSetup = {
 	now(): number
 }
 
-/** What stage (a) reads of a send's options. */
-type SendScope = Pick<SendOptions, "from" | "additionalScopes" | "sendMessagesAs" | "authWitnesses" | "capsules">
+/** One `sendSealed` call: its own holder, the entry its handle named, and whether it took that entry to send it. */
+type Invocation = { holder?: Holder; found?: KeptSpend; taken?: boolean }
 
-/** One `sendTx` call: its own holder, the kind of spend its payload makes when it is protected, and the entry it found. */
-type Invocation = { holder?: Holder; kind?: KeptSpend["intent"]["kind"]; entry?: KeptSpend }
+/** Sends the payload the wallet composed, as the account, and gives its hash once the node took it. */
+export type SendBuilt = (payload: ExecutionPayload, from: AztecAddress) => Promise<TxHash>
 
 const refuse = (code: SpendSendMessage = "SPEND_SEND_REFUSED"): never => {
 	throw new SendRefusal(code)
 }
 
 const SEND_MESSAGES: readonly string[] = SPEND_SEND_MESSAGES
+const ENCLAVE_CODES: ReadonlySet<string> = new Set(ENCLAVE_SEALED_REFUSALS)
+const TRANSIENT: ReadonlySet<SealedSendRefusal> = new Set(TRANSIENT_SEALED_SEND_REFUSALS)
+const S1_CHECKS: ReadonlySet<string> = new Set<SealedSendRefusal>([
+	"S1_INVALID",
+	"SIGNER_UNREGISTERED",
+	"SIGNER_NOT_IN_ANCHOR",
+	"NODE_INCONSISTENT",
+])
+/** Standard base64, padded, as the enclave's front writes a sealed answer. */
+const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/
+/** How many handles' outcomes the wallet remembers; past the bound, the oldest go. */
+export const SEALED_OUTCOMES = 64
+
+const refused = (refusal: SealedSendRefusal): SendSealedSpendResult => ({ ok: false, refusal })
+
+/**
+ * The enclave's signed answer that `answer` opens to under `entry`'s key, read as the page's sealed signing reads it
+ * (`signValiditySealed`); the code it names when it signed nothing, `ENCLAVE_REFUSED` for a code not the enclave's.
+ * The length and the alphabet are checked before anything is decoded.
+ */
+async function opened(entry: KeptSpend, answer: string): Promise<SignedValidityV1 | SealedSendRefusal> {
+	if (answer.length > MAX_SEALED_ANSWER_CHARS || !BASE64.test(answer)) return "RESPONSE_MALFORMED"
+	try {
+		// The front has already answered; this transport hands its answer back as the front wrote it.
+		const relayed = async () => jsonStringify({ ok: true, ciphertext: answer })
+		const read = await signValiditySealed(relayed, { payload: new Uint8Array(), responseKey: entry.responseKey })
+		if (read.ok) return read.result
+		return ENCLAVE_CODES.has(read.error) ? (read.error as SealedSendRefusal) : "ENCLAVE_REFUSED"
+	} catch {
+		return "RESPONSE_MALFORMED"
+	}
+}
+
+/**
+ * `signed` as the transaction publishes it, once it answers `entry`'s own request: the enclave's key registered for its
+ * link and held by the anchor's L1→L2 tree (`signerInAnchor`), its body the one the policy signs for that request
+ * (`publishedS1`), and its registration leaf that key's (`checkPublishedS1`); the code of the check that failed
+ * otherwise, and `L1_UNAVAILABLE` for a read that failed.
+ */
+async function checkedS1(s: SendSetup, entry: KeptSpend, signed: SignedValidityV1): Promise<ValidityV1 | SealedSendRefusal> {
+	try {
+		const leaf = await signerInAnchor(s.l1(), s.teeRegistry, entry.tee, entry.anchorHeader)
+		const s1 = await publishedS1(leaf, signed, entry.request)
+		await checkPublishedS1(s.l1(), s.teeRegistry, entry.tee, s1, entry.request)
+		return s1
+	} catch (e) {
+		if (!(e instanceof ValidityRequestError)) return "L1_UNAVAILABLE"
+		return S1_CHECKS.has(e.code) ? (e.code as SealedSendRefusal) : "S1_INVALID"
+	}
+}
 
 /** A public call a proven transaction enqueues to the hub or the token, as `<contract>:<function>`. */
 type Enqueued = `${"hub" | "token"}:${string}`
@@ -85,36 +145,18 @@ const sameCalls = (a: readonly Enqueued[], b: readonly Enqueued[]): boolean =>
 	a.length === b.length && [...a].sort().join("\n") === [...b].sort().join("\n")
 
 /**
- * The error `sendTx` fails with: a refusal's fixed message; for a protected send, whether the node was called, read
- * through its own holder; an ordinary send's own error otherwise, prefixed when its message is exactly a fixed one. A
- * rejection that is no `Error` crosses to the page as `String(e)`, so that is its message.
+ * The error the page's `sendTx` fails with: a refusal's fixed message; the send's own error otherwise, prefixed when its
+ * message is exactly a fixed one. A rejection that is no `Error` crosses to the page as `String(e)`, so that is its
+ * message.
  */
-function edgeError(inv: Invocation, e: unknown): unknown {
+function edgeError(e: unknown): unknown {
 	if (e instanceof SendRefusal) return new Error(e.code)
-	if (inv.kind) return new Error(inv.holder?.protected?.broadcastStarted ? "SPEND_SEND_UNCERTAIN" : "SPEND_SEND_REFUSED")
 	const message = e instanceof Error ? e.message : String(e)
 	return SEND_MESSAGES.includes(message) ? new Error(`wallet: ${message}`) : e
 }
 
-/** The S1 the payload's one validity capsule carries, in `validityCapsule`'s layout; `undefined` for anything else. */
-function capsuleS1(payload: ExecutionPayload): ValidityV1 | undefined {
-	const at = payload.capsules.filter((c) => c.storageSlot.equals(VALIDITY_PAYLOAD_SLOT))
-	return at.length === 1 ? validityFromCapsule(at[0]!.data) : undefined
-}
-
-const none = (v: readonly unknown[] | undefined): boolean => v === undefined || v.length === 0
-
-/** `opts` sends as `account`, and carries no scope, sender, auth witness or capsule of its own. */
-const sendsAs = (opts: SendScope, account: string): boolean =>
-	opts.from !== NO_FROM &&
-	opts.from.toString() === account &&
-	none(opts.additionalScopes) &&
-	opts.sendMessagesAs === undefined &&
-	none(opts.authWitnesses) &&
-	none(opts.capsules)
-
 /** `p` as the SDK's `ExecutionPayload` schema writes it back, so two payloads compare field by field. */
-const wireOf = async (p: ExecutionPayload): Promise<string> =>
+export const wireOf = async (p: ExecutionPayload): Promise<string> =>
 	jsonStringify(await ExecutionPayloadSchema.parseAsync(JSON.parse(jsonStringify(p))))
 
 const sameS1 = (a: ValidityV1, b: ValidityV1): boolean => {
@@ -139,55 +181,99 @@ function requestAgain(node: WitnessNode, entry: KeptSpend, simulated: SimulatedE
 }
 
 export class SpendSends {
+	/** Each handle's outcome, or its send while it runs, oldest first. */
+	readonly #outcomes = new Map<string, Promise<SendSealedSpendResult>>()
+
 	constructor(
 		private readonly s: SendSetup,
 		readonly slot: SendSlot = new SendSlot(),
 	) {}
 
 	/**
-	 * `send()`, run while this invocation holds the slot, once its payload passed stage (a). The slot is freed when its
-	 * node transport call settles, or when this call settles if it is still the holder; an entry it found is dropped.
-	 * @throws Error `SPEND_SEND_REFUSED`, `SPEND_EXIT_UNSUPPORTED` or `SPEND_WALLET_STUCK` for a refusal; for any other
-	 *   failure of a protected send, `SPEND_SEND_REFUSED` before the node was called and `SPEND_SEND_UNCERTAIN` after;
-	 *   an ordinary send's own error otherwise, as `wallet: <message>` when its message is exactly one of those
+	 * The page's `sendTx`: `send()`, run while this invocation holds the slot, once stage (a) found its payload makes no
+	 * spend. The slot is freed when its node transport call settles, or when this call settles if it is still the holder.
+	 * @throws Error `SPEND_SEND_REFUSED` for a spend or another call that spends a private note, `SPEND_EXIT_UNSUPPORTED`
+	 *   for the hub's public exit, `SPEND_WALLET_STUCK` while a dead send holds the slot; the send's own error otherwise,
+	 *   as `wallet: <message>` when its message is exactly one of those
 	 */
-	async send<T>(payload: ExecutionPayload, opts: SendScope, send: () => Promise<T>): Promise<T> {
-		const inv: Invocation = {}
+	async send<T>(payload: ExecutionPayload, send: () => Promise<T>): Promise<T> {
+		let holder: Holder | undefined
 		try {
-			const holder = await this.slot.acquire()
-			inv.holder = holder
+			holder = await this.slot.acquire()
 			const scope = await payloadScope(payload, this.s.hub, this.s.token)
 			if (scope === "exit") refuse("SPEND_EXIT_UNSUPPORTED")
-			if (scope === "refused") refuse()
-			if (scope === "ragequit" || scope === "screened") inv.kind = scope
-			if (inv.kind) await this.#stageA(payload, opts, inv, holder)
-			else this.slot.check(holder)
+			if (scope !== "other") refuse()
+			this.slot.check(holder)
 			return await send()
 		} catch (e) {
-			throw edgeError(inv, e)
+			throw edgeError(e)
 		} finally {
-			if (inv.holder) this.slot.release(inv.holder)
-			if (inv.entry) this.s.kept.take(inv.entry)
+			if (holder) this.slot.release(holder)
 		}
 	}
 
 	/**
-	 * The payload is the kept entry's plus `withS1`'s additions, for an S1 that entry's request was signed. The whole
-	 * comparison also holds the payload to its entry's kind.
+	 * Sends the kept spend `handle` names once `answer`, the enclave's sealed answer to its request, opens to an S1 for
+	 * that request: the payload it was built as, with that S1 published (`withS1`), through stage (b). The same handle
+	 * again, at once or later, answers the same outcome while the wallet runs, unless it was one of
+	 * `TRANSIENT_SEALED_SEND_REFUSALS`, after which the entry stays and a new answer may be sent; every other refusal
+	 * drops the entry.
+	 * @returns never a rejection: every failure is a code, and none carries a dependency's text
 	 */
-	async #stageA(payload: ExecutionPayload, opts: SendScope, inv: Invocation, holder: Holder): Promise<void> {
-		const s1 = capsuleS1(payload) ?? refuse()
-		const entry = this.s.kept.byDigest(validityDigestV1(s1), this.s.now()) ?? refuse()
-		inv.entry = entry
-		if (!sendsAs(opts, entry.account)) refuse()
-		await checkPublishedS1(this.s.l1(), this.s.teeRegistry, entry.tee, s1, entry.request)
-		const expected = await withS1(entry.tx, this.s.token, s1, entry.anchorHeader)
-		if ((await wireOf(payload)) !== (await wireOf(expected))) refuse()
-		// Nothing awaits from here to the record: the holder and the map are read and changed in one step.
-		this.slot.check(holder)
-		// The entry may have expired during the L1 read.
-		if (!this.#live(entry) || !this.s.kept.take(entry)) refuse()
-		holder.protected = { entry, capsuleS1: s1, broadcastStarted: false }
+	sendSealed(handle: string, answer: string, send: SendBuilt): Promise<SendSealedSpendResult> {
+		const known = this.#outcomes.get(handle)
+		if (known) return known
+		const run = this.#sealed(handle, answer, send)
+		this.#outcomes.set(handle, run)
+		void run.then((r) => {
+			if (!r.ok && (TRANSIENT.has(r.refusal) || r.refusal === "SPEND_UNKNOWN")) this.#outcomes.delete(handle)
+			for (const h of this.#outcomes.keys()) {
+				if (this.#outcomes.size <= SEALED_OUTCOMES) break
+				this.#outcomes.delete(h)
+			}
+		})
+		return run
+	}
+
+	async #sealed(handle: string, answer: string, send: SendBuilt): Promise<SendSealedSpendResult> {
+		const inv: Invocation = {}
+		try {
+			const entry = this.s.kept.byHandle(handle, this.s.now())
+			if (!entry || !this.#live(entry)) return refused("SPEND_UNKNOWN")
+			inv.found = entry
+			const holder = await this.slot.acquire()
+			inv.holder = holder
+			const signed = await opened(entry, answer)
+			if (typeof signed === "string") return this.#ended(entry, signed)
+			const s1 = await checkedS1(this.s, entry, signed)
+			if (typeof s1 === "string") return this.#ended(entry, s1)
+			const payload = await withS1(entry.tx, this.s.token, s1, entry.anchorHeader)
+			// Nothing awaits from here to the record: the holder and the map are read and changed in one step.
+			this.slot.check(holder)
+			// The entry may have expired, or the enclave's key rotated, during the L1 reads.
+			if (!this.#live(entry) || !this.s.kept.take(entry)) return refused("SPEND_UNKNOWN")
+			inv.taken = true
+			holder.protected = { entry, capsuleS1: s1, broadcastStarted: false }
+			const txHash = await send(payload, AztecAddress.fromStringUnsafe(entry.account))
+			return { ok: true, txHash: txHash.toString() as Hex }
+		} catch (e) {
+			return this.#failed(inv, e)
+		} finally {
+			if (inv.holder) this.slot.release(inv.holder)
+		}
+	}
+
+	/** The outcome of an invocation that threw `e`: uncertain once the node was called, else nothing sent and its entry ended. */
+	#failed(inv: Invocation, e: unknown): SendSealedSpendResult {
+		if (inv.holder?.protected?.broadcastStarted) return refused("SPEND_SEND_UNCERTAIN")
+		if (inv.found && !inv.taken) this.s.kept.take(inv.found)
+		return refused(e instanceof SendRefusal ? e.code : "SPEND_SEND_REFUSED")
+	}
+
+	/** `code` as the outcome for `entry`, which it drops unless the code is transient. */
+	#ended(entry: KeptSpend, code: SealedSendRefusal): SendSealedSpendResult {
+		if (!TRANSIENT.has(code)) this.s.kept.take(entry)
+		return refused(code)
 	}
 
 	/**

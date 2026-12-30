@@ -1,29 +1,23 @@
-import { ValidityRequestError } from "@pp/bridge-core/validity-request"
-import { exitContentV1 } from "@pp/bridge-spec"
-import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
-import { l2ToL1MessageHash } from "@pp/bridge-spec/cosign"
 import { SPEND_WINDOW } from "@pp/label-paths"
 import { getAddress, type Hex } from "viem"
-import { describe, expect, test, vi } from "vitest"
+import { describe, expect, test } from "vitest"
 import { A20, A32 } from "../../build/fixtures/stack-manifest"
 import { served, TIP } from "../../test-utils/asp-record"
 import {
-	answered,
-	ANCHOR,
 	FROM,
 	grantOf,
 	grantWithout,
 	honest,
-	LINK,
+	inClear,
 	outcome,
 	type RigOptions,
 	refusal,
-	refusing,
-	S1,
+	SEALED,
 	spendRig,
 	TARGETS,
 	TEE,
 	type Tamper,
+	walletRefusing,
 } from "../../test-utils/screened-spend"
 import { REGISTRATION_LEAF } from "../../test-utils/enclave-registration"
 import { signerGoneElsewhere } from "../../test-utils/signer"
@@ -43,12 +37,6 @@ function rig(o: RigOptions = {}) {
 	return { ...r, run, batch, forget }
 }
 
-/** The one message an exit of `amount` to `payee` sends to the link's portal. */
-const messageOf = (amount: bigint, payee = PAYEE) => {
-	const { hub, rollupVersion, portal, chainId } = LINK.core
-	return l2ToL1MessageHash({ hub, rollupVersion, portal, chainId, content: exitContentV1({ payee, amount }) })
-}
-
 const partsAt = (intent: Record<string, string> | undefined) =>
 	(intent?.parts as unknown as { label: string; amount: string }[] | undefined)?.map((p) => [BigInt(p.label), BigInt(p.amount)])
 
@@ -66,20 +54,18 @@ const STEPS = [
 	"epoch",
 	"seal",
 	"anchor",
-	"sign",
-	"check",
+	"relay",
 	"epoch",
 	"page-handoff",
 	"send",
+	"wallet-send",
 ]
 
 describe("the page's private withdrawal through the wallet's seal", () => {
-	// Fails if the wallet is asked for anything but the exit, its seed and the record as served, if a step runs out of
-	// the order that keeps it before anything it could spend, or if the S1 is not held to the exit's one message: the
-	// enclave could sign an S1 for another payee or amount, which the policy would co-sign at the collect.
-	test("asks for the exit under the record as served, and holds the S1 to the exit's one message", async () => {
-		const publish = vi.fn(async () => S1)
-		const r = rig({ publish })
+	// Fails if the wallet is asked for anything but the exit, its seed and the record as served, or if a step runs out of
+	// the order that keeps it before anything it could spend.
+	test("asks for the exit under the record as served, each step before what it could spend", async () => {
+		const r = rig()
 		expect(await outcome(r.run())).toBe("sent")
 		expect(r.events).toEqual(STEPS)
 		const [intent, ...more] = r.intents()
@@ -87,21 +73,12 @@ describe("the page's private withdrawal through the wallet's seal", () => {
 		expect(intent).toMatchObject({ v: 1, kind: "screened-exit", from: FROM, payee: PAYEE, record: served() })
 		expect(partsAt(intent)).toEqual([[2n, 50n]])
 		expect(r.wallet.sealSpendRequest.mock.calls[0]?.[1]).toBe(TEE)
-		const [, , asked] = publish.mock.calls[0] as unknown as [unknown, unknown, Record<string, unknown>]
-		expect(asked).toEqual({
-			kind: "screened",
-			tee: TEE,
-			linkHash: linkHashV1(LINK.core),
-			anchorHash: ANCHOR.hash,
-			exitMessageHashes: [messageOf(50n)],
-		})
 	})
 
 	// Fails if a pair reaches the wallet in another order than the pair call's, an amount apart from its label, or as
-	// more than one intent, or if its S1 must name anything but the one message for the pair's total.
-	test("sends two labels as one pair, the parts whole and ascending, and holds the S1 to their total", async () => {
-		const publish = vi.fn(async () => S1)
-		const r = rig({ publish })
+	// more than one intent.
+	test("sends two labels as one pair, the parts whole and ascending", async () => {
+		const r = rig()
 		const sends = [
 			{ label: 3n, amount: 7n },
 			{ label: 1n, amount: 9n },
@@ -114,9 +91,7 @@ describe("the page's private withdrawal through the wallet's seal", () => {
 			[1n, 9n],
 			[3n, 7n],
 		])
-		expect(r.events.filter((e) => ["notes", "seal", "sign", "send"].includes(e))).toEqual(["notes", "notes", "seal", "sign", "send"])
-		const [, , asked] = publish.mock.calls[0] as unknown as [unknown, unknown, Record<string, unknown>]
-		expect(asked.exitMessageHashes).toEqual([messageOf(16n)])
+		expect(r.events.filter((e) => ["notes", "seal", "relay", "send"].includes(e))).toEqual(["notes", "notes", "seal", "relay", "send"])
 	})
 
 	// Fails if the page takes a payload other than the intent's: the hub would pay another payee or amount, or burn one
@@ -156,14 +131,14 @@ describe("the page's private withdrawal through the wallet's seal", () => {
 				return { ...answer, tx: { ...answer.tx, capsules: [...answer.tx.capsules, ...answer.tx.capsules] } }
 			},
 		],
-	])("refuses a payload %s as SPEND_MISMATCH, before the signing request", async (_, seal) => {
+	])("refuses a payload %s as SPEND_MISMATCH, before the relay", async (_, seal) => {
 		const r = rig({ seal })
 		const sends = [
 			{ label: 1n, amount: 5n },
 			{ label: 2n, amount: 7n },
 		]
 		expect(await outcome(r.batch(sends))).toBe("SPEND_MISMATCH")
-		expect(r.events).not.toContain("sign")
+		expect(r.events).not.toContain("relay")
 	})
 
 	// Fails if a refusal lets a later step run: none of these may reach the wallet's seal, or the signing request.
@@ -186,19 +161,18 @@ describe("the page's private withdrawal through the wallet's seal", () => {
 	test("a verdict written while the enclave answers stops the withdrawal before the wallet has it", async () => {
 		let elsewhere = async () => {}
 		const r = rig({
-			sign: async (t) => {
-				const answer = await answered(t, { ok: true as const, result: {} as never })
+			sealedAnswer: async () => {
 				await elsewhere()
-				return answer
+				return SEALED
 			},
 		})
 		elsewhere = () => signerGoneElsewhere(r.sealer.enclave)
 		expect(await outcome(r.run())).toBe("SIGNER_UNREACHABLE")
-		expect(r.events).toEqual(STEPS.slice(0, 16))
+		expect(r.events).toEqual(STEPS.slice(0, 15))
 	})
 
 	// Fails if a withdrawal whose anchor predates the enclave key's registration on Aztec asks the enclave for its S1.
-	test("an anchor before the enclave key reached Aztec: SIGNER_KEY_PENDING, before the signing request", async () => {
+	test("an anchor before the enclave key reached Aztec: SIGNER_KEY_PENDING, before the relay", async () => {
 		const r = rig({ treeNext: REGISTRATION_LEAF })
 		expect(await outcome(r.run())).toBe("SIGNER_KEY_PENDING")
 		expect(r.events).toEqual(STEPS.slice(0, 13))
@@ -252,15 +226,15 @@ describe("the page's private withdrawal through the wallet's seal", () => {
 		expect(r.wallet.sealSpendRequest).not.toHaveBeenCalled()
 	})
 
-	// Fails if the enclave's answers read as a send's: its limit for these notes must say no withdrawal went out, and an
-	// S1 that fails the page's check (another exit, or none) is the signer's refusal.
-	test.each<[string, RigOptions, string]>([
-		["the enclave's limit for these notes", { sign: refusing("CAP_REACHED") }, "EXIT_CAP_REACHED"],
-		["an S1 that names another exit", { publish: () => Promise.reject(new ValidityRequestError("S1_INVALID")) }, "SIGNER_REFUSED"],
-	])("%s reads as %s, and nothing is sent", async (_, o, code) => {
+	// Fails if the enclave's answers, as the wallet opens them, read as a send's: its limit for these notes must say no
+	// withdrawal went out, and an S1 that fails the wallet's check (another exit, or none) is the signer's refusal.
+	test.each<[string, string, RigOptions]>([
+		["the enclave's limit for these notes", "nothing sent: EXIT_CAP_REACHED", walletRefusing("CAP_REACHED")],
+		["an S1 that names another exit", "nothing sent: SIGNER_REFUSED", walletRefusing("S1_INVALID")],
+	])("%s reads as %s", async (_, code, o) => {
 		const r = rig(o)
 		expect(await outcome(r.run())).toBe(code)
-		expect(r.events).not.toContain("send")
+		expect(r.events).toEqual(STEPS)
 	})
 
 	// Fails if an exit whose deadline the pool never listed holds its account until a reload: its S1 is screened, so the
@@ -277,7 +251,7 @@ describe("the page's private withdrawal through the wallet's seal", () => {
 	// Fails if a repeat of the same exit draws a new seed, so the wallet seals again and the enclave counts another of
 	// the few signatures these notes have; or if a stale anchor or the page's drop keeps the old seed.
 	test("keeps one seed per exit until a stale anchor or the page drops it", async () => {
-		const r = rig({ sign: refusing("BUSY") })
+		const r = rig(inClear("BUSY"))
 		await outcome(r.run())
 		await outcome(r.run())
 		r.forget()
@@ -298,7 +272,7 @@ describe("the page's private withdrawal through the wallet's seal", () => {
 		["another amount", { ...EXIT, amount: 49n }],
 		["another label", { ...EXIT, label: 1n }],
 	])("right after an exit, one to %s draws its own seed", async (_, other) => {
-		const r = rig({ sign: refusing("BUSY") })
+		const r = rig(inClear("BUSY"))
 		await outcome(r.run(EXIT))
 		await outcome(r.run(other))
 		const [kept, drawn] = r.intents().map((i) => i.outputSeed)

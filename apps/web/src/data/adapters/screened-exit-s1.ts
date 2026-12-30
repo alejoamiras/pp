@@ -3,15 +3,13 @@
  * `screened-exit-s1.stub.ts`, and its withdrawal goes out through the exits. Here the wallet builds the sponsored
  * `exit_private` of one label, or `exit_private_pair` of two, under the ASP's signed record, its validity request and
  * their seal (`sealSpendRequest`). As for the private send (`screened-s1.ts`), the page takes and checks the last record
- * its background read took, checks the payload against its intent and the anchor against its own node, and sends it
- * with the enclave's S1 (`sendSealed`), which must name the exit's one message. Nothing before that send sends anything.
+ * its background read took, checks the payload against its intent and the anchor against its own node, and relays the
+ * sealed request and the enclave's answer, which the wallet opens, checks and sends (`sendSealed`). Nothing before that
+ * send sends anything.
  */
 import type { Fr } from "@aztec-labs/aztec.js/fields"
 import { ascendingParts } from "@pp/bridge-core/transfer-payload"
-import type { ValidityLink } from "@pp/bridge-core/validity-request"
-import { exitContentV1 } from "@pp/bridge-spec"
-import { l2ToL1MessageHash } from "@pp/bridge-spec/cosign"
-import type { Address, Hex } from "viem"
+import type { Address } from "viem"
 import type { StackManifestJson } from "../../build/target"
 import type { AztecAction } from "../capabilities"
 import { assertSpendable } from "../chunks"
@@ -69,20 +67,13 @@ const intentOf = (from: AztecAddress, ask: Ask, seed: Fr, record: string): strin
 		record,
 	})
 
-/** The exit's one message under `link`: its parts' total to the payee, as the hub sends it to the portal. */
-function exitMessage(link: ValidityLink, ask: Ask): Hex {
-	const { hub, rollupVersion, portal, chainId } = link.core
-	return l2ToL1MessageHash({ hub, rollupVersion, portal, chainId, content: exitContentV1({ payee: ask.payee, amount: totalOf(ask) }) })
-}
-
 /**
  * The page's private withdrawal through the wallet's seal and the enclave signer. A repeat of the same exit from the same
  * account, through the same connection, keeps its output seed until a send of it is handed to the wallet, as for the
  * private send; a stale anchor draws a new one.
  * @throws before the handoff, BridgeFailure: `PAYEE_INVALID` for a payee no exit can pay; then as the private send
  *   (`screenedS1`), with `OVER_NOTE_CAP` when a label's notes read after the record cannot pay its part, the enclave's
- *   limit for these notes as `EXIT_CAP_REACHED`, and `SIGNER_REFUSED` for an S1 that names another exit or none
- *   (`publishedSpendS1`). Past it, as `sendSealed`
+ *   limit for these notes as `EXIT_CAP_REACHED`. Past it, as `sendSealed`
  */
 export function screenedExitS1(d: ScreenedDeps & { sealer: Pick<EnclaveSealer, "enclave"> }, o: SendSeams = {}): SealedExit {
 	const seeds = seedKeeper()
@@ -110,7 +101,6 @@ export function screenedExitS1(d: ScreenedDeps & { sealer: Pick<EnclaveSealer, "
 				},
 				spendable: (attempt) => spendable(from, ask, attempt),
 				intent: (seed, record) => intentOf(from, ask, seed, record),
-				exits: (link) => [exitMessage(link, ask)],
 				cap: "EXIT_CAP_REACHED",
 			},
 			on,

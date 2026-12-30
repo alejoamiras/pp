@@ -109,7 +109,6 @@ export function screenedS1(d: ScreenedDeps & { sealer: Pick<EnclaveSealer, "encl
 				spendable: (attempt) => spendable(from, ask, attempt),
 				intent: (seed, record) => intentOf(from, ask, seed, record),
 				// A transfer makes no exit.
-				exits: () => [],
 				cap: "SEND_CAP_REACHED",
 			},
 			on,

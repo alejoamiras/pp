@@ -5,28 +5,27 @@ import { Capsule, type ExecutionPayload, HashedValues } from "@aztec-labs/aztec.
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { parseStackManifest, sponsoredFpcAddress, withOneOutputSeed } from "@pp/bridge-core"
-import { PolicySignerRefused, SignerUnreachable, signerAddress } from "@pp/bridge-core/policy-signer"
+import { SignerUnreachable, signerAddress } from "@pp/bridge-core/policy-signer"
 import { ragequitCalls } from "@pp/bridge-core/ragequit-payload"
 import type { TeePinResult } from "@pp/bridge-core/tee-pin"
 import { type ValidityLink, ValidityRequestError } from "@pp/bridge-core/validity-request"
 import { SealSpendResultSchema, SPEND_WALLET_REFUSALS, SpendIntentV1Schema } from "@pp/bridge-core/wallet-schema"
-import { ragequitContentV1 } from "@pp/bridge-spec"
-import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
-import { l2ToL1MessageHash } from "@pp/bridge-spec/cosign"
 import type { Address, Hex, PublicClient } from "viem"
 import { describe, expect, onTestFinished, test, vi } from "vitest"
 import { A20, A32, MANIFEST } from "../../build/fixtures/stack-manifest"
 import type { StackManifestJson } from "../../build/target"
 import { type CapabilityTargets, stageManifest } from "../capabilities"
-import { anyPageMessageOf, BridgeFailure, codeOf, NothingSent, SPEND_REFUSAL_MESSAGES, spendRefusalCode } from "../errors"
+import { anyPageMessageOf, codeOf, NothingSent, SPEND_REFUSAL_MESSAGES, spendRefusalCode } from "../errors"
 import type { AztecAddress } from "../stack-types"
 import type { HeldWallet } from "../wallet/connector"
 import { parseGrant } from "../wallet/grant"
 import type { Grant, WalletKind } from "../wallet/types"
 import { claimSealer } from "./claim-s1"
 import { RAGEQUIT_S1_SENTINEL, type RagequitSeams, ragequitS1, ragequitS1For } from "./ragequit-s1"
+import { relaySealed } from "./spend-s1"
 import { handled } from "../../test-utils/handled"
 import { REGISTRATION_LEAF, registryReads, treeState } from "../../test-utils/enclave-registration"
+import { clear, fronting, HANDLE, inClear, SEALED, throughWallet, walletRefusing, walletSend } from "../../test-utils/screened-spend"
 
 const PIN = { teeRegistry: A20("1e"), pcr0Hash: A32("3c"), teeL2Recipient: A32("1d") }
 const REGISTRY_ARGS = { admin: A32("1a"), poster: A32("1b"), birthIntake: A32("1c"), aspSigner: A20("1f"), aspWindowSec: 900 }
@@ -61,7 +60,6 @@ const FROM = A32("1c") as AztecAddress
 const OTHER_ACCOUNT = A32("2c") as AztecAddress
 const EXIT = { payee: A20("be") as Address, label: 0x1234n, amount: 50n }
 const ANCHOR = { number: 5, hash: A32("0e") as Hex }
-const S1 = { kind: "ragequit" } as never
 
 /** What a wallet answers that grants `targets`' request in full, for `accounts`. */
 function grantOf(targets: CapabilityTargets, accounts = [FROM, OTHER_ACCOUNT]): Grant {
@@ -112,8 +110,14 @@ type RigOptions = {
 	/** The L1 reads of the enclave's registration; a registry holding it at `REGISTRATION_LEAF` by default. */
 	reads?: Pick<PublicClient, "readContract">
 	kind?: WalletKind
-	/** What the wallet's `sendTx` throws: the real send runs; without it, a seam does. */
-	sendTx?: unknown
+	/** The page's hook as the send is handed to the wallet. */
+	handoff?: () => void
+	/** The front's answer to the relayed request; `SEALED` by default. */
+	sealedAnswer?: () => Promise<string>
+	/** What the wallet answers `sendSealedSpend`, before the SDK's schema reads it; a sent transaction by default. */
+	sendSealedSpend?: (handle: string, answer: string) => Promise<unknown>
+	/** The real `sendThroughWallet` in place of the send seam; this node reads no receipt, so the wallet's send must fail. */
+	real?: boolean
 } & RagequitSeams
 
 /** The wallet's honest answer: the payload `sealSpendRequest` builds for `intent`, as the test wallet builds it. */
@@ -123,13 +127,13 @@ async function honest(intent: string): Promise<unknown> {
 	const [exit] = i.exits
 	const calls = await ragequitCalls(TARGETS, { payee: exit.payee, amount: exit.amount, label: BigInt(exit.label) })
 	const tx = withOneOutputSeed(calls, SdkAddress.fromStringUnsafe(TARGETS.token), Fr.fromHexString(i.outputSeed))
-	return { ok: true, payload: `0x${"ab".repeat(80)}`, responseKey: `0x${"cd".repeat(16)}`, anchor: ANCHOR, tx: { ...tx } }
+	return { ok: true, payload: `0x${"ab".repeat(80)}`, handle: HANDLE, anchor: ANCHOR, tx: { ...tx } }
 }
 
 /**
  * The page's ragequit over fakes that log each step: each read of the live connection (`epoch`), the wallet's notes, the
  * claims sealer's signer check (`signer`) and link read, each registration, the fee payer's read (`sponsor`), the
- * wallet's seal, the anchor's read, the signing request (`sign`), the S1's check (`check`) and the send.
+ * wallet's seal, the anchor's read, the relay, the hand-off (`send`) and the wallet's send (`wallet-send`).
  */
 function rig(o: RigOptions = {}) {
 	const events: string[] = []
@@ -154,7 +158,7 @@ function rig(o: RigOptions = {}) {
 					})),
 			),
 		} as never,
-		signer: async () => ATTESTED,
+		signer: fronting(o.sealedAnswer),
 		readPin: log("signer", async () => o.pin ?? KEY),
 		link: log("link", o.link ?? (async () => LINK)),
 	})
@@ -168,7 +172,8 @@ function rig(o: RigOptions = {}) {
 				SealSpendResultSchema.parseAsync(JSON.parse(jsonStringify(await (o.seal ?? honest)(intent)))),
 			),
 		),
-		sendTx: log("send", async () => Promise.reject(o.sendTx)),
+		sendSealedSpend: vi.fn(log("wallet-send", walletSend(o.sendSealedSpend))),
+		sendTx: vi.fn(async () => Promise.reject(new Error("a sealed spend never goes out through sendTx"))),
 	}
 	const grant = o.grant ?? grantOf(TARGETS)
 	let epochs = [...(o.epochs ?? [3])]
@@ -181,21 +186,9 @@ function rig(o: RigOptions = {}) {
 		getNodeInfo: async () => NODE_INFO,
 		getPublicStorageAt: log("sponsor", async () => new Fr(o.balance ?? 10n ** 18n)),
 	}
-	const signed: NonNullable<RagequitSeams["sign"]> = async (t) => {
-		await t("{}")
-		return { ok: true, result: {} as never }
-	}
-	// As `sendThroughWallet`: the hand-off runs right before the wallet is asked, and what it throws sends nothing.
-	const sent: NonNullable<RagequitSeams["send"]> = async (_d, s) => {
-		s.handoff()
-		events.push("send")
-		return { txHash: A32("dd") as Hex, status: "success" as const }
-	}
 	const seams: RagequitSeams = {
-		sign: log("sign", o.sign ?? signed),
-		publish: log("check", o.publish ?? (async () => S1)),
-		withS1: o.withS1 ?? (async (p) => p),
-		...(o.sendTx === undefined ? { send: o.send ? log("send", o.send) : sent } : {}),
+		relay: log("relay", o.relay ?? relaySealed),
+		...(o.real ? {} : { send: o.send ? log("send", o.send) : throughWallet(events) }),
 	}
 	const { ragequit: quit, forget } = ragequitS1(
 		{
@@ -213,7 +206,8 @@ function rig(o: RigOptions = {}) {
 	)
 	/** The output seed of each intent the wallet was asked to seal. */
 	const seeds = () => wallet.sealSpendRequest.mock.calls.map(([intent]) => JSON.parse(intent).outputSeed as string)
-	const run = (exit = EXIT, from = FROM, epoch = 3) => quit(from, exit, { epoch, handoff: () => {}, live: o.live ?? (() => true) })
+	const run = (exit = EXIT, from = FROM, epoch = 3) =>
+		quit(from, exit, { epoch, handoff: o.handoff ?? (() => {}), live: o.live ?? (() => true) })
 	/** A new connection, with epoch `epoch`. */
 	const reconnect = (epoch: number) => {
 		epochs = [epoch]
@@ -284,10 +278,10 @@ const STEPS = [
 	"epoch",
 	"seal",
 	"anchor",
-	"sign",
-	"check",
+	"relay",
 	"epoch",
 	"send",
+	"wallet-send",
 ]
 
 /** Nine notes whose largest-first sum meets the amount only with all nine: two burns, more than one ragequit call. */
@@ -297,7 +291,7 @@ describe("the page's ragequit through the wallet's seal", () => {
 	// Fails if a step runs out of the order that keeps each one before anything it could spend, if the notes are read from
 	// a wallet other than the connection's, if the wallet is asked before the page's signer check named its enclave, if a
 	// failed link read can stand in for the check's refusal, or if a step's refusal lets any later step run: only the last
-	// sends, and no step before the signing request spends one of the enclave's few signatures for these notes.
+	// sends, and no step before the relay spends one of the enclave's few signatures for these notes.
 	test.each([
 		["passes every step", "sent", {}, STEPS],
 		["another connection before the notes are read", "CONTEXT_CHANGED", { epochs: [4] }, STEPS.slice(0, 1)],
@@ -318,13 +312,8 @@ describe("the page's ragequit through the wallet's seal", () => {
 		["an anchor the page's node holds another block at", "RPC_INCONSISTENT", { anchorHash: A32("0f") as Hex }, STEPS.slice(0, 11)],
 		["an anchor before the enclave key reached Aztec", "SIGNER_KEY_PENDING", { treeNext: REGISTRATION_LEAF }, STEPS.slice(0, 11)],
 		["a failed read of the anchor", "RPC_FAILED", { blockData: () => Promise.reject(new Error("socket hang up")) }, STEPS.slice(0, 11)],
-		[
-			"an S1 for another request",
-			"SIGNER_REFUSED",
-			{ publish: () => Promise.reject(new ValidityRequestError("S1_INVALID")) },
-			STEPS.slice(0, 13),
-		],
-		["another connection at the send", "CONTEXT_CHANGED", { epochs: [3, 3, 3, 4] }, STEPS.slice(0, 14)],
+		["an S1 for another request, as the wallet checks it", "nothing sent: SIGNER_REFUSED", walletRefusing("S1_INVALID"), STEPS],
+		["another connection at the send", "CONTEXT_CHANGED", { epochs: [3, 3, 3, 4], real: true }, STEPS.slice(0, 13)],
 	] as [string, string, RigOptions, readonly string[]][])("%s: %s", async (_, code, o, steps) => {
 		const r = rig(o)
 		expect(await outcome(r.run())).toBe(code)
@@ -361,19 +350,6 @@ describe("the page's ragequit through the wallet's seal", () => {
 		expect(r.events).toEqual(STEPS.slice(0, 10))
 	})
 
-	// Fails if the S1's check is not held to the enclave the page's check named, the wallet's anchor, the link and the
-	// intent's exit, which are all the page can check without the request.
-	test("checks the S1 against the enclave, the anchor, the link and the exit the page asked for", async () => {
-		const publish = vi.fn(async () => S1)
-		await rig({ publish }).run()
-		const [leaf, , asked] = publish.mock.calls[0] as unknown as [unknown, unknown, Record<string, unknown>]
-		expect(leaf).toEqual({ tee: TEE, index: REGISTRATION_LEAF })
-		expect(asked).toMatchObject({ kind: "ragequit", tee: TEE, linkHash: linkHashV1(LINK.core), anchorHash: ANCHOR.hash })
-		const content = ragequitContentV1({ payee: EXIT.payee, amount: EXIT.amount, label: EXIT.label })
-		const { hub, rollupVersion, portal, chainId } = CORE
-		expect(asked.exitMessageHashes).toEqual([l2ToL1MessageHash({ hub, rollupVersion, portal, chainId, content })])
-	})
-
 	// Fails if a wallet refusal reaches the page as anything but its own sentence, or as the page's own code of the same
 	// name, which says something else.
 	test("names each of the wallet's refusals in a sentence of its own", async () => {
@@ -404,22 +380,85 @@ describe("the page's ragequit through the wallet's seal", () => {
 		expect(r.events).toEqual(STEPS.slice(0, 10))
 	})
 
-	// Fails if a send the wallet refused with a fixed text that sends nothing reads as one that may be out, which holds the
-	// account, or if its uncertain send, another wallet kind's, or any other text reads as nothing sent.
-	test.each([
-		["SPEND_SEND_REFUSED", "web", "nothing sent: SPEND_SEND_REFUSED"],
-		["SPEND_EXIT_UNSUPPORTED", "web", "nothing sent: SPEND_EXIT_UNSUPPORTED"],
-		["SPEND_WALLET_STUCK", "web", "nothing sent: SPEND_WALLET_STUCK"],
-		["SPEND_SEND_UNCERTAIN", "web", "sent"],
-		["wallet: SPEND_SEND_REFUSED", "web", "sent"],
-		["SPEND_SEND_REFUSED", "extension", "sent"],
-	] as const)("the wallet's send failing with %s (%s) reads as %s", async (text, kind, read) => {
-		const r = rig({ sendTx: new Error(JSON.stringify(text)), kind })
+	// Fails if a sealed send the wallet refused with a code that sends nothing reads as one that may be out, which holds
+	// the account, whatever the kind of wallet, or if its uncertain send, a lost reply, or another method's absence reads
+	// as nothing sent; if a send goes out through `sendTx`; or if any of them leaves the seed kept, since the wallet
+	// ended its spend or may have sent it.
+	const missing = (text: string) => ({ sendSealedSpend: () => Promise.reject(new Error(JSON.stringify(text))) })
+	test.each<[string, WalletKind, string, Partial<RigOptions>]>([
+		["refuses it", "web", "nothing sent: SPEND_SEND_REFUSED", walletRefusing("SPEND_SEND_REFUSED")],
+		["refuses it", "extension", "nothing sent: SPEND_SEND_REFUSED", walletRefusing("SPEND_SEND_REFUSED")],
+		["does not send that exit", "web", "nothing sent: SPEND_EXIT_UNSUPPORTED", walletRefusing("SPEND_EXIT_UNSUPPORTED")],
+		["is held by an earlier send", "web", "nothing sent: SPEND_WALLET_STUCK", walletRefusing("SPEND_WALLET_STUCK")],
+		["holds no spend for the handle", "web", "nothing sent: SPEND_UNKNOWN", walletRefusing("SPEND_UNKNOWN")],
+		[
+			"has no such method, as the SDK's iframe handler says",
+			"web",
+			"nothing sent: SPEND_SEAL_MISSING",
+			missing("Unknown wallet method: sendSealedSpend"),
+		],
+		[
+			"has no such method, as the kit's plain wallet says",
+			"web",
+			"nothing sent: SPEND_SEAL_MISSING",
+			missing("Unsupported wallet method: sendSealedSpend"),
+		],
+		["lacks another method", "web", "unconfirmed", missing("Unknown wallet method: sealSpendRequest")],
+		["may have sent it", "web", "unconfirmed", walletRefusing("SPEND_SEND_UNCERTAIN")],
+		["loses its reply", "web", "unconfirmed", { sendSealedSpend: () => Promise.reject(new Error("the wallet's socket closed")) }],
+	])("a wallet whose sealed send %s (%s) reads as %s", async (_, kind, read, o) => {
+		const r = rig({ ...o, kind, real: true })
 		const sent = r.run()
-		expect(await outcome(sent)).toBe(read)
-		if (read === "sent") await expect(sent).resolves.toEqual({ status: "unconfirmed" })
-		expect(r.events.at(-1)).toBe("send")
+		if (read === "unconfirmed") await expect(sent).resolves.toEqual({ status: "unconfirmed" })
+		else expect(await outcome(sent)).toBe(read)
+		expect(r.events.at(-1)).toBe("wallet-send")
+		expect(r.wallet.sendTx).not.toHaveBeenCalled()
+		await outcome(r.run())
+		const [first, retry] = r.seeds()
+		expect(retry).not.toBe(first)
 	})
+
+	// Fails if a refusal past the handoff that ends the wallet's spend keeps the seed, so the retry is an intent the wallet
+	// answers from its ended entry, or a transient one draws a new seed, so the wallet seals again and the enclave counts
+	// another of these notes' signatures.
+	test.each([
+		["S1_INVALID", "nothing sent: SIGNER_REFUSED", false],
+		["SPEND_UNKNOWN", "nothing sent: SPEND_UNKNOWN", false],
+		["BUSY", "nothing sent: SIGNER_BUSY", true],
+		["UNAVAILABLE", "nothing sent: SIGNER_BUSY", true],
+		["L1_UNAVAILABLE", "nothing sent: RPC_FAILED", true],
+	] as const)("the wallet's %s past the handoff reads as %s, and keeps the seed: %s", async (refusal, read, kept) => {
+		const r = rig(walletRefusing(refusal))
+		expect(await outcome(r.run())).toBe(read)
+		await outcome(r.run())
+		const [first, retry] = r.seeds()
+		expect(retry === first).toBe(kept)
+	})
+
+	// Fails if an intent the page dropped (a closed dialog) as the wallet is handed its send, or while the wallet sends it,
+	// keeps its seed after a transient refusal: the next attempt would reuse a seed the page let go of.
+	test.each(["as the wallet is handed the send", "while the wallet sends"])(
+		"an intent dropped %s keeps no seed, even after a transient refusal",
+		async (when) => {
+			let live = true
+			const close = () => {
+				live = false
+			}
+			const r = rig({
+				live: () => live,
+				...(when === "while the wallet sends" ? {} : { handoff: close }),
+				sendSealedSpend: async () => {
+					close()
+					return { ok: false, refusal: "BUSY" }
+				},
+			})
+			expect(await outcome(r.run())).toBe("nothing sent: SIGNER_BUSY")
+			live = true
+			await outcome(r.run())
+			const [first, retry] = r.seeds()
+			expect(retry).not.toBe(first)
+		},
+	)
 
 	// Fails if a repeat of a ragequit the wallet sealed draws a new seed, which makes the wallet build and seal again and
 	// can spend another of the enclave's signatures for these notes, or if a seed outlives a stale anchor, a send handed
@@ -428,11 +467,8 @@ describe("the page's ragequit through the wallet's seal", () => {
 		let anchorHash: Hex = A32("0f") as Hex
 		let refuse = true
 		const r = rig({
-			publish: async () => (refuse ? Promise.reject(new PolicySignerRefused("BUSY")) : S1),
-			send: async (_d, s) => {
-				s.handoff()
-				return Promise.reject(new NothingSent(new BridgeFailure("SPEND_SEND_REFUSED")))
-			},
+			sealedAnswer: async () => (refuse ? clear("BUSY") : SEALED),
+			...walletRefusing("SPEND_SEND_REFUSED"),
 			seal: async (i) => ({ ...((await honest(i)) as object), anchor: { ...ANCHOR, hash: anchorHash } }),
 		})
 		const fresh = () => {
@@ -469,7 +505,7 @@ describe("the page's ragequit through the wallet's seal", () => {
 	// Fails if the page's own drop of the kept seed, which a disconnect, an account change and a form edit each make with
 	// no ragequit between, leaves a repeat of the same intent on the old seed.
 	test("draws a new seed for the same intent once the page drops the kept one", async () => {
-		const r = rig({ publish: () => Promise.reject(new PolicySignerRefused("BUSY")) })
+		const r = rig(inClear("BUSY"))
 		const fresh = () => {
 			const all = r.seeds()
 			return all.at(-1) !== all.at(-2)
@@ -485,7 +521,7 @@ describe("the page's ragequit through the wallet's seal", () => {
 	test("a drop while an attempt waits for its admission leaves no seed for the next attempt", async () => {
 		const drawn = vi.spyOn(Fr, "random")
 		onTestFinished(() => drawn.mockRestore())
-		const { r, stale } = await overtaken({ publish: () => Promise.reject(new PolicySignerRefused("BUSY")) })
+		const { r, stale } = await overtaken(inClear("BUSY"))
 		await outcome(stale)
 		drawn.mockClear()
 		expect(await outcome(r.run())).toBe("SIGNER_BUSY")
@@ -508,7 +544,7 @@ describe("the page's ragequit through the wallet's seal", () => {
 			header: { getBlockNumber: () => ANCHOR.number, hash: async () => Fr.fromHexString(hash), state: treeState() },
 		})
 		const r = rig({
-			publish: () => Promise.reject(new PolicySignerRefused("BUSY")),
+			...inClear("BUSY"),
 			blockData: async () => {
 				if (++reads > 1) return header(ANCHOR.hash)
 				reached()
@@ -551,44 +587,21 @@ describe("the page's ragequit through the wallet's seal", () => {
 		expect(r.events).toEqual(STEPS.slice(0, 10))
 	})
 
-	// Fails if a drop while the enclave is asked keeps a signer gone from the page's verdict on it, if a drop while its S1
-	// is checked lets the refusal move the verdict, or if either failure outranks the drop: the page would keep a signer it
-	// found gone, or say why a ragequit it already dropped did not go.
-	test.each([
-		[
-			"the request finds the signer gone",
-			"unreachable",
-			"sign",
-			(drop: () => void): RigOptions => ({
-				sign: async (t) => {
-					await t("{}")
-					drop()
-					throw new SignerUnreachable()
-				},
-			}),
-		],
-		[
-			"the S1's check finds another signer",
-			null,
-			"check",
-			(drop: () => void): RigOptions => ({
-				publish: async () => {
-					drop()
-					throw new ValidityRequestError("S1_INVALID")
-				},
-			}),
-		],
-	] as [string, string | null, string, (drop: () => void) => RigOptions][])(
-		"a drop while %s reads as dropped, with the verdict %s",
-		async (_, verdict, at, options) => {
-			let forget = () => {}
-			const r = rig(options(() => forget()))
-			forget = r.forget
-			expect(await outcome(r.run())).toBe("CONTEXT_CHANGED")
-			expect(r.sealer.watch.verdict()?.kind ?? null).toBe(verdict)
-			expect(r.events.at(-1)).toBe(at)
-		},
-	)
+	// Fails if a drop while the enclave is asked keeps a signer gone from the page's verdict on it, or if that failure
+	// outranks the drop: the page would keep a signer it found gone, or say why a ragequit it already dropped did not go.
+	test("a drop while the relay finds the signer gone reads as dropped, with the verdict unreachable", async () => {
+		let forget = () => {}
+		const r = rig({
+			sealedAnswer: async () => {
+				forget()
+				throw new SignerUnreachable()
+			},
+		})
+		forget = r.forget
+		expect(await outcome(r.run())).toBe("CONTEXT_CHANGED")
+		expect(r.sealer.watch.verdict()?.kind ?? null).toBe("unreachable")
+		expect(r.events.at(-1)).toBe("relay")
+	})
 
 	// Fails if the send's own deadline does not reach the page's hold: a dropped ragequit would keep its account closed,
 	// leaving to Ethereum included, until a reload.
@@ -638,15 +651,15 @@ describe("the page's ragequit through the wallet's seal", () => {
 		},
 	)
 
-	// Fails if an attempt dropped after its signing request is still handed to the wallet: the page would send an intent it
+	// Fails if an attempt dropped during its relay is still handed to the wallet: the page would send an intent it
 	// dropped, the account change or edit that dropped it notwithstanding.
-	test("an attempt a drop overtook after its signing request sends nothing", async () => {
+	test("an attempt a drop overtook during its relay sends nothing", async () => {
 		const gate = held()
 		const r = rig({
-			publish: async () => {
+			sealedAnswer: async () => {
 				gate.reach()
 				await gate.held
-				return S1
+				return SEALED
 			},
 		})
 		const attempt = r.run()
@@ -654,7 +667,8 @@ describe("the page's ragequit through the wallet's seal", () => {
 		r.forget()
 		gate.release()
 		expect(await outcome(attempt)).toBe("CONTEXT_CHANGED")
-		expect(r.events).toEqual(STEPS.slice(0, 14))
+		expect(r.events).toEqual(STEPS.slice(0, 13))
+		expect(r.wallet.sendSealedSpend).not.toHaveBeenCalled()
 	})
 
 	// Fails if an attempt the page dropped before the adapter began, as a drop while the ragequit's chunk first loads is,
@@ -704,23 +718,14 @@ describe("the page's ragequit through the wallet's seal", () => {
 		expect(second).toBe(first)
 	})
 
-	// Fails if a signing step that finds the signer gone leaves the page's verdict clear, or if a refusal of this ragequit
-	// alone, an S1 by another signer among them, moves it; the enclave's limit for these notes is said in a ragequit's
-	// words.
+	// Fails if a signing step that finds the signer gone, or a wallet whose check finds the enclave's key unregistered,
+	// leaves the page's verdict clear, or if a refusal of this ragequit alone, an S1 by another signer among them, moves
+	// it; the enclave's limit for these notes, which reaches the page in the wallet's answer, is said in a ragequit's words.
 	test.each([
-		[
-			"a signer gone",
-			"SIGNER_UNREACHABLE",
-			"unreachable",
-			{ sign: (t) => t("{}").then(() => Promise.reject(new SignerUnreachable())) },
-		],
-		["an S1 for another request", "SIGNER_REFUSED", null, { publish: () => Promise.reject(new ValidityRequestError("S1_INVALID")) }],
-		[
-			"the limit for these notes",
-			"RAGEQUIT_CAP_REACHED",
-			null,
-			{ sign: (t) => t("{}").then(() => ({ ok: false, error: "CAP_REACHED" })) },
-		],
+		["a signer gone", "SIGNER_UNREACHABLE", "unreachable", { sealedAnswer: () => Promise.reject(new SignerUnreachable()) }],
+		["an S1 for another request", "nothing sent: SIGNER_REFUSED", null, walletRefusing("S1_INVALID")],
+		["an enclave key the registry does not hold", "nothing sent: SIGNER_UNPINNED", "unpinned", walletRefusing("SIGNER_UNREGISTERED")],
+		["the limit for these notes", "nothing sent: RAGEQUIT_CAP_REACHED", null, walletRefusing("CAP_REACHED")],
 	] as [string, string, string | null, RigOptions][])("%s: %s, verdict %s", async (_, code, verdict, o) => {
 		const r = rig(o)
 		expect(await outcome(r.run())).toBe(code)

@@ -248,7 +248,7 @@ async function leaveAndCollect(
 	await dialog.getByRole("radio", { name: /Your largest note/ }).check()
 	await dialog.getByLabel("Payee on Ethereum").fill(payee)
 	await dialog.getByRole("button", { name: "Review" }).click()
-	const sends = await walletCalls(frame, "sendTx")
+	const sends = { sendTx: await walletCalls(frame, "sendTx"), sealed: await walletCalls(frame, "sendSealedSpend") }
 	step("start")
 	await dialog
 		.getByTestId("exit-review")
@@ -258,9 +258,13 @@ async function leaveAndCollect(
 	step("ragequit sent")
 	expect(await releaseHeld(frame), "the page asked the wallet to simulate nothing that calls the hub").toBe(0)
 	expect(
-		{ seals: await walletCalls(frame, "sealSpendRequest"), sends: await walletCalls(frame, "sendTx") },
-		"the wallet built the ragequit once and was asked to send once",
-	).toEqual({ seals: 1, sends: sends + 1 })
+		{
+			seals: await walletCalls(frame, "sealSpendRequest"),
+			sendTx: await walletCalls(frame, "sendTx"),
+			sealed: await walletCalls(frame, "sendSealedSpend"),
+		},
+		"the wallet built the ragequit once and was asked to send it once, sealed, never as a payload of the page's",
+	).toEqual({ seals: 1, sendTx: sends.sendTx, sealed: sends.sealed + 1 })
 	const [ragequit, ...more] = await submitted(frame)
 	expect(more, "the ragequit, once").toEqual([])
 
