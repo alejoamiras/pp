@@ -26,8 +26,8 @@ afterAll(async () => {
 
 const { signerS1In, expectListedHeldOnce } = s1Checks(k.m.aztecNode, () => signer)
 
-// The case took 436 to 502 s on CI's runner, half of it in pool proofs; a slow runner took 90 s a label against 62,
-// about 750 s in all.
+// The case takes about 415 s on CI's runner, 250 s of it in pool proofs that no order shortens; a slow runner took
+// 1.45 times as long, about 600 s.
 const CASE_TIMEOUT_MS = 900_000
 
 describe("the policy signer, out of process, at the widest send", () => {

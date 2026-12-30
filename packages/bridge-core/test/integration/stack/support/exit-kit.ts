@@ -198,7 +198,9 @@ export function kitOn(m: Stack, dev: () => Device, timings: Record<string, numbe
 			await c.preflight({ recipient: holder.address, wallet: dev().wallet })
 			const spend = await prepareBridgeSpend(session, { note, amount, portal: m.bridge.portal, recipient: holder.address })
 			expect(spend.change.label).toBe(o.notes[0]!.label)
-			receipts.push(await c.submit(spend, await sender(m), session))
+			// Logged, as submit re-proves a stale root without failing, and side-by-side bridges move one another's state root.
+			const onReprove = (code: string) => console.log(`[reprove] bridge of ${amount} from ${o.address}: ${code}`)
+			receipts.push(await c.submit(spend, await sender(m), session, { onReprove }))
 			note = spend.change.commitment
 		}
 		for (const r of receipts) await claimable(c, r)
