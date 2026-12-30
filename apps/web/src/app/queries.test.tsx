@@ -560,6 +560,27 @@ describe("a payee's exits", () => {
 		await waitFor(() => expect(shown()).toContain(hash(early ? 3 : 5)))
 	})
 
+	test("keep a listing's rows when a Refresh offline sets its list aside, until the next listing ends", async () => {
+		const { client, calls, shown, ended } = listed()
+		await waitFor(() => expect(calls).toHaveLength(1))
+		await ended(0, [row(1)])
+		void client.refetchQueries({ queryKey: ["exits", PAYEE], exact: true })
+		await waitFor(() => expect(calls).toHaveLength(2))
+		act(() => calls[1]?.report([row(2)]))
+		await waitFor(() => expect(shown()).toEqual([hash(1), hash(2)]))
+		act(() => onlineManager.setOnline(false))
+		// The Refresh waits for the network, and the listing it replaced ends: its list is not the one shown.
+		void client.refetchQueries({ queryKey: ["exits", PAYEE], exact: true })
+		await act(async () => calls[1]?.end([row(1), row(2)]))
+		await new Promise((ok) => setTimeout(ok, 10))
+		expect([calls.length, client.getQueryData(["exits", PAYEE]), shown()]).toEqual([2, [row(1)], [hash(1), hash(2)]])
+		act(() => onlineManager.setOnline(true))
+		await waitFor(() => expect(calls).toHaveLength(3))
+		await ended(2, [row(1), row(2)])
+		await waitFor(() => expect(client.getQueryData(["exits", PAYEE, "read so far"])).toEqual([]))
+		expect(shown()).toEqual([hash(1), hash(2)])
+	})
+
 	test("write nothing for failed reads of transactions shown read, and keep the first rows at once for new exits", async () => {
 		const { calls, shown, again, ended, soFarWrites } = listed()
 		await waitFor(() => expect(calls).toHaveLength(1))

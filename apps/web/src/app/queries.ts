@@ -481,8 +481,9 @@ const latest = new WeakMap<object, object>()
  * first `AT_ONCE` rows as they come and after them those waiting once they reach half of the rows on the screen: rows
  * read now, as the first reads take the oldest and then the largest exits; read rows that take the place of unread ones;
  * and rows kept from an earlier listing. So a long list is copied a number of times that grows with its length's
- * logarithm, and neither of the last two holds back the first. Once it ends well its data holds every row, and it
- * empties `readSoFar` unless another listing started since or Forget this device cleared it.
+ * logarithm, and neither of the last two holds back the first. Once it ends well and the list takes its rows, it
+ * empties `readSoFar` unless another listing started since or Forget this device cleared it. A listing whose fetch a
+ * Refresh cancelled ends with rows the list never takes, as while the Refresh waits for the network.
  */
 function listing(client: QueryClient, source: DataSource, p: Address): Promise<ExitRow[]> {
 	const { queryKey } = readSoFar(p)
@@ -492,6 +493,9 @@ function listing(client: QueryClient, source: DataSource, p: Address): Promise<E
 	const me = {}
 	latest.set(own, me)
 	const last = () => cache.find({ queryKey, exact: true }) === own && latest.get(own) === me
+	const list = cache.find({ queryKey: ["exits", p], exact: true })
+	const taken = list?.state.dataUpdateCount
+	const listTook = () => list !== undefined && list.state.dataUpdateCount !== taken
 	const shownList = () => client.getQueryData<readonly ExitRow[]>(["exits", p]) ?? []
 	const since = () => client.getQueryData(queryKey) ?? NONE
 	const screen = new Screen(shownList(), since())
@@ -518,7 +522,7 @@ function listing(client: QueryClient, source: DataSource, p: Address): Promise<E
 		// The list takes `rows` in the microtasks after this resolves; emptying `readSoFar` a task later takes the screen
 		// from the rows shown straight to the new list, never through the old list alone.
 		setTimeout(() => {
-			if (last() && since().length > 0) client.setQueryData(queryKey, NONE)
+			if (last() && listTook() && since().length > 0) client.setQueryData(queryKey, NONE)
 		}, 0)
 		return rows
 	})
