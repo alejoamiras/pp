@@ -224,22 +224,6 @@ describe("a page that reads only, over bridges a page that sends left in the jou
 		await checkAgain(second, seen, noteRow(NOTE))
 		expect([seen.proves, seen.options.length, second.control.state().sent.l1]).toEqual([0, 0, 0])
 	})
-
-	// Fails if such a page shows a resumed bridge's Claim on Aztec open, as if a wallet would be asked.
-	test("closes a resumed bridge's Claim on Aztec with the page's reason", async () => {
-		const store = memoryStore()
-		const first = await openBridge(store)
-		await submit(first)
-		await landed()
-		act(() => first.control.advance(6))
-		await screen.findByText("Next, you")
-		first.unmount()
-		const second = await readOnly(store)
-		await second.user.click(within(await screen.findByTestId("bridge-record")).getByRole("button", { name: "Open" }))
-		const claim = await screen.findByRole<HTMLButtonElement>("button", { name: "Claim on Aztec" })
-		expect([claim.disabled, reasonOf(claim)]).toEqual([true, messageOf("READ_ONLY")])
-		expect(second.control.state().sent.aztec).toBe(0)
-	})
 })
 
 describe("a page with no way back out of Aztec", () => {

@@ -68,8 +68,8 @@ function liveAfter(m: BridgeMachine, f: Failure, subject: { readonly main?: true
 	return check ? ["start-again", "submit"] : ["submit"]
 }
 
-/** The actions that send or claim, each through the enclave signer where the page has one. */
-const SENDS: ReadonlySet<ScreenAction> = new Set(["submit", "send-again", "prove-again", "try-again", "claim", "send-rest", "retry"])
+/** The actions that send nothing: every other one sends or claims, so a new action counts as a send until listed here. */
+const READS: ReadonlySet<ScreenAction> = new Set(["check", "switch-chain", "start-again"])
 
 /**
  * The one place the bridge screen's mode is decided: it is wholly live or wholly frozen, never mixed.
@@ -80,17 +80,19 @@ const SENDS: ReadonlySet<ScreenAction> = new Set(["submit", "send-again", "prove
  *   bridge, a batch), and on every other stop. The screen renders only what Submit froze (the
  *   subject's amount, picks, notes and recipient) and only the actions that act on it.
  * A per-note form has no selection to repeat, so each of its stops after Submit is frozen.
- * While the page's `verdict` on the enclave signer stands, the screen offers nothing that sends or claims: the check
- * before it would refuse. Reading, Start again and the network switch stay; the stop's own offer returns with a pass.
+ * While the page's `verdict` on the enclave signer stands, or where the build refuses the claim (`buildRefused`), the
+ * screen offers nothing that sends or claims: the check before it would refuse. Reading, Start again and the network
+ * switch stay; after a verdict, the stop's own offer returns with a pass.
  */
 export function screenMode(
 	m: BridgeMachine,
 	subject: { readonly main?: true } | null,
 	picking: boolean,
 	verdict: SignerVerdict | null,
+	buildRefused = false,
 ): Screen {
 	const screen = modeOf(m, subject, picking)
-	return verdict === null ? screen : { ...screen, actions: screen.actions.filter((a) => !SENDS.has(a)) }
+	return verdict === null && !buildRefused ? screen : { ...screen, actions: screen.actions.filter((a) => READS.has(a)) }
 }
 
 function modeOf(m: BridgeMachine, subject: { readonly main?: true } | null, picking: boolean): Screen {
