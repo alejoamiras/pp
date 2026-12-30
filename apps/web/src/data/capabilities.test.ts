@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest"
 import type { AztecAddress } from "./stack-types"
-import { offersCollect, offersExits, offersRagequit, requiredScopes, stageManifest } from "./capabilities"
+import { offersCollect, offersExits, offersPrivateExits, offersRagequit, requiredScopes, stageManifest } from "./capabilities"
 import { PIN_POLICY } from "./adapters/discovery-pin"
 
 const at = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as AztecAddress
@@ -54,10 +54,10 @@ describe("the stage manifests", () => {
 
 describe("claims that publish an S1", () => {
 	// Fails if a build whose claims publish an S1 connects without the token's `emit_validity`, which its claim, its
-	// ragequit and its sealed sends call and the wallet would refuse, asks for it twice, or if a build without one asks
-	// for it.
-	test("ask for the token's emit_validity once in both send buckets, which the claim, the ragequit and the sends need", () => {
-		for (const action of ["claim", "ragequit", "transferPrivate", "transferLabels"] as const) {
+	// ragequit and its sealed sends and exits call and the wallet would refuse, asks for it twice, or if a build without
+	// one asks for it.
+	test("ask for the token's emit_validity once in both send buckets, which the claim, the ragequit, the sends and the exits need", () => {
+		for (const action of ["claim", "ragequit", "transferPrivate", "transferLabels", "exitPrivate", "exitPrivatePair"] as const) {
 			const added = requiredScopes(action, { ...T, claimS1: true }).filter((k) => !requiredScopes(action, T).includes(k))
 			expect(added, action).toEqual([`simulation.transactions|${T.token}|emit_validity`, `transaction|${T.token}|emit_validity`])
 		}
@@ -83,13 +83,14 @@ describe("claims that publish an S1", () => {
 
 describe("a deployment whose wallet discovery is pinned", () => {
 	// Fails if a pinned build connects without the pin's calls, which the wallet would refuse before any token read, asks
-	// for a send it refuses or leaves out the ragequit it lets through, or if an unpinned build asks for either pin call.
-	test("asks for the token's two pin calls as utilities, the ragequit, the sends it seals, and no send it refuses", () => {
+	// for a send it refuses or leaves out the ragequit or a sealed spend it lets through, or if an unpinned build asks for
+	// either pin call.
+	test("asks for the token's two pin calls as utilities, the ragequit, the sends and exits it seals, and no send it refuses", () => {
 		const emit = fn(T.token, "emit_validity")
 		const pinned = stageManifest("2e", { ...T, claimS1: true, pin: PIN_POLICY })
 		const kept = [A[0], emit, fn(T.hub, "ragequit")]
 		const pins = [fn(T.token, "store_discovery_pin"), fn(T.token, "discovery_pin")]
-		const payable = [B[0], B[1], ...C.filter((s) => s.function !== "open_request")]
+		const payable = [B[0], B[1], ...C.filter((s) => s.function !== "open_request"), ...E]
 		expect(pinned).toEqual(manifest([...kept, PUBLIC, ...payable], [...kept, ...payable], [events], [...publicNoteViews, ...pins]))
 		expect(JSON.stringify(stageManifest("2e", { ...T, claimS1: true }))).not.toMatch(/discovery_pin/)
 	})
@@ -109,14 +110,20 @@ describe("a build that bundles no exit co-signer", () => {
 })
 
 describe("what a build offers", () => {
-	// Fails if a pin's refusal of the withdrawals takes the ragequit or Collect with it, or a build without an exit
-	// co-signer offers either.
+	// Fails if a pin's refusal of the public withdrawal takes the ragequit, Collect, or where the wallet seals it the
+	// private withdrawal with it; if a pin lets a private withdrawal out where nothing seals it; or if a build without an
+	// exit co-signer offers any of them.
 	test.each([
-		{ build: "an exit co-signer", t: {}, offers: [true, true, true] },
-		{ build: "no exit co-signer", t: { noExitCosigner: true as const }, offers: [false, false, false] },
-		{ build: "a pin", t: { pin: PIN_POLICY }, offers: [false, true, true] },
-		{ build: "a pin and no exit co-signer", t: { pin: PIN_POLICY, noExitCosigner: true as const }, offers: [false, false, false] },
-	])("a build with $build offers the withdrawals, the ragequit and Collect: $offers", ({ t, offers }) => {
-		expect([offersExits(t), offersRagequit(t), offersCollect(t)]).toEqual(offers)
+		{ build: "an exit co-signer", t: {}, offers: [true, true, true, true] },
+		{ build: "no exit co-signer", t: { noExitCosigner: true as const }, offers: [false, false, false, false] },
+		{ build: "a pin", t: { pin: PIN_POLICY }, offers: [false, false, true, true] },
+		{ build: "a pin and sealed claims", t: { pin: PIN_POLICY, claimS1: true }, offers: [false, true, true, true] },
+		{
+			build: "a pin and no exit co-signer",
+			t: { pin: PIN_POLICY, noExitCosigner: true as const },
+			offers: [false, false, false, false],
+		},
+	])("a build with $build offers the public and private withdrawals, the ragequit and Collect: $offers", ({ t, offers }) => {
+		expect([offersExits(t), offersPrivateExits(t), offersRagequit(t), offersCollect(t)]).toEqual(offers)
 	})
 })

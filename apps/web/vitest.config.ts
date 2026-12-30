@@ -30,6 +30,7 @@ export default defineConfig({
 			{ find: /^#claim-s1$/, replacement: join(root, "src", "data", "adapters", "claim-s1.ts") },
 			{ find: /^#ragequit-s1$/, replacement: join(root, "src", "data", "adapters", "ragequit-s1.ts") },
 			{ find: /^#screened-s1$/, replacement: join(root, "src", "data", "adapters", "screened-s1.ts") },
+			{ find: /^#screened-exit-s1$/, replacement: join(root, "src", "data", "adapters", "screened-exit-s1.ts") },
 			{ find: /^#discovery-pin$/, replacement: join(root, "src", "data", "adapters", "discovery-pin.ts") },
 		],
 	},

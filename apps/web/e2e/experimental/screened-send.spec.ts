@@ -1,17 +1,21 @@
 /**
- * A private send on the experimental generation: a `full` wallet whose account it holds for the bridge claims two
- * bridged notes of two labels with an S1, and the panel's Send pays the file's other account more than either label
- * holds, from both labels in one transaction. The page reads the ASP's signed record from the bot in the background under
- * its CSP and CORS, never at Send; the send takes the last record read, the wallet builds and seals the labels'
- * `transfer_private_labels` under it, the stack's enclave signer signs it through the front, and the page sends the
- * wallet's payload with the S1; the other account's tab then reads both parts, which its pinned wallet stores only under
- * that S1. The mined transaction carries the enclave's screened S1, and the kit's wallet refuses the same payload a second
- * time. First, a record with one signature digit changed, served to the page's background read, stops the send with no
- * seal, consent or send in the wallet. No cheaper layer shows these: the bot's real record read by the bundled page, the
- * SDK's iframe transport carrying the multi-label intent and its answer, the enclave's record checks against a real
- * record for both labels, and the recipient's pinned wallet keeping both notes. Payer: anvil's dev accounts and the
- * SponsoredFPC. Its own pool user, so the seeded notes other specs pin stay as they are. Measured 2.7 min on CI's local
- * stack (29 Dec 2026), the stack's boot aside; the send, with its wait for the page's next background read, took 73 s.
+ * A private send and a private withdrawal on the experimental generation: a `full` wallet whose account it holds for
+ * the bridge claims two bridged notes of two labels with an S1, and the panel's Send pays the file's other account more
+ * than either label holds, from both labels in one transaction. The page reads the ASP's signed record from the bot in
+ * the background under its CSP and CORS, never at Send; the send takes the last record read, the wallet builds and
+ * seals the labels' `transfer_private_labels` under it, the stack's enclave signer signs it through the front, and the
+ * page sends the wallet's payload with the S1; the other account's tab then reads both parts, which its pinned wallet
+ * stores only under that S1. The mined transaction carries the enclave's screened S1, and the kit's wallet refuses the
+ * same payload a second time. The panel's Withdraw to Ethereum then sends what the send left to a fresh payee in one
+ * `exit_private`, which the wallet seals from the page's `screened-exit` intent as it sealed the send; the mined exit
+ * carries the enclave's screened S1 for its one message, and the payee holds one ticket for it. First, a record with
+ * one signature digit changed, served to the page's background read, stops the send with no seal, consent or send in
+ * the wallet. No cheaper layer shows these: the bot's real record read by the bundled page, the SDK's iframe transport
+ * carrying both intents and their answers, the enclave's record checks against a real record, and the recipient's
+ * pinned wallet keeping both notes. Payer: anvil's dev accounts and the SponsoredFPC. Its own pool user, so the seeded
+ * notes other specs pin stay as they are. Measured 2.7 min on CI's local stack (29 Dec 2026) without the withdrawal,
+ * the stack's boot aside; the send, with its wait for the page's next background read, took 73 s. The withdrawal waits
+ * on no read and is estimated at 40 s more.
  */
 import { TxHash } from "@aztec-labs/aztec.js/tx"
 import { parseSignedAspLists } from "@pp/bridge-core/asp-record"
@@ -25,6 +29,7 @@ import { readRootRecord } from "@pp/label-paths"
 import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
 import { s1Signer } from "@pp/tee-policy/s1"
 import type { Page } from "@playwright/test"
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
 import { formatAmount, plainAmount } from "../../src/ui/format"
 import { ownPoolUser, seededStack } from "../stack"
 import {
@@ -33,6 +38,7 @@ import {
 	connectWallet,
 	inWallet,
 	signInToPool,
+	stackClient,
 	stepLog,
 	submitted,
 	walletCalls,
@@ -63,6 +69,15 @@ const step = stepLog("screened-send-spec")
 type Seeded = Awaited<ReturnType<typeof seededStack>>
 
 const recordUrl = (s: Seeded) => new URL("/v1/records/latest", s.manifest.bot.url).href
+
+/** The S1 the bridge token publishes in mined transaction `hash`. */
+async function s1Of(s: Seeded, hash: string) {
+	const effect = (await receiptFor(bridgeNode(s.manifest.aztecNode), TxHash.fromString(hash)))?.txEffect
+	if (!effect) throw new Error(`the node has no effect for transaction ${hash}`)
+	return s1In(effect, s.manifest.bridge.token)
+}
+
+const ascending = (a: bigint, b: bigint) => (a < b ? -1 : 1)
 
 /** The bot's latest signed record and lists, as it serves them. */
 async function latestRecord(s: Seeded): Promise<string> {
@@ -129,10 +144,11 @@ async function serveRecord(page: Page, s: Seeded, text: string): Promise<() => P
 }
 
 // Fails if the page cannot read the bot's record under its CSP and CORS, has the wallet seal, approve or send anything
-// under a record the ASP's key did not sign, cannot have the wallet build and seal a screened transfer through the SDK's
-// transport, sends the transfer more than once, publishes an S1 other than the enclave's screened one for the transfer,
-// or if the recipient's pinned wallet does not keep the note.
-test("sends from two bridged labels in one transaction to the other account under the ASP's signed record, after a record the ASP did not sign stopped it", async ({
+// under a record the ASP's key did not sign, cannot have the wallet build and seal a screened transfer or a screened
+// exit through the SDK's transport, sends either more than once, publishes an S1 other than the enclave's screened one
+// for either, pays the payee other than one ticket for the exit, or if the recipient's pinned wallet does not keep the
+// note.
+test("sends from two bridged labels in one transaction to the other account under the ASP's signed record, after a record the ASP did not sign stopped it, then withdraws the rest", async ({
 	page,
 	run,
 	actor,
@@ -147,7 +163,8 @@ test("sends from two bridged labels in one transaction to the other account unde
 	const unit = 10n ** BigInt(s.decimals)
 	const own = await ownPoolUser(s, [3n * unit, 2n * unit])
 	const total = own.notes.reduce((sum, n) => sum + n.value, 0n)
-	// More than either label holds, so the plan pays from both, in one transaction.
+	// More than either label holds, so the plan pays from both, in one transaction: all of the larger, then from the
+	// smaller, whose rest is the withdrawal's.
 	const sent = 4n * unit
 	const other = pool.take()
 	const shown = (v: bigint) => `${formatAmount(v, s.decimals)}${s.symbol}`
@@ -241,15 +258,13 @@ test("sends from two bridged labels in one transaction to the other account unde
 	if (!consent || !("transferLabels" in consent)) throw new Error("the wallet's last consent is no multi-label send")
 	expect(consent.transferLabels.to.toLowerCase()).toBe(recipient.address.toLowerCase())
 	const paid = consent.transferLabels.parts.map((p) => ({ label: BigInt(p.label), amount: BigInt(p.amount) }))
-	expect(paid.map((p) => p.label)).toEqual(own.notes.map((n) => n.label).sort((a, b) => (a < b ? -1 : 1)))
+	expect(paid.map((p) => p.label)).toEqual(own.notes.map((n) => n.label).sort(ascending))
 	expect(paid.reduce((sum, p) => sum + p.amount, 0n)).toBe(sent)
 	// The mined send carries the enclave's S1 for this transfer: screened, with no exit, signed by the stack's enclave.
-	const hash = (await submitted(frame)).at(-1)?.hash ?? ""
-	const effect = (await receiptFor(bridgeNode(s.manifest.aztecNode), TxHash.fromString(hash)))?.txEffect
-	if (!effect) throw new Error("the node has no effect for the send's transaction")
-	const s1 = await s1In(effect, s.manifest.bridge.token)
+	const enclave = (await signerAddress(httpSigner(front, { origin: run.appOrigin }))).toLowerCase()
+	const s1 = await s1Of(s, (await submitted(frame)).at(-1)?.hash ?? "")
 	expect([s1.kind, s1.exitMessageHashes]).toEqual(["screened", []])
-	expect(s1Signer(s1)?.address).toBe((await signerAddress(httpSigner(front, { origin: run.appOrigin }))).toLowerCase())
+	expect(s1Signer(s1)?.address).toBe(enclave)
 	// The kit's wallet, not the page, refuses the same payload and S1 again before they reach the node: this drives its
 	// test-only `sendAgain`, so it holds whatever the page does. The page's one send is the count above.
 	const once = { sent: (await submitted(frame)).length, sendTx: await walletCalls(frame, "sendTx") }
@@ -260,11 +275,50 @@ test("sends from two bridged labels in one transaction to the other account unde
 	})
 	step("consumed payload refused")
 	await dialog.getByRole("button", { name: "Close" }).click()
-	for (const n of own.notes) {
-		const left = n.value - (paid.find((p) => p.label === n.label)?.amount ?? 0n)
-		if (left === 0n) await expect(rowOf(n.label)).toHaveCount(0, { timeout: WAIT.read })
-		else await expect(amountOf(rowOf(n.label))).toHaveText(shown(left), { timeout: WAIT.read })
-	}
+	const left = own.notes
+		.map((n) => ({ label: n.label, amount: n.value - (paid.find((p) => p.label === n.label)?.amount ?? 0n) }))
+		.filter((l) => l.amount > 0n)
+	expect(
+		left.map((l) => l.amount),
+		"the send left one unit in the smaller label",
+	).toEqual([unit])
+	const drained = own.notes.filter((n) => !left.some((l) => l.label === n.label))
+	for (const n of drained) await expect(rowOf(n.label)).toHaveCount(0, { timeout: WAIT.read })
+	for (const l of left) await expect(amountOf(rowOf(l.label))).toHaveText(shown(l.amount), { timeout: WAIT.read })
+
+	// The rest goes to a fresh payee in one exit_private, under the page's last background read.
+	const withdrawn = left.reduce((sum, l) => sum + l.amount, 0n)
+	const payee = privateKeyToAccount(generatePrivateKey()).address
+	await page.getByTestId("labels-actions").getByRole("button", { name: "Withdraw to Ethereum" }).click()
+	await dialog.getByLabel(/Amount/).fill(plainAmount(withdrawn, s.decimals))
+	await dialog.getByLabel("Payee on Ethereum").fill(payee)
+	await dialog.getByRole("button", { name: "Review" }).click()
+	const review = dialog.getByTestId("exit-review")
+	await expect(review.getByTestId("send-preview")).toContainText("1 approval in your wallet")
+	await expect(review.getByTestId("send-preview").locator("[data-label]")).toHaveCount(1)
+	await expect(review.getByTestId("exit-sealed-notes")).toContainText("Ethereum has finalized that proof")
+	const sentOnly = await asked()
+	await review.getByRole("button", { name: "Withdraw to Ethereum" }).click()
+	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: WAIT.sent })
+	step("screened exit sent")
+	expect(await asked(), "the wallet built, approved and sent the exit once").toEqual({
+		seals: sentOnly.seals + 1,
+		consents: sentOnly.consents + 1,
+		sent: sentOnly.sent + 1,
+	})
+	const exitConsent = (await inWallet(frame, "consents")).at(-1)
+	if (!exitConsent || !("exitLabels" in exitConsent)) throw new Error("the wallet's last consent is no exit of labels")
+	expect(exitConsent.exitLabels.payee).toBe(payee)
+	expect(exitConsent.exitLabels.parts.map((p) => ({ label: BigInt(p.label), amount: BigInt(p.amount) }))).toEqual(left)
+	const exitHash = (await submitted(frame)).at(-1)?.hash ?? ""
+	const exitS1 = await s1Of(s, exitHash)
+	expect([exitS1.kind, exitS1.exitMessageHashes.length]).toEqual(["screened", 1])
+	expect(s1Signer(exitS1)?.address).toBe(enclave)
+	const tickets = await stackClient(s).exitTickets({ payee })
+	expect(tickets.map((t) => [t.l2TxHash.toLowerCase(), t.amount])).toEqual([[exitHash.toLowerCase(), withdrawn]])
+	await dialog.getByRole("button", { name: "Close" }).click()
+	for (const l of left) await expect(rowOf(l.label)).toHaveCount(0, { timeout: WAIT.read })
+	step("exit's ticket read")
 
 	// The recipient's tab reads its own notes through the wallet, which stores one only under the S1 that vouches for it.
 	await page.locator(`[data-testid="aztec-account"][data-address="${recipient.address.toLowerCase()}"]`).click()

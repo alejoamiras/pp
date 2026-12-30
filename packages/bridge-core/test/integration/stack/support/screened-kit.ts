@@ -9,7 +9,6 @@ import { MAX_PRIVATE_CALL_STACK_LENGTH_PER_CALL } from "@aztec-labs/constants"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { type ExecutionPayload, TxStatus } from "@aztec-labs/stdlib/tx"
-import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { waitForTx } from "@aztec-labs/aztec.js/node"
 import type { ValidityV1 } from "@pp/bridge-spec/aztec/validity"
 import { type AspSnapshot, type Hex, type LabelPath, pathFor, provesAgainst, type RootRecord, readRootRecord } from "@pp/label-paths"
@@ -18,8 +17,9 @@ import { oneS1 } from "@pp/tee-policy/s1"
 import { decodeTxEffectHint } from "@pp/tee-policy/tx-effect-hint"
 import type { Address } from "viem"
 import { inject } from "vitest"
-import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../../../../src/artifacts"
+import { labelledTokenArtifact } from "../../../../src/artifacts"
 import { callPayload, sponsored } from "../../../../src/client/payload"
+import { screenedSpendCalls } from "../../../../src/client/transfer-payload"
 import {
 	type AspRecordTrust,
 	aspTrustOf,
@@ -28,10 +28,12 @@ import {
 	type SignedAspLists,
 	type SimulatedEffects,
 	screenedValidityRequest,
+	serializeSignedAspLists,
 	verifiedAspRecord,
 	withS1,
 } from "../../../../src/client/validity-request"
 import { withOneOutputSeed } from "../../../../src/output-seed"
+import { SpendIntentV1Schema } from "../../../../src/wallet-schema"
 import type { ProvenTx } from "../../../../scripts/account"
 import { sponsoredFpcFee } from "../../../../scripts/script-l2"
 import type { Device, Holder } from "./actors"
@@ -166,8 +168,10 @@ type ScreenedCall = {
 	notes: readonly StoredNote[]
 	/** The labels the call spends, each checked against the bot's record. */
 	labels: readonly bigint[]
-	/** The call, given each label's path in that record's tree. */
-	call(paths: ReadonlyMap<bigint, LabelPath>): Promise<ExecutionPayload>
+	/** The call, given each label's path in that record's tree, and the record. */
+	call(paths: ReadonlyMap<bigint, LabelPath>, record: SignedAspLists): Promise<ExecutionPayload>
+	/** Whether `call` already carries the SponsoredFPC's payment, as `screenedSpendCalls` builds it. */
+	paid?: boolean
 	exits?: readonly ExitEntry[]
 	/** Other token instances whose `emit_validity` publishes the same S1 in the transaction, each under its own tag. */
 	also?: readonly AztecAddress[]
@@ -183,9 +187,10 @@ async function screened(k: Kit, o: ScreenedCall): Promise<Screened> {
 	const record = await signedAspRecord(k.m, holdsLabels(k.m, k.dev(), trust, o.labels))
 	const pathsIn = (s: AspSnapshot) => new Map(o.labels.map((l) => [l, pathFor(s, l) as LabelPath]))
 	const token = AztecAddress.fromStringUnsafe(k.m.bridge.token)
+	const pay = (p: ExecutionPayload) => (o.paid ? Promise.resolve(p) : sponsored(p))
 	// One seed for the simulation and the proof, so both write the notes the request lists.
-	const seeded = withOneOutputSeed(await o.call(pathsIn(snapshotOf(record))), token)
-	const simulation = await k.dev().wallet.simulateTx(await sponsored(seeded), { from: o.holder.address })
+	const seeded = withOneOutputSeed(await o.call(pathsIn(snapshotOf(record)), record), token)
+	const simulation = await k.dev().wallet.simulateTx(await pay(seeded), { from: o.holder.address })
 	const anchor = simulation.publicInputs.constants.anchorBlockHeader
 	const { liveness, snapshot } = verifiedAspRecord(record, trust, anchor.globalVariables.timestamp)
 	const spends = await spentNotes(k, o.holder, o.notes, simulation, anchor, link.core)
@@ -196,7 +201,7 @@ async function screened(k: Kit, o: ScreenedCall): Promise<Screened> {
 		outputs,
 		request: (simulated = effectsOf(simulation.publicInputs)) =>
 			screenedValidityRequest(node, link, spends, { outputs, anchor, simulated, asp, exits: o.exits }),
-		prove: async (s1) => o.holder.prove(await sponsored(await withOthers(await withS1(seeded, token, s1, anchor), o.also, s1, anchor))),
+		prove: async (s1) => o.holder.prove(await pay(await withOthers(await withS1(seeded, token, s1, anchor), o.also, s1, anchor))),
 	}
 }
 
@@ -274,8 +279,9 @@ export function recordPath(x: SignedAspLists, label: bigint): LabelPath {
 }
 
 /**
- * `holder` exits one part, or two parts of two labels, from `notes` to `payee` in one message: `exit_private` or
- * `exit_private_pair`.
+ * `holder` exits one part, or two parts of two labels, from `notes` to `payee` in one message, through the call a
+ * wallet builds for the page's `screened-exit` intent, as the schema parses it (`screenedSpendCalls`): `exit_private`
+ * or `exit_private_pair`.
  */
 export function screenedExit(
 	k: Kit,
@@ -286,16 +292,23 @@ export function screenedExit(
 		parts: readonly [LabelAmount] | readonly [LabelAmount, LabelAmount]
 	},
 ) {
-	const token = AztecAddress.fromStringUnsafe(k.m.bridge.token)
-	const hub = AztecAddress.fromStringUnsafe(k.m.bridge.hub)
-	const payee = EthAddress.fromString(o.payee)
-	const exit: ExitEntry = { kind: "screened", payee: o.payee, parts: o.parts.map((p) => ({ label: new Fr(p.label), amount: p.amount })) }
-	const call = (paths: ReadonlyMap<bigint, LabelPath>) => {
-		const [one, two] = partArgs(o.parts, paths)
-		if (two) return callPayload(tokenBridgeHubArtifact, hub, "exit_private_pair", [token, payee, [one, two]])
-		return callPayload(tokenBridgeHubArtifact, hub, "exit_private", [token, payee, one!.amount, one!.label, one!.path])
+	// An intent carries its parts in ascending label order, the one order its payload is built in.
+	const parts = [...o.parts].sort((x, y) => (x.label < y.label ? -1 : 1))
+	const exit: ExitEntry = { kind: "screened", payee: o.payee, parts: parts.map((p) => ({ label: new Fr(p.label), amount: p.amount })) }
+	const call = async (paths: ReadonlyMap<bigint, LabelPath>, record: SignedAspLists) => {
+		const intent = SpendIntentV1Schema.parse({
+			v: 1,
+			kind: "screened-exit",
+			from: o.holder.address.toString(),
+			payee: o.payee,
+			parts: parts.map((p) => ({ label: new Fr(p.label).toString(), amount: p.amount.toString() })),
+			outputSeed: Fr.random().toString(),
+			record: serializeSignedAspLists(record),
+		})
+		if (intent.kind !== "screened-exit") throw new Error(`parsed a ${intent.kind} intent`)
+		return screenedSpendCalls(k.m.bridge, intent, paths)
 	}
-	return screened(k, { ...o, labels: o.parts.map((p) => p.label), exits: [exit], call })
+	return screened(k, { ...o, labels: parts.map((p) => p.label), exits: [exit], call, paid: true })
 }
 
 /**

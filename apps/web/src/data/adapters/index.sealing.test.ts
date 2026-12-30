@@ -1,6 +1,8 @@
 import { type ExitCosignerFactory, parseStackManifest } from "@pp/bridge-core"
 import { type SignerTransport, SignerUnreachable } from "@pp/bridge-core/policy-signer"
 import { expect, onTestFinished, test, vi } from "vitest"
+import type { TeePinResult } from "@pp/bridge-core/tee-pin"
+import { KEY } from "../../test-utils/screened-spend"
 import type { SealerSeams } from "./claim-s1"
 import { loadSource } from "./index"
 
@@ -63,10 +65,11 @@ const ATTESTED = JSON.stringify({ ok: true, result: { userData: { publicKeyX: wo
 
 // The adapters' wiring only: the target, the alias, `claimSealerFor`'s outer branch and the client are set above, and
 // `check:stack-build` holds which modules the sealing build bundles. Fails if the adapters collect before the page's
-// signer check, or send a co-signature request anywhere but the claims sealer's front, where a signer gone writes the
-// page's verdict.
+// signer check, send a co-signature request while the page's verdict stands, or send one anywhere but the claims
+// sealer's front, where a signer gone writes the page's verdict.
 test("the adapters of a build naming the enclave signer check it before a collect, and co-sign through the claims sealer's front", async () => {
 	const asked: string[] = []
+	let pin: TeePinResult = { ok: false, refusal: "CODE_MISMATCH" }
 	const front: SignerTransport = async (payload) => {
 		const { method } = JSON.parse(payload) as { method: string }
 		asked.push(method)
@@ -76,7 +79,7 @@ test("the adapters of a build naming the enclave signer check it before a collec
 	rig.seams = {
 		node: { getNodeInfo: async () => NODE_INFO } as never,
 		signer: front,
-		readPin: async () => ({ ok: false, refusal: "CODE_MISMATCH" }),
+		readPin: async () => pin,
 	}
 	// A co-signer built off the front would go out over fetch: none may leave the test.
 	vi.stubGlobal("fetch", () => Promise.reject(new TypeError("no request leaves this test")))
@@ -84,10 +87,14 @@ test("the adapters of a build naming the enclave signer check it before a collec
 	const source = await loadSource()
 	const collect = source.exits.settle({} as never, {} as never, { handoff: () => {} })
 	await expect(collect).rejects.toMatchObject({ name: "BridgeFailure", code: "SIGNER_UNTRUSTED" })
-	const cosigner = rig.cosigner as ExitCosignerFactory
-	await expect(cosigner({} as never).cosignTicket({} as never, {} as never)).rejects.toBeInstanceOf(SignerUnreachable)
+	const cosign = () => (rig.cosigner as ExitCosignerFactory)({} as never).cosignTicket({} as never, {} as never)
+	await expect(cosign()).rejects.toMatchObject({ name: "BridgeFailure", code: "SIGNER_UNTRUSTED" })
+	expect(asked).toEqual(["getAttestation"])
+	pin = KEY
+	await source.signer?.check()
+	await expect(cosign()).rejects.toBeInstanceOf(SignerUnreachable)
 	expect([asked, source.signer?.verdict()]).toEqual([
-		["getAttestation", "cosignSettle"],
+		["getAttestation", "getAttestation", "cosignSettle"],
 		{ kind: "unreachable", code: "SIGNER_UNREACHABLE" },
 	])
 })

@@ -40,12 +40,24 @@ describe("label states", () => {
 
 	// Fails if a page that offers Send alone, where the wallet seals it, says Unshield works or opens once the label is in.
 	test("on a page that offers Send alone, each state names Send alone", () => {
-		const send = { send: true, unshield: false }
+		const send = { send: true, unshield: false, exit: false }
 		expect(labelView("ACTIVE", send).meaning).toBe("In the posted allow list: Send works.")
 		expect(labelView("STALE_ROOT", send).meaning).toMatch(/ Send waits until the page reads the posted list\.$/)
 		expect(labelView("ABSENT", send).meaning).toMatch(/ Send opens once it is in\. Check again later\.$/)
 		expect(labelView("ABSENT", send).checkAgain).toBe(true)
 		expect(listFailureView("LIST_NOT_POSTED", send).reason).toBe("Send waits for the next allow-list post")
+	})
+
+	// Fails if a page whose wallet seals the withdrawal but that refuses Unshield leaves the withdrawal unnamed, or names
+	// Unshield, or, where the withdrawal is its only spend, offers no fresh read of the list that opens it.
+	test("on a page that offers the withdrawal and not Unshield, each state names Withdraw to Ethereum", () => {
+		const sealed = { send: true, unshield: false, exit: true }
+		expect(labelView("ACTIVE", sealed).meaning).toBe("In the posted allow list: Send and Withdraw to Ethereum work.")
+		expect(labelView("ABSENT", sealed).reason).toBe("Send and Withdraw to Ethereum open once the label is in the allow list")
+		const exit = { send: false, unshield: false, exit: true }
+		expect(labelView("ABSENT", exit).meaning).toMatch(/ Withdraw to Ethereum opens once it is in\. Check again later\.$/)
+		expect(labelView("ABSENT", exit).checkAgain).toBe(true)
+		expect([listFailureView("LIST_CANCELLED", exit).checkAgain, listFailureView("LIST_TIMEOUT", exit).retrying]).toEqual([true, true])
 	})
 
 	// Fails if a page that offers neither Send nor Unshield offers or advises a fresh read of a list that opens nothing.

@@ -3,7 +3,7 @@ import type { Address } from "viem"
 import { useApp, usePageMessage } from "../../app/context"
 import { useLabelNotes } from "../../app/queries"
 import type { AztecAddress } from "../../data/stack-types"
-import { collectsAfterFinality } from "../../data/capabilities"
+import { collectsAfterFinality, exitNeedsSpendWallet } from "../../data/capabilities"
 import { ragequitChunks, singleCallAmounts } from "../../data/chunks"
 import { BridgeFailure, codeOf } from "../../data/errors"
 import { changesOf } from "../../data/pending"
@@ -20,6 +20,8 @@ import {
 	OwnerWarning,
 	PayeeField,
 	PublicWithdrawWarning,
+	EXIT_WINDOW_LINE,
+	SPEND_WINDOW_MIN,
 	SpendCapNote,
 	useAction,
 	useAmount,
@@ -47,6 +49,38 @@ export const PRIVATE_PUBLIC =
 /** What a sent exit says next on build `d`: where the enclave signer's policy co-signs collects, the wait for L1 finality too. */
 export const exitDone = (d: Parameters<typeof collectsAfterFinality>[0]): string => (collectsAfterFinality(d) ? COLLECT_FINAL : COLLECT)
 
+/**
+ * About how long after the wallet's approval a withdrawal's ticket shows on Exits: its window, from the wallet's anchor,
+ * plus a margin. It bounds nothing: the anchor follows the approval by the wallet's queue and simulation, and Exits
+ * reads one node, which can lag.
+ */
+const REPEAT_WAIT_MIN = SPEND_WINDOW_MIN + 5
+
+/**
+ * A second withdrawal while the first may still land pays the payee again when it spends other notes, and the page keeps
+ * no record of either past a reload. An empty listing does not show that the first can no longer land, so the line
+ * sends the user to the wallet's own record of it.
+ */
+export const REPEAT_EXIT_LINE = `If an earlier withdrawal may still be on its way, its ticket usually shows on Exits under its payee within ${REPEAT_WAIT_MIN} minutes of your approval. With none by then, check that transaction in your wallet before you withdraw again: a second withdrawal from other notes while the first can still land can pay the payee twice.`
+
+/**
+ * What a withdrawal the wallet seals says before its Confirm: its window, the repeat line, and when its ticket, or each
+ * of `tickets`, can be collected, the enclave's policy co-signing only once Ethereum has finalized the proof. Nothing
+ * on a build where the wallet does not seal it.
+ */
+export function SealedExitNotes({ tickets = 1 }: { tickets?: number }) {
+	const { source } = useApp()
+	if (!exitNeedsSpendWallet(source.deployment)) return null
+	const collect = tickets === 1 ? "collect its ticket" : "collect each ticket"
+	return (
+		<div className="grid gap-1 text-xs text-ink-3" data-testid="exit-sealed-notes">
+			<p>{EXIT_WINDOW_LINE}</p>
+			<p>{REPEAT_EXIT_LINE}</p>
+			<p>{`Once it is on Aztec, ${collect} on Ethereum from Exits after its epoch is proven and Ethereum has finalized that proof.`}</p>
+		</div>
+	)
+}
+
 interface ReviewProps {
 	payee: Address
 	amount: bigint
@@ -59,6 +93,8 @@ interface ReviewProps {
 	confirm: string
 	/** Why the confirm is closed now, as `useSendClosed` says. */
 	closed: string | undefined
+	/** Whether the exit goes out through the wallet's seal, which says its window and repeats first. */
+	sealed?: boolean
 	onBack(): void
 	onConfirm(): void
 }
@@ -74,7 +110,7 @@ function useExitFacts() {
 }
 
 /** The confirm step. While the send is out the shell shows its facts in place of this step. */
-function ExitReview({ payee, amount, label, labelPublic, exposes, confirm, closed, onBack, onConfirm }: ReviewProps) {
+function ExitReview({ payee, amount, label, labelPublic, exposes, confirm, closed, sealed, onBack, onConfirm }: ReviewProps) {
 	const exitFacts = useExitFacts()
 	return (
 		<div className="grid gap-3" data-testid="exit-review">
@@ -88,6 +124,7 @@ function ExitReview({ payee, amount, label, labelPublic, exposes, confirm, close
 			<p className="text-xs text-ink-3" data-testid="exit-collect-payer">
 				{COLLECT_PAYER}
 			</p>
+			{sealed ? <SealedExitNotes /> : null}
 			<div className="flex flex-wrap gap-2">
 				<ActionButton onClick={onBack}>Back</ActionButton>
 				<ActionButton variant="primary" tag={labelPublic ? "public" : undefined} disabledReason={closed} onClick={onConfirm}>
@@ -315,7 +352,10 @@ export function LabelExitDialog({ account, balance, onClose }: LabelProps) {
 	const act = useAction(account)
 	const exitFacts = useExitFacts()
 	const closed = useSendClosed(account)("exitPrivate")
+	const attempt = useHeldIntent(source.exitSeed, `${amount.text}|${payee.text}`)
 	const confirm = async (r: Reviewed) => {
+		// Taken before anything awaits, as the ragequit's.
+		const current = attempt()
 		const a = { payee: r.payee, amount: r.amount, label: balance.label }
 		const on = bound(live, account, act)
 		if (!on) return
@@ -329,7 +369,7 @@ export function LabelExitDialog({ account, balance, onClose }: LabelProps) {
 			aztec.exitPrivate(
 				account,
 				a,
-				listedAt(guard, on, () => addPayee(r.payee)),
+				listedAt(guard, { ...on, live: current }, () => addPayee(r.payee)),
 			),
 		)
 	}
@@ -342,6 +382,7 @@ export function LabelExitDialog({ account, balance, onClose }: LabelProps) {
 			onClose={onClose}
 			done={exitDone(source.deployment)}
 		>
+			<SignerStop />
 			<PublicWithdrawWarning account={account} />
 			<HeldElsewhereWarning account={account} />
 			{review ? (
@@ -353,6 +394,7 @@ export function LabelExitDialog({ account, balance, onClose }: LabelProps) {
 					exposes={PRIVATE_PUBLIC}
 					confirm="Withdraw to Ethereum"
 					closed={closed}
+					sealed
 					onBack={() => {
 						act.stop()
 						setReview(null)

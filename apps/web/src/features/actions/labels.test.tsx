@@ -8,6 +8,7 @@ import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import type { AztecSendHooks, Sent } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import { connectAztec, FIXTURE_PAGE, labelRow, receiptsReading, renderApp, seededStore } from "../../test-utils/app"
+import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 import { shortHex } from "../../ui"
 import { PRIVATE_PUBLIC } from "./ExitDialogs"
 
@@ -52,7 +53,7 @@ function batches(step: (n: number, send: Batch, on: AztecSendHooks) => Promise<S
 				parts.push(a.sends.map((x) => [x.label, x.amount]))
 				return through(
 					a.sends.map((x) => x.label),
-					(o) => s.aztec.exitPrivateBatch(from, a, o),
+					(o) => s.aztec.exitPrivateBatch(from, a, { live: on.live, ...o }),
 					on,
 				)
 			},
@@ -152,6 +153,54 @@ describe("one amount from as many labels as it takes", () => {
 		])
 		expect(new Set(exits.map((e) => e.l2TxHash)).size).toBe(2)
 		expect(new Set(exits.slice(0, 2).map((e) => e.l2TxHash)).size).toBe(1)
+	})
+
+	// Fails if a build whose wallet seals the withdrawal packs more labels into a transaction than one seal takes, reviews
+	// the series without the wait for Ethereum's finality, keeps a seed past an edit of the form, or sends a step under an
+	// attempt that does not end when the hold the Confirm took is dropped.
+	test("where the wallet seals it, Withdraw to Ethereum puts two labels in a transaction, and each step reads the Confirm's hold", async () => {
+		let holding = true
+		const exitSeed = { forget: vi.fn(), attempt: vi.fn(() => () => holding) }
+		const lives: (() => boolean)[] = []
+		const b = batches()
+		const app = renderApp({
+			build: { pin: PIN_POLICY, claimS1: true },
+			store: withLabels([10, 10, 10]),
+			patch: (s) => {
+				const patched = b.patch({ ...s, exitSeed })
+				return {
+					...patched,
+					aztec: {
+						...patched.aztec,
+						exitPrivateBatch: (from, a, on) => {
+							lives.push(on.live)
+							return patched.aztec.exitPrivateBatch(from, a, on)
+						},
+					},
+				}
+			},
+		})
+		const dialog = await open(app, "Withdraw to Ethereum")
+		const forgets = () => exitSeed.forget.mock.calls.length
+		const mounted = forgets()
+		await app.user.type(await dialog.findByLabelText(/Amount/), "60")
+		expect(forgets()).toBe(mounted + 2)
+		await app.user.click(dialog.getByLabelText("Payee on Ethereum"))
+		await app.user.paste(PAYEE)
+		expect(forgets()).toBe(mounted + 3)
+		await app.user.click(await dialog.findByRole("button", { name: "Review" }))
+		const r = within(await dialog.findByTestId("exit-review"))
+		// Three labels pay 60, which one unsealed transaction would take whole.
+		expect(previewLabels(r).map((tx: bigint[]) => tx.length)).toEqual([2, 1])
+		expect(r.getByTestId("exit-sealed-notes").textContent).toMatch(/collect each ticket on Ethereum .* finalized that proof\.$/)
+		await app.user.click(r.getByRole("button", { name: "Withdraw to Ethereum" }))
+		await ended("done")
+		dialog.getByText(/^The exit is on Aztec.* once its epoch is proven and Ethereum has finalized that proof\.$/)
+		expect(b.calls).toEqual(previewLabels(r))
+		expect(exitSeed.attempt).toHaveBeenCalledTimes(1)
+		expect(lives.map((l) => l())).toEqual([true, true])
+		holding = false
+		expect(lives.map((l) => l())).toEqual([false, false])
 	})
 
 	test("Unshield moves two labels to the public balance in one approval, an even share from each", async () => {

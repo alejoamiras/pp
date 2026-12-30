@@ -34,18 +34,22 @@ const CLOSED = { send: false, unshield: false, ragequit: true }
 export const labelOpen = (action: Extract<TxAction, "transferPrivate" | "unshield" | "exitPrivate">, view: LabelView): boolean =>
 	action === "transferPrivate" ? view.can.send : view.can.unshield
 
-/** Which of the spends a label's allow-list state opens the build offers, Send and Unshield (`labelSpendsOf`). */
-export type LabelSpends = { readonly send: boolean; readonly unshield: boolean }
+/**
+ * Which of the spends a label's allow-list state opens the build offers, Send, Unshield and the private withdrawal
+ * (`labelSpendsOf`).
+ */
+export type LabelSpends = { readonly send: boolean; readonly unshield: boolean; readonly exit: boolean }
 
-export const BOTH_SPENDS: LabelSpends = { send: true, unshield: true }
-export const NO_SPENDS: LabelSpends = { send: false, unshield: false }
+export const BOTH_SPENDS: LabelSpends = { send: true, unshield: true, exit: true }
+export const NO_SPENDS: LabelSpends = { send: false, unshield: false, exit: false }
 
 /**
- * The offered spends as a sentence's subject, with the verb `plural` or, for one spend, `single`; `null` for none. A
- * reason on a closed button names both where none is offered, since the build's own refusal goes before it.
+ * The offered spends as a sentence's subject, with the verb `plural` or, for one spend, `single`; `null` for none. The
+ * withdrawal is named only where Unshield is not offered, which otherwise stands for both. A reason on a closed button
+ * names Send and Unshield where none is offered, since the build's own refusal goes before it.
  */
 function spendsDo(s: LabelSpends, plural: string, single: string): string | null {
-	const names = [...(s.send ? ["Send"] : []), ...(s.unshield ? ["Unshield"] : [])]
+	const names = [...(s.send ? ["Send"] : []), ...(s.unshield ? ["Unshield"] : s.exit ? ["Withdraw to Ethereum"] : [])]
 	return names.length === 0 ? null : `${names.join(" and ")} ${names.length === 1 ? single : plural}`
 }
 
@@ -119,7 +123,7 @@ const RETRIED: ReadonlySet<AllowListCode> = new Set(["LIST_TIMEOUT", "LIST_MISMA
  */
 export function listFailureView(code: AllowListCode, spends: LabelSpends = BOTH_SPENDS): LabelView {
 	const waiting = NO_LIST_CODES.has(code)
-	const any = spends.send || spends.unshield
+	const any = spends.send || spends.unshield || spends.exit
 	const loading = code === "LIST_LOADING"
 	return {
 		text: FAILURE_TEXT[code],
