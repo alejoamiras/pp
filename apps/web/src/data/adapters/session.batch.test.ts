@@ -29,6 +29,7 @@ import type { ClaimSealer } from "./claim-s1"
 import type { DelegatingProver } from "./prover"
 import { type PageStorage, type SessionDeps, stackSessions } from "./session"
 import { QUIET_WATCH } from "../../test-utils/signer"
+import type { SignerVerdict } from "../signer-verdict"
 
 const A20 = (n: string) => `0x${n.repeat(20)}` as Address
 const A32 = (n: string) => `0x${n.repeat(32)}`
@@ -353,6 +354,27 @@ describe("the stack session's batches", () => {
 		expect(asked.claims.calls.map((c) => c.name)).toEqual(["sponsor_unconditionally", "claim_from_pool", "claim_from_pool"])
 		expect(r.sends).toEqual([sealed])
 		expect(sealer.landed.mock.calls).toEqual([[RECIPIENT, asked.receipts]])
+	})
+
+	// Fails if a verdict on the signer written after the claims' seal signed lets the chunk reach the wallet, while the page
+	// says it claims nothing more through the signer.
+	test("where claims publish an S1, a verdict written after the seal stops the chunk before the wallet", async () => {
+		let standing: SignerVerdict | null = null
+		const sealer = {
+			ready: vi.fn(async () => {}),
+			seal: vi.fn(async (c: Parameters<ClaimSealer["seal"]>[0]) => {
+				standing = { kind: "unreachable", code: "SIGNER_UNREACHABLE" }
+				return c.claims
+			}),
+			landed: vi.fn(),
+			forget: vi.fn(),
+			unsent: vi.fn(async () => undefined),
+			pinner: vi.fn(),
+			watch: { ...QUIET_WATCH, verdict: () => standing },
+		}
+		const r = await rig(sealer)
+		await expect(r.batch.claim(["r1", "r2"], on, checked(70n, 70n))).rejects.toMatchObject({ code: "SIGNER_UNREACHABLE" })
+		expect([sealer.seal.mock.calls.length, r.wallet.sendTx.mock.calls.length, sealer.landed.mock.calls.length]).toEqual([1, 0, 0])
 	})
 
 	// Fails if a chunk whose session closed while its claims were read, as Forget this device closes it, still asks the

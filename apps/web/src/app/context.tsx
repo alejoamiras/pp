@@ -149,13 +149,14 @@ function useAztecSide(source: DataSource, live: LiveStore) {
 			),
 		[source, stage],
 	)
-	const { ragequitSeed, sendSeed } = source
+	const { ragequitSeed, sendSeed, exitSeed } = source
 	const epoch = connection?.epoch ?? null
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a kept seed belongs to the account and connection it was drawn under.
 	useEffect(() => {
 		ragequitSeed?.forget()
 		sendSeed?.forget()
-	}, [ragequitSeed, sendSeed, aztecAccount, epoch])
+		exitSeed?.forget()
+	}, [ragequitSeed, sendSeed, exitSeed, aztecAccount, epoch])
 	return { connect, connection, aztecAccount, selectAztecAccount, refusal, aztec }
 }
 
@@ -184,7 +185,8 @@ type ForgetParts = Pick<App, "source" | "bridge" | "eth" | "connect" | "tx" | "c
  * Forget this device: drops what this tab keeps of the user's activity. Held sends, revert waits and the lock of a
  * collect in flight stay, with what ends them, a notice included: each stands for a transaction that may still land,
  * which the page must not send again meanwhile. A collect, a Collect all or a request status that ends later keeps
- * nothing, and a sealed send or ragequit not yet handed to the wallet ends at once, so it asks the enclave nothing.
+ * nothing, and a sealed send, withdrawal or ragequit not yet handed to the wallet ends at once, so it asks the enclave
+ * nothing.
  * The bridge records and the tab's own memory go after the disconnect, so no read the old connection answers meanwhile
  * refills it, and go even when the disconnect fails; the tab's memory goes even when the deletion fails. Either failure
  * rejects the returned promise.
@@ -196,6 +198,7 @@ function useForget({ source, bridge, eth, connect, tx, collecting, leftOut, setP
 		bridge.close()
 		eth.signOut()
 		source.sendSeed?.forget()
+		source.exitSeed?.forget()
 		source.ragequitSeed?.forget()
 		try {
 			await connect.close().finally(() => source.sessions.forget())

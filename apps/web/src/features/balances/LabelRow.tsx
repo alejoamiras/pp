@@ -1,7 +1,7 @@
 import { useId } from "react"
 import { useApp, usePageMessage } from "../../app/context"
 import { useLabelCheck } from "../../app/queries"
-import { labelSpendsOf, offersExits, offersRagequit } from "../../data/capabilities"
+import { labelSpendsOf, offersPrivateExits, offersRagequit } from "../../data/capabilities"
 import { pendingDelta } from "../../data/pending"
 import type { LabelView } from "../../data/labels"
 import type { AllowListView, LabelBalance } from "../../data/ports"
@@ -16,11 +16,11 @@ export type LabelAction = "send-label" | "unshield" | "exit" | "ragequit"
 const PUBLIC_EXIT = "Ragequit is public: it shows the label on Aztec and on Ethereum."
 
 /** A row's help: why its spends wait, then what each exit shows, only where the page offers that exit. */
-function rowHelp(view: LabelView | null, offers: { exits: boolean; ragequit: boolean }): string {
+function rowHelp(view: LabelView | null, offers: { privateExits: boolean; ragequit: boolean }): string {
 	const lines = [
 		view && !view.can.send ? view.meaning : "",
 		offers.ragequit ? PUBLIC_EXIT : "",
-		offers.exits && view?.can.unshield ? "Withdraw to Ethereum does not show the label." : "",
+		offers.privateExits && view?.can.unshield ? "Withdraw to Ethereum does not show the label." : "",
 	]
 	return lines.filter((l) => l !== "").join(" ")
 }
@@ -53,7 +53,7 @@ export function LabelRow({ balance, allow, onAction, onCheckAgain }: Props) {
 	const shared = send !== undefined && send === unshield && busyReasonId(send) === undefined
 	const sharedWith = (reason: string | undefined) => busyReasonId(reason) ?? (shared && reason === send ? sharedId : undefined)
 	const delta = pendingDelta(tx.activity, aztecAccount, balance)
-	const help = rowHelp(view, { exits: offersExits(source.deployment), ragequit: offersRagequit(source.deployment) })
+	const help = rowHelp(view, { privateExits: offersPrivateExits(source.deployment), ragequit: offersRagequit(source.deployment) })
 	return (
 		<li
 			data-testid="label-row"

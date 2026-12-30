@@ -18,7 +18,7 @@ import { importChunk, loadOnce } from "../lazy"
 import { parseAztecAddress } from "../parse"
 import type { AllowListPort, AztecPort, Deployment, ExitPort, ReceiptPort, SessionPort } from "../ports"
 import { MAX_EXIT_LABELS_PER_TX } from "../chunks"
-import { checkedBatch } from "../send-plan"
+import { checkedBatch, MAX_SEALED_EXIT_LABELS } from "../send-plan"
 import { watchRelay } from "../signer-verdict"
 import type { DataSource, SeedHold } from "../source"
 import type { AztecAddress } from "../stack-types"
@@ -30,7 +30,9 @@ import type { AztecDeps, AztecViews, DiscoveryPinning } from "./aztec"
 import { stackClock } from "./clock"
 import { type InjectedWallet, stackL1 } from "./l1"
 import type { SealedRagequit } from "./ragequit-s1"
+import type { SealedExit } from "./screened-exit-s1"
 import type { SealedSend } from "./screened-s1"
+import type { ScreenedDeps } from "./screened-steps"
 import { readToken } from "./token"
 
 const stack = target.stack
@@ -179,6 +181,9 @@ const ragequitSeed = seedHold(() => loadedRagequit)
 /** As `loadedRagequit`, for the sealed private send. */
 let loadedSend: SealedSend | null = null
 const sendSeed = seedHold(() => loadedSend)
+/** As `loadedRagequit`, for the sealed private withdrawal. */
+let loadedExit: SealedExit | null = null
+const exitSeed = seedHold(() => loadedExit)
 /**
  * The ragequit where claims publish an S1: the wallet builds and seals it, and it goes through the claims sealer's
  * signer check, verdict and front (`#ragequit-s1`). Every other build's goes out through the exits.
@@ -213,20 +218,39 @@ const loadRecordFeed = loadOnce(() =>
 const loadSealedSend = loadOnce(
 	(): Promise<SealedSend> =>
 		Promise.all([sessionChunk(), loadAztec(), loadSealer()]).then(([m, side, sealer]) => {
-			const sealed = m.screenedS1For(manifest, {
-				sealer,
-				aztec: side.deps,
-				targets: deployment,
-				notes: (owner, label) => side.port.notesByLabel(owner, label),
-				reads: l1.reads,
-				allowList,
-				record: async () => (await loadRecordFeed()).lastRead(),
-			})
+			const sealed = m.screenedS1For(manifest, screenedDeps(side, sealer))
 			if (sealed === undefined) throw new Error("a build whose claims publish an S1 bundled no private send for it")
 			loadedSend = sealed
 			return sealed
 		}),
 )
+
+/**
+ * The private withdrawal where claims publish an S1: as the private send, under the ASP's signed record, through the
+ * claims sealer's signer check, verdict and front (`#screened-exit-s1`). Every other build's goes out through the exits.
+ */
+const loadSealedExit = loadOnce(
+	(): Promise<SealedExit> =>
+		Promise.all([sessionChunk(), loadAztec(), loadSealer()]).then(([m, side, sealer]) => {
+			const sealed = m.screenedExitS1For(manifest, screenedDeps(side, sealer))
+			if (sealed === undefined) throw new Error("a build whose claims publish an S1 bundled no private withdrawal for it")
+			loadedExit = sealed
+			return sealed
+		}),
+)
+
+/** What a sealed screened spend reads: the claims sealer, the wallet's notes, the allow list and the last record read. */
+function screenedDeps(side: Awaited<ReturnType<typeof loadAztec>>, sealer: ScreenedDeps["sealer"]): ScreenedDeps {
+	return {
+		sealer,
+		aztec: side.deps,
+		targets: deployment,
+		notes: (owner, label) => side.port.notesByLabel(owner, label),
+		reads: l1.reads,
+		allowList,
+		record: async () => (await loadRecordFeed()).lastRead(),
+	}
+}
 
 type SendSide = Pick<AztecPort, "transferPrivate" | "transferBatch" | "unshield" | "unshieldBatch" | "shield" | "unshieldPublicNotes">
 const loadSends = loadOnce(
@@ -298,10 +322,14 @@ const aztec: AztecPort = {
 	ragequit: async (from, a, on) =>
 		claimsPublishS1 ? (await loadSealedRagequit()).ragequit(from, a, on) : (await loadExits()).exits.ragequit(from, a, on),
 	exitPublic: async (from, a, on) => (await loadExits()).withdraw.exitPublic(from, a, on),
-	exitPrivate: async (from, a, on) => (await loadExits()).withdraw.exitPrivate(from, a, on),
+	exitPrivate: async (from, a, on) =>
+		claimsPublishS1 ? (await loadSealedExit()).exitPrivate(from, a, on) : (await loadExits()).withdraw.exitPrivate(from, a, on),
+	// As `transferBatch`: copied before the chunk loads, and as many labels as the route's one transaction takes.
 	exitPrivateBatch: async (from, { payee, sends }, on) => {
-		const rows = checkedBatch(sends, MAX_EXIT_LABELS_PER_TX)
-		return (await loadExits()).withdraw.exitPrivateBatch(from, { payee, sends: rows }, on)
+		const rows = checkedBatch(sends, claimsPublishS1 ? MAX_SEALED_EXIT_LABELS : MAX_EXIT_LABELS_PER_TX)
+		return claimsPublishS1
+			? (await loadSealedExit()).exitPrivateBatch(from, { payee, sends: rows }, on)
+			: (await loadExits()).withdraw.exitPrivateBatch(from, { payee, sends: rows }, on)
 	},
 	openRequest: async (from, on) => (await loadRequests()).openRequest(from, on),
 	payRequest: async (from, a, on) => (await loadRequests()).payRequest(from, a, on),
@@ -398,7 +426,7 @@ const ports: Omit<DataSource, "deployment"> = {
 	exits,
 	allowList,
 	...(claimsPublishS1
-		? { signer: signer.watch, ragequitSeed, sendSeed, aspRecord: { read: async () => (await loadRecordFeed()).read() } }
+		? { signer: signer.watch, ragequitSeed, sendSeed, exitSeed, aspRecord: { read: async () => (await loadRecordFeed()).read() } }
 		: {}),
 	wallet: loadConnector,
 }

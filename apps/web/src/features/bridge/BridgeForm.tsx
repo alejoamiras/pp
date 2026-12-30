@@ -8,7 +8,14 @@ import type { BridgeSubject, Preview } from "../../app/useBridgeFlow"
 import type { PoolNoteView } from "../../data/stack-types"
 import type { Bridgeable } from "../../data/bridge-driver"
 import type { BridgeMachine } from "../../data/bridge-machine"
-import { labelSpendsOf, offersRagequit, ragequitNeedsSpendWallet, sendNeedsSpendWallet } from "../../data/capabilities"
+import {
+	exitNeedsSpendWallet,
+	labelSpendsOf,
+	offersPrivateExits,
+	offersRagequit,
+	ragequitNeedsSpendWallet,
+	sendNeedsSpendWallet,
+} from "../../data/capabilities"
 import type { LabelSpends } from "../../data/labels"
 import { chainName } from "../../data/chain"
 import { codeOf, messageOf, pageMessageOf, type UiCode } from "../../data/errors"
@@ -141,30 +148,36 @@ function useFormGate() {
 
 type Gate = ReturnType<typeof useFormGate>
 
-/** What the ragequit needs beyond the label on a build whose wallet builds it. */
-const SPEND_WALLET_NEEDS = ", which needs a wallet that builds spend requests and the account added to it for the bridge"
+/** What a spend from a label needs beyond the label on a build whose wallet builds it. */
+const SPEND_WALLET = "a wallet that builds spend requests and the account added to it for the bridge"
+
+/** How bridged funds go back to Ethereum on a build that offers at least one way out from a label, and what it takes. */
+function wayBack(d: Parameters<typeof offersRagequit>[0] & Parameters<typeof offersPrivateExits>[0]): string {
+	const ways = [...(offersPrivateExits(d) ? ["Withdraw to Ethereum"] : []), ...(offersRagequit(d) ? ["ragequit"] : [])]
+	const sealed = exitNeedsSpendWallet(d) || ragequitNeedsSpendWallet(d)
+	if (ways.length === 1) return `only by ${ways[0]}, from their label${sealed ? `, which needs ${SPEND_WALLET}` : ""}`
+	return `only from their label, by ${ways.join(" or by ")}${sealed ? `, each of which needs ${SPEND_WALLET}` : ""}`
+}
 
 /** The spends of bridged funds the build refuses, Send and Unshield, by the verbs the warning uses. */
 const refusedSpends = (s: LabelSpends): string[] => [...(s.send ? [] : ["send"]), ...(s.unshield ? [] : ["unshield"])]
 
 /**
- * What the page can't do with bridged funds, said before the spend: with no ragequit, move them back to Ethereum; where
- * it refuses Send or Unshield, those too, and with a ragequit, that it is their only way back and, where the wallet
- * builds it, what that takes, which a Send it offers there takes too. Nothing where it offers the ragequit, Send and
- * Unshield.
+ * What the page can't do with bridged funds, said before the spend: with no way out from a label, move them back to
+ * Ethereum; where it refuses Send or Unshield, those too, and with a way out, that the label's withdrawal or ragequit
+ * is their only way back and, where the wallet builds it, what that takes, which a Send it offers there takes too.
+ * Nothing where it offers the ragequit, Send and Unshield.
  */
 function NoWayBack() {
 	const { deployment } = useApp().source
 	const refused = refusedSpends(labelSpendsOf(deployment))
-	if (offersRagequit(deployment)) {
+	if (offersRagequit(deployment) || offersPrivateExits(deployment)) {
 		if (refused.length === 0) return null
 		return (
-			<Callout tone="attn" title="Bridged funds leave only by ragequit">
+			<Callout tone="attn" title="Bridged funds leave only from their label">
 				<span data-testid="no-way-back">
 					This page can't {refused.length > 1 ? "send bridged funds or unshield them" : `${refused[0]} bridged funds`}. They go
-					back to Ethereum only by ragequit, from their label
-					{ragequitNeedsSpendWallet(deployment) ? SPEND_WALLET_NEEDS : ""}.
-					{sendNeedsSpendWallet(deployment) ? " Sending privately needs the same." : ""}
+					back to Ethereum {wayBack(deployment)}.{sendNeedsSpendWallet(deployment) ? " Sending privately needs the same." : ""}
 				</span>
 			</Callout>
 		)

@@ -1,4 +1,4 @@
-import type { UiCode } from "./errors"
+import { BridgeFailure, type UiCode } from "./errors"
 import type { Timer } from "./ports"
 
 /** Why the page's last check of the enclave signer failed, by what can mend it. */
@@ -33,6 +33,17 @@ export interface SignerWatch {
 	subscribe(listener: () => void): () => void
 	/** Runs a check, or joins the one out, and settles once it has written its verdict; never rejects. */
 	check(): Promise<void>
+}
+
+/**
+ * Throws the page's verdict on the signer while it stands, as that verdict's code. A step past its own check meets it
+ * as its signing request leaves and as it hands a transaction to the wallet: a verdict another step wrote meanwhile
+ * stops it there, since the page then says it sends nothing more through the signer.
+ * @throws BridgeFailure with the verdict's code
+ */
+export function stopForVerdict(watch: Pick<SignerWatch, "verdict">): void {
+	const standing = watch.verdict()
+	if (standing !== null) throw new BridgeFailure(standing.code)
 }
 
 const same = (a: SignerVerdict | null, b: SignerVerdict | null) => a?.kind === b?.kind && a?.code === b?.code
