@@ -41,7 +41,7 @@ export interface SealedSend {
 	forget(): void
 }
 
-/** Tests replace the signing request, the S1's check, its publication and the send. */
+/** Tests replace the relay of the sealed request and the send. */
 export type ScreenedSeams = SendSeams
 
 /** One transaction of a private send: `parts`, in ascending label order, each its label's amount, all to `to`. */

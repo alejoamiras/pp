@@ -40,7 +40,8 @@ page lists where it departs from what a real wallet does.
 8. Ask consent on every call, a replay included, before any lookup that depends on your accounts. Show the account,
    the network, the token, the recipient or payee, each label and its amount, the enclave, who pays the fee, and that
    approving sends the transaction once, within a stated time of the approval. A replay shows the time left; it
-   never extends it.
+   never extends it. If that spend is sent, or runs out, while the consent is open, refuse (`SPEND_ENDED`) and build
+   nothing.
 9. Seal only for an account you hold that was imported for the bridge. Keep its nullifier key in memory; it leaves
    only inside sealed plaintext.
 10. Build the payload yourself from the intent; never take a payload, request, link or notes from the page. Put the
@@ -64,12 +65,15 @@ page lists where it departs from what a real wallet does.
     in the anchor's L1→L2 tree (`signerInAnchor`), the body the policy signs for that request (`publishedS1`), and
     the registration leaf that key's (`checkPublishedS1`).
 18. Publish the S1 into the payload you built (`withS1`) and send it under the send-time check below, once.
-19. Remember each handle's outcome while the wallet runs, bounded: the same handle again, at once or later, answers the
-    same transaction hash, `SPEND_SEND_UNCERTAIN`, or the same refusal. Only `TRANSIENT_SEALED_SEND_REFUSALS` keep
-    the spend for a new answer; every other refusal drops it, and a new attempt is a new seal. A reload loses this
-    memory, as it loses the kept spends.
-20. Answer only the strict result (`SendSealedSpendResultSchema`): the hash or one code. No SDK or PXE error text and
-    no offchain output.
+19. Remember each handle's outcome while the wallet runs: the same handle again, at once or later, answers the same
+    transaction hash, `SPEND_SEND_UNCERTAIN`, or the same refusal. Keep a hash or `SPEND_SEND_UNCERTAIN` for the
+    session; past a bound, forget only refusals, which ended their spend, and never a send still running. A handle
+    with no live spend and no outcome is `SPEND_UNKNOWN` and takes no place in this memory. Only
+    `TRANSIENT_SEALED_SEND_REFUSALS` keep the spend for a new answer; every other refusal drops it, and a new attempt
+    is a new seal. A reload loses this memory, as it loses the kept spends: after one, `SPEND_UNKNOWN` says only that
+    this call sent nothing, so a page sends each handle once.
+20. Answer only the strict result (`SendSealedSpendResultSchema`): the hash or one code, `SPEND_SEND_UNCERTAIN` once the
+    node was called. No SDK or PXE error text and no offchain output.
 
 ## `sendTx`
 
@@ -78,9 +82,13 @@ page lists where it departs from what a real wallet does.
 22. Run every send, a sealed one included, under one send slot with a deadline. Before a proven spend reaches the node,
     check its enqueued calls and the S1 it logs, rebuild the request from the proof's effects and require it to equal
     the kept one.
-23. Fail with `SPEND_SEND_MESSAGES` only, and report `SPEND_SEND_UNCERTAIN` once the node was called.
+23. Refuse a send with `SPEND_SEND_REFUSED`, `SPEND_EXIT_UNSUPPORTED` or `SPEND_WALLET_STUCK` only. An ordinary send
+    that fails fails with its own error, prefixed when its text is one of those codes.
 
 ## Where the test wallet departs from a real one
 
-It approves every consent and discovery itself, grants every account it holds, reads notes through the PXE's debug
-API, and exposes fault hooks on `window.__ppTestWallet`. None of these belong in a real wallet.
+It approves every consent and discovery itself, and grants exactly the scopes a page asks for, with every account it
+holds. It checks no grant on later calls: what it enforces of item 2 is its own rules here, a page's simulation only
+for the preflight from an account it holds, no profile, no spend through `sendTx`, and its two methods for accounts it
+holds. It reads notes through the PXE's debug API and exposes fault hooks on `window.__ppTestWallet`. None of these
+belong in a real wallet.

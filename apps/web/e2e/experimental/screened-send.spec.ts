@@ -3,10 +3,11 @@
  * the bridge claims two bridged notes of two labels with an S1, and the panel's Send pays the file's other account more
  * than either label holds, from both labels in one transaction. The page reads the ASP's signed record from the bot in
  * the background under its CSP and CORS, never at Send; the send takes the last record read, the wallet builds and
- * seals the labels' `transfer_private_labels` under it, the stack's enclave signer signs it through the front, and the
- * page sends the wallet's payload with the S1; the other account's tab then reads both parts, which its pinned wallet
- * stores only under that S1. The mined transaction carries the enclave's screened S1, and the kit's wallet refuses the
- * same payload a second time. The panel's Withdraw to Ethereum then sends what the send left to a fresh payee in one
+ * seals the labels' `transfer_private_labels` under it, the page relays the sealed request to the stack's enclave
+ * signer through the front and its sealed answer back to the wallet, which opens it, checks the S1 and sends the spend
+ * once (`sendSealedSpend`); the other account's tab then reads both parts, which its pinned wallet stores only under
+ * that S1. The mined transaction carries the enclave's screened S1, and the same handle again answers the same
+ * transaction with nothing more sent. The panel's Withdraw to Ethereum then sends what the send left to a fresh payee in one
  * `exit_private`, which the wallet seals from the page's `screened-exit` intent as it sealed the send; the mined exit
  * carries the enclave's screened S1 for its one message, and the payee holds one ticket for it. First, a record with
  * one signature digit changed, served to the page's background read, stops the send with no seal, consent or send in
@@ -306,6 +307,7 @@ test("sends from two bridged labels in one transaction to the other account unde
 	expect(await asked(), "the wallet built, approved and sent the exit once").toEqual({
 		seals: sentOnly.seals + 1,
 		consents: sentOnly.consents + 1,
+		sealedSends: sentOnly.sealedSends + 1,
 		sent: sentOnly.sent + 1,
 	})
 	const exitConsent = (await inWallet(frame, "consents")).at(-1)

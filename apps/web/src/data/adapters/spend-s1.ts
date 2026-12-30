@@ -212,6 +212,10 @@ async function relayed(
 		return { answer: await (o.relay ?? relaySealed)(step.signer, ready.sealed.payload as Hex), failed: step.failed }
 	} catch (err) {
 		step.failed(err)
+		// A refusal in the clear ends the attempt as a sealed one does: only a transient code keeps the seed for a retry,
+		// which the wallet's kept spend then answers. The spend a refusal leaves kept can send only with an S1 for its own
+		// request, which this enclave refused, and ends at its deadline.
+		if (err instanceof PolicySignerRefused && !TRANSIENT.has(err.code as SealedSendRefusal)) attempt.drop()
 		// A drop while the enclave was asked outranks its answer, which would explain a send already dropped.
 		attempt.check()
 		throw err

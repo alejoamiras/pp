@@ -329,6 +329,8 @@ type Build = (Ragequit | ListedScreened) & {
 	setup: SpendSetup
 	/** When the user approved this spend, as `SealSpendDeps.now` counts. */
 	approvedAt: number
+	/** The handle of the kept spend a replay's consent showed the time left of; only that spend may answer it. */
+	replays?: string
 }
 
 /**
@@ -370,14 +372,14 @@ async function checked(json: string, tee: string, d: SealSpendDeps, s: SpendSeal
 	const spend = asked.kind === "ragequit" ? asked : { ...asked, paths: await listedPaths(asked, setup, read, d) }
 	const slot = slotOf(spend, setup.bridge.token)
 	// A replay sends the spend already kept, whose time runs from its first approval.
-	const until = s.kept.find(slot, read.recipient, d.now())?.expires
-	const asks = consentOf(spend, enclave, setup, read.endpoints.rollupVersion, until)
+	const shown = s.kept.find(slot, read.recipient, d.now())
+	const asks = consentOf(spend, enclave, setup, read.endpoints.rollupVersion, shown?.expires)
 	if (!(await step("CONSENT_DENIED", () => d.consent(asks)))) refusal("CONSENT_DENIED")
 	const approvedAt = d.now()
 	const { from } = spend.intent
 	if (!(await d.held()).includes(from)) refusal("ACCOUNT_NOT_HELD")
 	const nhkM = d.nhkOf(from) ?? refusal("ACCOUNT_NOT_DEDICATED")
-	return { build: { ...spend, slot, enclave, nhkM, setup, approvedAt }, read }
+	return { build: { ...spend, slot, enclave, nhkM, setup, approvedAt, replays: shown?.handle }, read }
 }
 
 /**
@@ -460,6 +462,8 @@ export async function sealSpend(intent: string, tee: string, d: SealSpendDeps, s
 	try {
 		const { build, read } = await checked(intent, tee, d, s)
 		const kept = s.kept.find(build.slot, read.recipient, d.now())
+		// A consent that showed a kept spend's time left never leads to another spend: that one answers, or none does.
+		if (build.replays !== undefined) return kept?.handle === build.replays ? kept.answer : refuse("SPEND_ENDED")
 		if (kept) return kept.answer
 		const key = replayKey(build.slot, read.recipient)
 		const shared = s.building.get(key)

@@ -58,7 +58,7 @@ import {
 	transferWorld,
 	word,
 } from "./spend-fixture"
-import { SpendSends } from "./spend-sends"
+import { SEALED_OUTCOMES, SpendSends } from "./spend-sends"
 import { TestWallet } from "./wallet"
 
 /**
@@ -738,6 +738,74 @@ describe("a sealed send's outcome", { timeout: 30_000 }, () => {
 		refused(h, await h.sendSealed(`0x${"77".repeat(16)}`, other.answer), "SPEND_UNKNOWN")
 		expect(h.count("l1")).toBe(0)
 		expect(await h.sendSealed(other.handle, other.answer)).toBe(SENT)
+	})
+})
+
+describe("the outcomes a wallet remembers", { timeout: 30_000 }, () => {
+	const UNKNOWN = { ok: false, refusal: "SPEND_UNKNOWN" }
+	const MALFORMED = { ok: false, refusal: "RESPONSE_MALFORMED" }
+	/** Too short to be a sealed answer, so a send of it ends at once. */
+	const NO_ANSWER = "AAAA"
+
+	/**
+	 * `n` copies of `entry`, each under its own slot, digest and handle, kept and then ended with an answer that does not
+	 * open, one at a time; their handles, oldest first.
+	 */
+	async function refuseMany(h: Harness, entry: KeptSpend, n: number, from = 0): Promise<string[]> {
+		const handles: string[] = []
+		for (let i = from; i < from + n; i++) {
+			const at = (0x1000 + i).toString(16)
+			const copy = {
+				...entry,
+				slot: `copy ${i}`,
+				digest: `0x${at.padStart(64, "0")}` as Hex,
+				handle: `0x${at.padStart(32, "0")}` as Hex,
+			}
+			h.seal.seals.kept.keep(copy, h.seal.clock.now)
+			expect(await h.wallet.sendSealedSpend(copy.handle, NO_ANSWER)).toEqual(MALFORMED)
+			handles.push(copy.handle)
+		}
+		return handles
+	}
+
+	it("answers a running send's handle again with the very same promise after a hundred unknown handles at once", async () => {
+		const h = await sendHarness()
+		const { handle, answer } = await h.sealed()
+		const prove = h.hold("prove")
+		const first = h.wallet.sendSealedSpend(handle, answer)
+		await h.reached("prove")
+		const junk = Array.from({ length: 100 }, (_, i) => h.wallet.sendSealedSpend(`0x${(i + 1).toString(16).padStart(32, "0")}`, answer))
+		expect(await Promise.all(junk)).toEqual(Array(100).fill(UNKNOWN))
+		const again = h.wallet.sendSealedSpend(handle, answer)
+		expect(again).toBe(first)
+		prove()
+		expect(await again).toEqual({ ok: true, txHash: h.transported[0]?.getTxHash().toString() })
+		expect([h.proved(), h.count("transport")]).toEqual([1, 1])
+	})
+
+	it("keeps a sent hash and an uncertain outcome for the session, past more refusals than it remembers", async () => {
+		const h = await sendHarness()
+		const sent = await h.sealed("05")
+		const lost = await h.sealed("06")
+		const hash = await h.wallet.sendSealedSpend(sent.handle, sent.answer)
+		expect(hash.ok).toBe(true)
+		h.failing.set("transport", new Error("the connection dropped"))
+		const uncertain = { ok: false, refusal: "SPEND_SEND_UNCERTAIN" }
+		expect(await h.wallet.sendSealedSpend(lost.handle, lost.answer)).toEqual(uncertain)
+		await refuseMany(h, sent.entry, SEALED_OUTCOMES + 1)
+		expect(await h.wallet.sendSealedSpend(sent.handle, sent.answer)).toEqual(hash)
+		expect(await h.wallet.sendSealedSpend(lost.handle, lost.answer)).toEqual(uncertain)
+		expect([h.proved(), h.count("transport")]).toEqual([2, 2])
+	})
+
+	it("forgets refusals oldest first past its bound: the oldest handle then names nothing, and the next still answers its refusal", async () => {
+		const h = await sendHarness()
+		const { entry } = await h.sealed()
+		const handles = await refuseMany(h, entry, SEALED_OUTCOMES)
+		expect(await h.wallet.sendSealedSpend(handles[0]!, NO_ANSWER)).toEqual(MALFORMED)
+		await refuseMany(h, entry, 1, SEALED_OUTCOMES)
+		expect(await h.wallet.sendSealedSpend(handles[0]!, NO_ANSWER)).toEqual(UNKNOWN)
+		expect(await h.wallet.sendSealedSpend(handles[1]!, NO_ANSWER)).toEqual(MALFORMED)
 	})
 })
 

@@ -253,6 +253,35 @@ describe("sealSpend", () => {
 		expect(h.seals.kept.byHandle(first.handle, expires)).toBeUndefined()
 	})
 
+	/**
+	 * A replay of the kept spend's intent whose consent, showing that spend's time left, is open while `lapse` ends it:
+	 * the replay is refused as ended, and no other spend is built in its place.
+	 */
+	async function replayEndedDuringConsent(lapse: (h: Awaited<ReturnType<typeof harness>>, kept: KeptSpend) => void) {
+		const h = await harness()
+		const first = await h.ask()
+		if (!first.ok) throw new Error(`refused ${first.refusal}`)
+		const kept = h.seals.kept.byHandle(first.handle, h.clock.now)!
+		const { consent } = h.deps
+		h.deps.consent = async (c) => {
+			const yes = await consent(c)
+			lapse(h, kept)
+			return yes
+		}
+		expect(await h.ask()).toEqual(refused("SPEND_ENDED"))
+		expect([h.consents[1]?.sends, h.count("simulate"), h.count("seal")]).toEqual([{ once: true, until: kept.expires }, 1, 1])
+	}
+
+	it("refuses as ended, building nothing, a replay whose kept spend expires while its consent is open", () =>
+		replayEndedDuringConsent((h, kept) => {
+			h.clock.now = kept.expires
+		}))
+
+	it("refuses as ended, building nothing, a replay whose kept spend is sent while its consent is open, or replaced by another of the same intent", async () => {
+		await replayEndedDuringConsent((h, kept) => h.seals.kept.take(kept))
+		await replayEndedDuringConsent((h, kept) => h.seals.kept.keep({ ...kept, handle: `0x${"77".repeat(16)}` }, h.clock.now))
+	})
+
 	it("never rolls the recipient back for an earlier block's read, nor deletes an entry for it, and refuses it when it names another key", async () => {
 		const h = await harness()
 		const kept = await h.ask()

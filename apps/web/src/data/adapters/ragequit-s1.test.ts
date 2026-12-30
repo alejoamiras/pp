@@ -435,6 +435,23 @@ describe("the page's ragequit through the wallet's seal", () => {
 		expect(retry === first).toBe(kept)
 	})
 
+	// Fails if a refusal the front gives in the clear keeps the seed when its code ends the spend, so the retry is an intent
+	// the wallet answers from a spend this enclave refused, or drops it when the code is transient or the transport failed,
+	// so the wallet seals again and the enclave counts another of these notes' signatures.
+	test.each<[string, string, boolean, () => Promise<string>]>([
+		["policy code", "SIGNER_REFUSED", false, async () => clear("S1_UNBALANCED")],
+		["malformed answer", "SIGNER_REFUSED", false, async () => "{"],
+		["BUSY", "SIGNER_BUSY", true, async () => clear("BUSY")],
+		["UNAVAILABLE", "SIGNER_BUSY", true, async () => clear("UNAVAILABLE")],
+		["failed transport", "NOT_SENT", true, () => Promise.reject(new Error("socket hang up"))],
+	])("the front's %s before the handoff reads as %s, and keeps the seed: %s", async (_, read, kept, sealedAnswer) => {
+		const r = rig({ sealedAnswer })
+		expect(await outcome(r.run())).toBe(read)
+		await outcome(r.run())
+		const [first, retry] = r.seeds()
+		expect(retry === first).toBe(kept)
+	})
+
 	// Fails if an intent the page dropped (a closed dialog) as the wallet is handed its send, or while the wallet sends it,
 	// keeps its seed after a transient refusal: the next attempt would reuse a seed the page let go of.
 	test.each(["as the wallet is handed the send", "while the wallet sends"])(

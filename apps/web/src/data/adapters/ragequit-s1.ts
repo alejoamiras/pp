@@ -2,8 +2,9 @@
  * The ragequit of a build whose manifest names the enclave signer; every other build bundles `ragequit-s1.stub.ts`, and
  * its ragequit goes out through the exits adapter. Here the wallet builds the sponsored `Hub.ragequit`, its validity
  * request and their seal (`sealSpendRequest`). The page checks the payload against its intent and the anchor against its
- * own node, has the enclave sign the request through the signer's front, checks the S1 against what it asked, and sends
- * the wallet's payload with the S1 published. The page never simulates, and no step before that send sends anything.
+ * own node, relays the sealed request to the enclave through the signer's front and its sealed answer to the wallet,
+ * which opens it, checks the S1 and sends the ragequit (`sendSealedSpend`). The page never simulates, and no step
+ * before that send sends anything.
  */
 import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import type { Fr } from "@aztec-labs/aztec.js/fields"
@@ -63,7 +64,7 @@ export interface SealedRagequit {
 	forget(): void
 }
 
-/** Tests replace the signing request, the S1's check, its publication and the send. */
+/** Tests replace the relay of the sealed request and the send. */
 export type RagequitSeams = SendSeams
 
 /** A pre-send failure as the page names it: the enclave's limit for these notes in a ragequit's words, else as a seal's. */

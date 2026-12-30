@@ -167,6 +167,7 @@ describe("sealSpendRequest", () => {
 			"SPEND_NOT_BUILT",
 			"SIMULATION_FAILED",
 			"SPEND_BUSY",
+			"SPEND_ENDED",
 			"ASP_RECORD_STALE",
 			"ASP_RECORD_UNFIT",
 			"ASP_RECORD_UNTRUSTED",

@@ -86,7 +86,10 @@ const S1_CHECKS: ReadonlySet<string> = new Set<SealedSendRefusal>([
 ])
 /** Standard base64, padded, as the enclave's front writes a sealed answer. */
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/
-/** How many handles' outcomes the wallet remembers; past the bound, the oldest go. */
+/**
+ * How many handles' refusals the wallet remembers; past the bound, the oldest go. A refusal ended its entry, so a
+ * forgotten handle reads `SPEND_UNKNOWN`, which stays true: nothing was sent.
+ */
 export const SEALED_OUTCOMES = 64
 
 const refused = (refusal: SealedSendRefusal): SendSealedSpendResult => ({ ok: false, refusal })
@@ -110,10 +113,12 @@ async function opened(entry: KeptSpend, answer: string): Promise<SignedValidityV
 }
 
 /**
- * `signed` as the transaction publishes it, once it answers `entry`'s own request: the enclave's key registered for its
- * link and held by the anchor's L1→L2 tree (`signerInAnchor`), its body the one the policy signs for that request
- * (`publishedS1`), and its registration leaf that key's (`checkPublishedS1`); the code of the check that failed
- * otherwise, and `L1_UNAVAILABLE` for a read that failed.
+ * `signed` as the transaction publishes it, once it answers `entry`'s own request; the code of the check that failed
+ * otherwise, and `L1_UNAVAILABLE` for a read that failed. `signerInAnchor` gives the registration's index and proves
+ * the anchor's L1→L2 tree holds it; `publishedS1` proves the signature is `entry.tee`'s and the body the one the policy
+ * signs for the request, and sets that index. Only `checkPublishedS1` proves the registry's message at the index is the
+ * `register_signer` leaf of the S1's own key for the request's link; its repeat of the anchor and policy checks costs
+ * one registry read and one policy run per send.
  */
 async function checkedS1(s: SendSetup, entry: KeptSpend, signed: SignedValidityV1): Promise<ValidityV1 | SealedSendRefusal> {
 	try {
@@ -181,8 +186,13 @@ function requestAgain(node: WitnessNode, entry: KeptSpend, simulated: SimulatedE
 }
 
 export class SpendSends {
-	/** Each handle's outcome, or its send while it runs, oldest first. */
+	/**
+	 * Each known handle's send while it runs, then its outcome. A hash or `SPEND_SEND_UNCERTAIN` stays for the session:
+	 * one per send the user approved, and forgetting it would read as nothing sent.
+	 */
 	readonly #outcomes = new Map<string, Promise<SendSealedSpendResult>>()
+	/** The handles whose outcome is a refusal the map remembers, oldest first; only these are ever evicted. */
+	readonly #refusals = new Set<string>()
 
 	constructor(
 		private readonly s: SendSetup,
@@ -217,30 +227,39 @@ export class SpendSends {
 	 * that request: the payload it was built as, with that S1 published (`withS1`), through stage (b). The same handle
 	 * again, at once or later, answers the same outcome while the wallet runs, unless it was one of
 	 * `TRANSIENT_SEALED_SEND_REFUSALS`, after which the entry stays and a new answer may be sent; every other refusal
-	 * drops the entry.
+	 * drops the entry. A handle the wallet holds no live spend or outcome for is `SPEND_UNKNOWN` and is not remembered.
 	 * @returns never a rejection: every failure is a code, and none carries a dependency's text
 	 */
 	sendSealed(handle: string, answer: string, send: SendBuilt): Promise<SendSealedSpendResult> {
 		const known = this.#outcomes.get(handle)
 		if (known) return known
-		const run = this.#sealed(handle, answer, send)
+		// Looked up before the map, in the same step, so an unknown handle never takes a place in it.
+		const entry = this.s.kept.byHandle(handle, this.s.now())
+		if (!entry || !this.#live(entry)) return Promise.resolve(refused("SPEND_UNKNOWN"))
+		const run = this.#sealed(entry, answer, send)
 		this.#outcomes.set(handle, run)
-		void run.then((r) => {
-			if (!r.ok && (TRANSIENT.has(r.refusal) || r.refusal === "SPEND_UNKNOWN")) this.#outcomes.delete(handle)
-			for (const h of this.#outcomes.keys()) {
-				if (this.#outcomes.size <= SEALED_OUTCOMES) break
-				this.#outcomes.delete(h)
-			}
-		})
+		void run.then((r) => this.#settled(handle, r))
 		return run
 	}
 
-	async #sealed(handle: string, answer: string, send: SendBuilt): Promise<SendSealedSpendResult> {
-		const inv: Invocation = {}
+	/** Forgets a transient or `SPEND_UNKNOWN` outcome, and keeps a refusal among the last `SEALED_OUTCOMES`. */
+	#settled(handle: string, r: SendSealedSpendResult): void {
+		if (r.ok || r.refusal === "SPEND_SEND_UNCERTAIN") return
+		if (TRANSIENT.has(r.refusal) || r.refusal === "SPEND_UNKNOWN") {
+			this.#outcomes.delete(handle)
+			return
+		}
+		this.#refusals.add(handle)
+		for (const h of this.#refusals) {
+			if (this.#refusals.size <= SEALED_OUTCOMES) break
+			this.#refusals.delete(h)
+			this.#outcomes.delete(h)
+		}
+	}
+
+	async #sealed(entry: KeptSpend, answer: string, send: SendBuilt): Promise<SendSealedSpendResult> {
+		const inv: Invocation = { found: entry }
 		try {
-			const entry = this.s.kept.byHandle(handle, this.s.now())
-			if (!entry || !this.#live(entry)) return refused("SPEND_UNKNOWN")
-			inv.found = entry
 			const holder = await this.slot.acquire()
 			inv.holder = holder
 			const signed = await opened(entry, answer)

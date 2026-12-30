@@ -55,6 +55,11 @@ export const SPEND_WALLET_REFUSALS = [
 	"SIMULATION_FAILED",
 	/** One build is running and two are waiting. */
 	"SPEND_BUSY",
+	/**
+	 * A replay's kept spend was sent, or ran past the time its consent showed, while that consent was open; this call
+	 * built and sent nothing.
+	 */
+	"SPEND_ENDED",
 	// A screened transfer's record: checked before consent, at the tip, and again at the simulation's anchor.
 	/** Too old: less than the wallet's margin of the window is left. */
 	"ASP_RECORD_STALE",
@@ -72,9 +77,9 @@ export const SPEND_WALLET_REFUSALS = [
 export type SpendWalletRefusal = (typeof SPEND_WALLET_REFUSALS)[number]
 
 /**
- * How a send of a sealed spend fails, as `sendSealedSpend`'s last codes and as the only messages a wallet's `sendTx`
- * fails with when it refuses a send on a policy generation: no other text of such a send crosses. Every one but
- * `SPEND_SEND_UNCERTAIN` means nothing was sent.
+ * How a send fails on a policy generation: `sendSealedSpend`'s last codes, and the messages a wallet's `sendTx` refuses
+ * a send with, all but `SPEND_SEND_UNCERTAIN`, which only a sealed send answers. Every one but `SPEND_SEND_UNCERTAIN`
+ * means nothing was sent. An ordinary send that `sendTx` does not refuse fails with its own error.
  */
 export const SPEND_SEND_MESSAGES = [
 	/** The wallet refused the send. */
@@ -126,7 +131,11 @@ export const SEALED_SEND_REFUSALS = [
 	"NODE_INCONSISTENT",
 	/** A read of the registry failed. */
 	"L1_UNAVAILABLE",
-	/** The wallet holds no live spend for the handle: never sealed, expired, or sealed to an enclave key since replaced. */
+	/**
+	 * The wallet holds no live spend and no outcome for the handle: never sealed, expired, sealed to an enclave key since
+	 * replaced, or ended by a refusal it no longer remembers. This call sent nothing; after a wallet reload, an earlier
+	 * call with the same handle may have.
+	 */
 	"SPEND_UNKNOWN",
 	...SPEND_SEND_MESSAGES,
 ] as const
