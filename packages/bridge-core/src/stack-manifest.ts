@@ -213,12 +213,11 @@ export type StackBlock = "bridge" | "bot" | "artifacts"
 
 /**
  * Whether `m`'s generation settles only through an enclave that runs the policy, which co-signs no exit without an
- * S1: one that names a signer, or one pinned to an enclave off chain 31337. On chain 31337 the pin alone does not tell
- * the two local generations apart, since both pin the mock registry and only the default one's also holds the public
- * dev enclave key; there the signer does. A manifest without a pin answers false.
+ * S1: one that names a signer, or any off chain 31337. Every portal this tree deploys or reads settles through its
+ * registry's enclave, and only chain 31337 has a generation whose registry also holds the public dev enclave key.
  */
 export const settlesThroughPolicy = (m: Pick<StackManifest, "chainId" | "bridge">): boolean =>
-	m.bridge?.signer !== undefined || (m.chainId !== LOCAL_CHAIN_ID && m.bridge?.teeRegistry !== undefined)
+	m.bridge?.signer !== undefined || m.chainId !== LOCAL_CHAIN_ID
 
 /**
  * Validates a decoded manifest (the value of `JSON.parse`, not the text).

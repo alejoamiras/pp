@@ -644,6 +644,7 @@ describe("createBridgeClient", () => {
 	it.each<[string, number, Partial<NonNullable<StackManifest["bridge"]>>]>([
 		["names a signer", 31337, { ...pin, signer: { url: "http://127.0.0.1:19004" } }],
 		["pins an enclave off chain 31337", 11155111, pin],
+		["leaves the pin out off chain 31337", 11155111, {}],
 	])("builds no public exit where the manifest %s, reading nothing, and still builds a private one", async (_, chainId, bridge) => {
 		const payee: Address = "0x000000000000000000000000000000000000bEEF"
 		const t = setup({ chainId, l1ChainId: chainId, manifest: (m) => ({ ...m, chainId, bridge: { ...m.bridge!, ...bridge } }) })

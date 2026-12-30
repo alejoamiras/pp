@@ -27,7 +27,7 @@ import { type BridgeClient, createBridgeClient } from "../src/client/bridge-clie
 import { ragequitChunks } from "../src/client/chunks"
 import { BridgeClientError } from "../src/client/errors"
 import type { ExitTicket } from "../src/client/types"
-import { parseStackManifest, requireBlocks } from "../src/stack-manifest"
+import { parseStackManifest, requireBlocks, settlesThroughPolicy } from "../src/stack-manifest"
 import { localCosigner } from "./local-cosigner"
 import { createNode } from "./script-bootstrap"
 import { account, device, memoryJournal, send } from "./stack-actors"
@@ -84,11 +84,17 @@ const parseFlags = (argv: string[]) =>
 		options: { amount: { type: "string" }, label: { type: "string" }, payee: { type: "string" }, "settle-only": { type: "boolean" } },
 	})
 
-/** The manifest at `path`, refused unless it is the local chain's and carries a bridge; its schema refuses non-loopback URLs there. */
+/**
+ * The manifest at `path`, refused unless it is the local chain's, settles through the dev enclave key (not
+ * `settlesThroughPolicy`) and carries a bridge; its schema refuses non-loopback URLs there.
+ */
 export function localManifest(path: string | undefined) {
 	if (!path) throw new UsageError("PP_STACK_MANIFEST is not set: start a stack with `bun run demo --keep`")
 	const m = parseStackManifest(JSON.parse(readFileSync(path, "utf8")))
 	if (m.chainId !== LOCAL_CHAIN_ID) throw new UsageError(`ragequit runs on the local chain ${LOCAL_CHAIN_ID} only, not ${m.chainId}`)
+	// Before any seeding or key read: these scripts settle through the dev enclave key, which such a registry lacks.
+	if (settlesThroughPolicy(m))
+		throw new UsageError("this generation settles only through its enclave's policy; ragequit runs on the default local stack")
 	return requireBlocks(m, ["bridge"])
 }
 

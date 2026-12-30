@@ -120,7 +120,7 @@ describe("the deployment file", () => {
 		expect(() => assertTransport(onFork(pool1.pool.aspApiUrl), fork, false)).toThrow(/loopback stand-in/)
 	})
 
-	it("projects a generation pinned to its enclave as one that settles through the enclave's policy", () => {
+	it("projects a live generation as one that settles through the enclave's policy", () => {
 		const g8 = committed.find(([f]) => f === "testnet-own-g8.json")?.[1]
 		expect(settlesThroughPolicy(toStackManifest(parseDeployment(g8)))).toBe(true)
 	})
