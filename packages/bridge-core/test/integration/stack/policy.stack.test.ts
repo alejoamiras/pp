@@ -332,11 +332,15 @@ describe("the policy signer, out of process", () => {
 		})
 	})
 
-	it("TP3 an honest exit that published no S1 is refused S2 by the policy signer, and nothing settles", async () => {
+	it("TP3 an honest exit that published no S1 is refused S2 by the policy signer, its change is stored by no device, the dev key's co-signature is refused by the registry, and nothing settles", async () => {
 		await k.timed("TP3", async () => {
 			const { client, holder, label } = await claimedWithS1(k, signer, 100n, [40n])
+			const dev = k.dev()
 			const payee = freshPayee()
-			await k.ragequit(holder, payee, label, [10n])
+			const exit = await k.ragequit(holder, payee, label, [10n])
+			// The ragequit published no S1, so the token's discovery drops its change of 30.
+			expect(await labelBalance(dev, holder.address, label)).toBe(0n)
+			expect((await rediscovered(dev, holder)).filter((n) => n.t0.equals(exit.txHash))).toEqual([])
 			const [ticket, ...rest] = await client.exitTickets({ payee })
 			expect(rest).toEqual([])
 			await k.until(client, ticket!, "ready")
@@ -346,6 +350,11 @@ describe("the policy signer, out of process", () => {
 			// A client that skips its own S1 check sends the public parts, the S1 parts left as placeholders.
 			const { effect: _, teeRegistry: __, ...parts } = await settlePublicParts(c, ticket!, at)
 			expect(await signer.cosignSettleOnceFinal(withoutS1(parts))).toEqual({ ok: false, error: "S2_S1_MISSING" })
+			// The dev key co-signs without the policy, and this generation's registry does not hold it.
+			await expect(k.client().settle(ticket!, await sender(k.m))).rejects.toMatchObject({
+				code: "SIMULATION_REVERTED",
+				revert: "UnregisteredSigner",
+			})
 			expect(await k.balanceOf(payee)).toBe(0n)
 			expect(await client.exitStatus(ticket!)).toBe("ready")
 		})

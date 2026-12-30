@@ -176,7 +176,8 @@ describe("the exit and unshield pairs on a local network", () => {
 
 	it('P2: each pair simulates in the app phase, and run ahead of the sponsor it fails with "setup phase"', async () => {
 		const paid = holder.opts.fee as { paymentMethod: FeePaymentMethod }
-		const app = holder.hub.methods.exit_public(world.token, EthAddress.fromString(PAYEE), 1n)
+		// Any call the app phase takes carries the setup phase's pair; this one reads a mapping.
+		const app = holder.hub.methods.portal_for(world.token)
 		for (const [name, pair] of [
 			["the exit pair", exitPair([1n, 1n])],
 			["the unshield pair", unshieldPair([1n, 1n])],
