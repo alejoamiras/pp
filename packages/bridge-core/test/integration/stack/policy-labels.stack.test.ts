@@ -1,7 +1,7 @@
 /**
  * The widest screened send, on the experimental stack's signer: its own file and job, since its setup (43 bridged notes
- * and 15 claims) outlasts every other policy case together. The stack's devices simulate their proofs, so no time here
- * measures proving.
+ * and 15 claims) outlasts every other policy case together. The stack's devices simulate their Aztec proofs, but the 43
+ * pool spends prove for real, one at a time: under Bun, pool-client proves on the calling thread.
  */
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { SPEND_WINDOW } from "@pp/bridge-spec"
@@ -25,6 +25,10 @@ afterAll(async () => {
 })
 
 const { signerS1In, expectListedHeldOnce } = s1Checks(k.m.aztecNode, () => signer)
+
+// The case took 436 to 502 s on CI's runner, half of it in pool proofs; a slow runner took 90 s a label against 62,
+// about 750 s in all.
+const CASE_TIMEOUT_MS = 900_000
 
 describe("the policy signer, out of process, at the widest send", () => {
 	it.skipIf(!k.m.bridge.signer)(
@@ -71,5 +75,6 @@ describe("the policy signer, out of process, at the widest send", () => {
 				await expectListedHeldOnce(published, effect, 1)
 			})
 		},
+		CASE_TIMEOUT_MS,
 	)
 })
