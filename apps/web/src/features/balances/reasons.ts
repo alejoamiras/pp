@@ -1,7 +1,7 @@
 import { useApp, useSignerVerdict } from "../../app/context"
 import type { AztecAction } from "../../data/capabilities"
 import { grantNeeds, pageOffers, sendNeedsSpendWallet } from "../../data/capabilities"
-import { pageMessageOf } from "../../data/errors"
+import { codeOf, pageMessageOf } from "../../data/errors"
 import { type LabelView, labelOpen } from "../../data/labels"
 import type { TxAction } from "../../data/tx"
 import { signerReason } from "../bridge/SignerStop"
@@ -15,7 +15,10 @@ export const WALLET_READ_FAILED =
 
 /** A token read the deployment refused: the bridge on chain is not the one this build was made for, which no read changes. */
 export const DEPLOYMENT_READ_MISMATCH =
-	"The bridge on chain does not match this page's deployment, so the page cannot read them, and reading again will not change that. Reload the page; if this stays, this page is not the bridge's own."
+	"The bridge on chain does not match this page's deployment, so this page cannot read from it, and reading again will not change that. Reload the page; if this stays, this page is not the bridge's own."
+
+/** Whether a token read failed because the deployment refused it, which the page reads no more on its own. */
+export const deploymentRefused = (error: unknown): boolean => codeOf(error) === "DEPLOYMENT_MISMATCH"
 
 /**
  * Why an Aztec action is closed, first reason first: for the ragequit and Send, which go through the enclave signer

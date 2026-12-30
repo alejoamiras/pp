@@ -268,7 +268,7 @@ function Balances({ account, onAction }: { account: AztecAddress; onAction(a: Ho
 			<p className={CAP}>Public</p>
 			<PublicRow
 				amount={pubRefused ? undefined : pub.data}
-				unreadable={!pubRefused && pub.isError && pub.data === undefined}
+				readError={!pubRefused && pub.isError && pub.data === undefined ? pub.error : undefined}
 				onAction={(kind) => onAction({ kind })}
 			/>
 			<RequestSection account={account} onAction={onAction} />

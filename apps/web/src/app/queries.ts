@@ -219,12 +219,13 @@ const labelNotes = (aztec: AztecPort, account: AztecAddress, label: bigint, enab
 	})
 
 export function useLabelNotes(aztec: AztecPort, account: AztecAddress, label: bigint, set: NoteSet = "private") {
-	return useQuery(labelNotes(aztec, account, label, true, set))
+	return useQuery({ ...labelNotes(aztec, account, label, true, set), ...useTokenReadPoll() })
 }
 
 /** Each label's notes under the key `useLabelNotes` reads, so a dialog and a row share one read; `enabled[i]` gates label i. */
 export function useLabelsNotes(aztec: AztecPort, account: AztecAddress, labels: readonly bigint[], enabled: readonly boolean[]) {
-	return useQueries({ queries: labels.map((label, i) => labelNotes(aztec, account, label, enabled[i] ?? false)) })
+	const poll = useTokenReadPoll()
+	return useQueries({ queries: labels.map((label, i) => ({ ...labelNotes(aztec, account, label, enabled[i] ?? false), ...poll })) })
 }
 
 export const ASP_RECORD_KEY = "asp-record"

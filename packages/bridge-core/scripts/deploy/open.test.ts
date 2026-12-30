@@ -342,6 +342,8 @@ describe("checkBeforeOpen", () => {
 		await expect(pairOf({ ...pair, teeRegistry: a(0x7ee) }, TEE)).rejects.toEqual(refusedAt(/^hub TEE registry$/))
 		await expect(pairOf({ ...pair, teeL2Recipient: w(0x2f) }, TEE)).rejects.toEqual(refusedAt(/^hub TEE recipient$/))
 		await expect(pairOf({ ...pair, teeL2Recipient: w(0) }, TEE)).rejects.toEqual(refusedAt(/^hub TEE pair$/))
+		await expect(pairOf({ ...pair, teeL2Recipient: `0x${"f".repeat(64)}` }, TEE)).rejects.toEqual(refusedAt(/^hub TEE pair$/))
+		await expect(pairOf({ ...pair, teeRegistry: "0x7ee" }, TEE)).rejects.toEqual(refusedAt(/^hub TEE pair$/))
 		await expect(pairOf(pair, TEE)).rejects.toEqual(refusedAt(/^hub address$/))
 		const legacy = await world()
 		legacy.classes.set(ids.hub, w(0x1e9))

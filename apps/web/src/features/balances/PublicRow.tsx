@@ -3,18 +3,18 @@ import { offersExits } from "../../data/capabilities"
 import { pendingDelta } from "../../data/pending"
 import { ActionButton } from "../../ui"
 import { busyReasonId, PendingAmount } from "./Pending"
-import { useActionReason } from "./reasons"
+import { DEPLOYMENT_READ_MISMATCH, deploymentRefused, useActionReason } from "./reasons"
 
 export type PublicAction = "shield" | "withdraw" | "pay-request"
 
-/** The public balance carries no label; `amount` is `undefined` while unread or not granted, and `unreadable` once its first read failed. */
+/** The public balance carries no label; `amount` is `undefined` while unread or not granted, and `readError` set once its first read failed. */
 export function PublicRow({
 	amount,
-	unreadable = false,
+	readError,
 	onAction,
 }: {
 	amount: bigint | undefined
-	unreadable?: boolean
+	readError?: unknown
 	onAction(kind: PublicAction, amount: bigint): void
 }) {
 	const { tx, aztecAccount, source } = useApp()
@@ -23,9 +23,11 @@ export function PublicRow({
 	const unread =
 		amount !== undefined
 			? undefined
-			: unreadable
-				? "Your public balance could not be read. Check that your Aztec wallet is open and unlocked; the page reads again by itself."
-				: "Your public balance has not been read yet."
+			: readError === undefined
+				? "Your public balance has not been read yet."
+				: deploymentRefused(readError)
+					? `Your public balance could not be read. ${DEPLOYMENT_READ_MISMATCH}`
+					: "Your public balance could not be read. Check that your Aztec wallet is open and unlocked; the page reads again by itself."
 	const empty = amount === 0n ? "Your public balance is empty." : undefined
 	const shieldReason = reasonOf("shield") ?? unread ?? empty
 	const withdrawReason = reasonOf("exitPublic") ?? unread ?? empty

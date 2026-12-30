@@ -79,25 +79,27 @@ test("a wallet that refuses every read, as a locked one answers 4900, says to op
 }, 15_000)
 
 test("a read the deployment refuses says the page does not match the bridge, offers no retry, and is not read again on its own", async () => {
-	let reads = 0
+	const reads = { balances: 0, publicBalance: 0 }
+	const refused = (read: keyof typeof reads) => () => {
+		reads[read] += 1
+		return Promise.reject(new BridgeFailure("DEPLOYMENT_MISMATCH"))
+	}
 	const app = renderApp({
 		poll: 1_000,
 		patch: (s) => ({
 			...s,
-			aztec: {
-				...s.aztec,
-				balancesByLabel: () => {
-					reads += 1
-					return Promise.reject(new BridgeFailure("DEPLOYMENT_MISMATCH"))
-				},
-			},
+			aztec: { ...s.aztec, balancesByLabel: refused("balances"), publicBalance: refused("publicBalance") },
 		}),
 	})
 	await connectAztec(app.user)
 	const callout = (await screen.findByText(DEPLOYMENT_READ_MISMATCH, undefined, { timeout: 5_000 })).closest("[role=alert]")
 	expect(callout?.textContent).toMatch(/could not read your private balances/)
 	expect(within(callout as HTMLElement).queryByRole("button", { name: "Try again" })).toBeNull()
-	const seen = reads
+	const shield = within(screen.getByTestId("public-row")).getByRole("button", { name: "Shield" })
+	const why = document.getElementById(shield.getAttribute("aria-describedby") ?? "")?.textContent
+	expect(why).toContain(DEPLOYMENT_READ_MISMATCH)
+	expect(why).not.toMatch(/reads again by itself/)
+	const seen = { ...reads }
 	await new Promise((r) => setTimeout(r, 3_500))
-	expect(reads).toBe(seen)
+	expect(reads).toEqual(seen)
 }, 15_000)

@@ -180,6 +180,8 @@ async function checkLocked(c: OpenContext, check: string, instance: Hex): Promis
  */
 async function checkHubTee(c: OpenContext, head: Head): Promise<void> {
 	const { teeRegistry, teeL2Recipient } = c.expected.hubTee
+	if (!/^0x[0-9a-fA-F]{40}$/.test(teeRegistry) || !/^0x[0-9a-fA-F]{64}$/.test(teeL2Recipient) || BigInt(teeL2Recipient) >= Fr.MODULUS)
+		throw new OpenRefusedError("hub TEE pair", `${teeRegistry}, ${teeL2Recipient}: not an L1 address and a field`)
 	if (BigInt(teeRegistry) === 0n && BigInt(teeL2Recipient) === 0n) return
 	if (BigInt(teeRegistry) === 0n || BigInt(teeL2Recipient) === 0n)
 		throw new OpenRefusedError("hub TEE pair", `${teeRegistry}, ${teeL2Recipient}: a checked hub names both`)
