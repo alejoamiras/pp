@@ -8,7 +8,7 @@ import { describe, expect, test } from "bun:test"
 import { readdirSync, readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 import ts from "typescript"
-import { CASE_GROUPS, type CaseGroup } from "../../packages/bridge-core/scripts/check-cases"
+import { CASE_GROUPS, type CaseGroup, EXPERIMENTAL_FILES } from "../../packages/bridge-core/scripts/check-cases"
 
 const ROOT = join(import.meta.dir, "..", "..")
 const STACK = "test/integration/stack"
@@ -83,14 +83,17 @@ function checkedGroups(): CaseGroup[] {
 	return [...groups].filter((g): g is CaseGroup => g in CASE_GROUPS)
 }
 
-/** The files a bridge-core vitest config's `include` takes, each a string literal; relative to the package. */
-function configIncludes(config: string): string[] {
+/** The globs a bridge-core vitest config's `key` lists, each a string literal; relative to the package. */
+function configList(config: string, key: "include" | "exclude"): string[] {
 	const text = readFileSync(join(ROOT, "packages/bridge-core", config), "utf8")
-	const list = /\binclude:\s*\[([^\]]*)\]/.exec(text)?.[1] ?? ""
+	const list = new RegExp(`\\b${key}:\\s*\\[([^\\]]*)\\]`).exec(text)?.[1] ?? ""
 	const globs = [...list.matchAll(/"([^"]+)"/g)].map((m) => m[1] as string)
-	if (globs.length === 0 || list.replace(/"[^"]*"|[\s,]/g, "") !== "") throw new Error(`${config}: include is not a list of strings`)
+	if (globs.length === 0 || list.replace(/"[^"]*"|[\s,]/g, "") !== "") throw new Error(`${config}: ${key} is not a list of strings`)
 	return globs
 }
+
+/** The files a bridge-core vitest config's `include` takes. */
+const configIncludes = (config: string): string[] => configList(config, "include")
 
 /** Every module under stack/, as a path relative to bridge-core. */
 const modulesUnder = (dir: string): string[] =>
@@ -123,6 +126,28 @@ describe("the stack suite's cases", () => {
 		}
 		expect(unread, "a test title this check cannot read: make it one literal string").toEqual([])
 		expect(unlisted, "add each to a group in packages/bridge-core/scripts/check-cases.ts").toEqual([])
+	})
+
+	// The bridge shards' stack carries no policy signer: the suite leaves these files out, so their cases are their own
+	// jobs' alone, never a skip in a shard's report.
+	test("the stack suite leaves out exactly the experimental files, which their own config takes, and whose every case is their job's", () => {
+		const files = EXPERIMENTAL_FILES.map((f) => f.file)
+		expect(configList("vitest.stack.config.ts", "exclude")).toEqual(["**/node_modules/**", ...files])
+		expect(configIncludes("vitest.experimental.config.ts")).toEqual(files)
+		expect(configList("vitest.experimental.config.ts", "exclude")).toEqual(["**/node_modules/**"])
+		const has = (group: CaseGroup, t: string) => CASE_GROUPS[group].some((id) => t.startsWith(`${id} `))
+		for (const { group, file } of EXPERIMENTAL_FILES) {
+			const { titles } = testTitles(file, readFileSync(join(ROOT, "packages/bridge-core", file), "utf8"))
+			expect(titles.length, file).toBeGreaterThan(0)
+			expect(
+				titles.filter((t) => !has(group, t)),
+				`${file}: a case ${group} does not require`,
+			).toEqual([])
+			expect(
+				titles.filter((t) => has("bridge", t)),
+				`${file}: a case the shards require`,
+			).toEqual([])
+		}
 	})
 
 	test("titles are read through every test call form, and a computed one is refused", () => {

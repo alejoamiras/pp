@@ -302,8 +302,8 @@ jobs:
   bridge-cases:
     # A required case that was skipped, filtered or renamed fails check-cases. It reads every shard's
     # report, so a case in no shard fails too; S6u, S7u and E1u run at the unit layer, so their report
-    # joins them. Any other test skipped or left to do fails it as well, but the experimental stack's
-    # cases, which skip on the shards' signerless stack and which stack-x requires by name.
+    # joins them. Any other test skipped or left to do fails it as well. The shards' stack carries no
+    # policy signer, so they leave out the files that need one, which stack-x and stack-x-labels run.
     name: bridge stack cases
     needs: [changes, bridge-stack]
     if: needs.changes.outputs.cases == 'true'
@@ -364,7 +364,7 @@ jobs:
         run: |
           start=$(date +%s)
           set +e
-          bun run test:integration:stack --experimental test/integration/stack/policy.stack.test.ts \
+          bun run test:integration:stack --experimental --config vitest.experimental.config.ts test/integration/stack/policy.stack.test.ts \
             --reporter=verbose --reporter=json --outputFile.json="$GITHUB_WORKSPACE/stack-x.json" 2>&1 | tee "$GITHUB_WORKSPACE/stack-x.log"
           status=${PIPESTATUS[0]}
           set -e
@@ -416,7 +416,7 @@ jobs:
         run: |
           start=$(date +%s)
           set +e
-          bun run test:integration:stack --experimental test/integration/stack/policy-labels.stack.test.ts \
+          bun run test:integration:stack --experimental --config vitest.experimental.config.ts test/integration/stack/policy-labels.stack.test.ts \
             --reporter=verbose --reporter=json --outputFile.json="$GITHUB_WORKSPACE/stack-x-labels.json" 2>&1 | tee "$GITHUB_WORKSPACE/stack-x-labels.log"
           status=${PIPESTATUS[0]}
           set -e

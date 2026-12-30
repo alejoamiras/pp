@@ -30,7 +30,7 @@ const { signerS1In, expectListedHeldOnce } = s1Checks(k.m.aztecNode, () => signe
 const CASE_TIMEOUT_MS = 900_000
 
 describe("the policy signer, out of process, at the widest send", () => {
-	it.skipIf(!k.m.bridge.signer)(
+	it(
 		"TP1 labels: one transfer_private_labels of eight labels holding 43 notes, the most one send packs, to an account never paid before, lands with the signer's S1, which lists its spends and outputs and expires it SPEND_WINDOW after the S1's anchor",
 		async () => {
 			await k.timed("TP1 labels", async () => {
