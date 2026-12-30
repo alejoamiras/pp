@@ -254,6 +254,8 @@ export function kitOn(m: Stack, dev: () => Device, timings: Record<string, numbe
 			return await f()
 		} finally {
 			timings[id] = Math.round(performance.now() - t0)
+			// At once, not only in the file's summary: a case that runs out of time still says how far it got.
+			console.log(`[timed] ${id}: ${timings[id]} ms`)
 		}
 	}
 

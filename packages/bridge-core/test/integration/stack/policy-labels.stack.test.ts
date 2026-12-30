@@ -8,7 +8,7 @@ import { SPEND_WINDOW } from "@pp/bridge-spec"
 import { checkValidity } from "@pp/tee-policy/validity"
 import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { exitKit } from "./support/exit-kit"
-import { claimedWithS1, type PolicySigner, suiteSigner } from "./support/policy-kit"
+import { claimBridgedWithS1, type claimedWithS1, type PolicySigner, suiteSigner } from "./support/policy-kit"
 import { s1Checks } from "./support/s1-checks"
 import { landed, provenWithS1, screenedLabelsTransfer } from "./support/screened-kit"
 
@@ -32,11 +32,15 @@ describe("the policy signer, out of process, at the widest send", () => {
 			await k.timed("TP1 labels", async () => {
 				// The nullifier rule's ceiling at eight labels, with each part's change and the recipient's handshake.
 				const counts = [6, 6, 6, 6, 6, 6, 6, 1]
+				// Each label's bridges and claims timed apart, the first to a fresh account and the rest to it.
 				const labels = await k.timed("TP1 labels setup", async () => {
-					const first = await claimedWithS1(k, signer, 100n, Array(counts[0]).fill(10n))
-					const rest = []
-					for (const n of counts.slice(1)) rest.push(await claimedWithS1(k, signer, 100n, Array(n).fill(10n), first.holder))
-					return [first, ...rest]
+					const claimed: Awaited<ReturnType<typeof claimedWithS1>>[] = []
+					for (const [i, n] of counts.entries()) {
+						const at = `TP1 label ${i + 1} of ${counts.length}, ${n} notes`
+						const bridged = await k.timed(`${at}: bridges`, () => k.bridged(100n, Array(n).fill(10n), claimed[0]?.holder))
+						claimed.push(await k.timed(`${at}: claims`, () => claimBridgedWithS1(k, signer, bridged)))
+					}
+					return claimed
 				})
 				const holder = labels[0]!.holder
 				const parts = labels.map((c) => ({ label: c.label, amount: c.notes.reduce((sum, n) => sum + n.note.value, 0n) - 5n }))
