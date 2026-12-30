@@ -23,35 +23,19 @@ import {
 	OwnerWarning,
 	PayeeField,
 	HeldElsewhereWarning,
-	PublicWithdrawWarning,
-	unshieldDone,
 	useFactsOf,
 	useHeldIntent,
 	usePayee,
 } from "./shared"
-import { type Series, type SeriesAction, useSendSeries } from "./useSendSeries"
+import { type Series, useSendSeries } from "./useSendSeries"
 
-type LabelsAction = Exclude<SeriesAction, "transferPrivate">
+const WORDS: SpendWords = { noun: "withdrawal", verb: "withdraw" }
 
-const WORDS: Record<LabelsAction, SpendWords> = {
-	exitPrivate: { noun: "withdrawal", verb: "withdraw" },
-	unshield: { noun: "unshield", verb: "unshield" },
-}
-
-/**
- * How each one-amount spend's end reads: an exit's tickets wait for Ethereum's finality of their proof where the
- * enclave's policy co-signs collects; an unshield's next step is the build's to say.
- */
-const endCopy = (action: LabelsAction, d: Parameters<typeof collectsAfterFinality>[0]): EndCopy =>
-	action === "exitPrivate"
-		? {
-				done: `The exit is on Aztec, one ticket for each label or pair of labels. Collect each on Ethereum from Exits once its epoch is proven${collectsAfterFinality(d) ? " and Ethereum has finalized that proof" : ""}.`,
-				verb: "Withdraw",
-			}
-		: { done: unshieldDone(d), verb: "Unshield" }
-
-const UNSHIELD_PUBLIC =
-	"Public: your Aztec account and each credit to your public balance, one for every two labels in a transaction (their total) and one for a label left over."
+/** How the exit's end reads: its tickets wait for Ethereum's finality of their proof where the enclave's policy co-signs collects. */
+const endCopy = (d: Parameters<typeof collectsAfterFinality>[0]): EndCopy => ({
+	done: `The exit is on Aztec, one ticket for each label or pair of labels. Collect each on Ethereum from Exits once its epoch is proven${collectsAfterFinality(d) ? " and Ethereum has finalized that proof" : ""}.`,
+	verb: "Withdraw",
+})
 
 const TICKETS_PAYER = `Each ticket is collected in its own Ethereum transaction, paid in gas by a funded Ethereum account: ${PAYER_RULE}`
 
@@ -69,7 +53,7 @@ function ticketAmounts(tickets: number, labels: number): string {
 }
 
 /** What an exit across labels makes public once each transaction lands on Aztec: one ticket per call, all to the one payee. */
-function exitPublic(steps: readonly SeriesStep[]): string {
+function exposedBy(steps: readonly SeriesStep[]): string {
 	const tickets = ticketsIn(steps)
 	if (tickets === 1) return PRIVATE_PUBLIC
 	const shared = steps.some((s) => inPairs(s.sends).length > 1) ? " Tickets in one Aztec transaction also show they share a sender." : ""
@@ -112,18 +96,18 @@ function PlanAmount({ form, account, words, note }: { form: PlanForm; account: A
 }
 
 /**
- * What a one-amount spend keeps across its series: the form, planned from `action`'s labels by the exit rule (a sealed
+ * What a one-amount exit keeps across its series: the form, planned from the exit's labels by the exit rule (a sealed
  * exit's where the wallet seals each withdrawal), so a failure or a remainder comes back to it filled, and the series
  * that runs it.
  */
-function useLabelsSpend(account: AztecAddress, action: LabelsAction) {
+function useLabelsSpend(account: AztecAddress) {
 	const { source } = useApp()
 	const client = useQueryClient()
 	// A remainder is planned from reads started after its click, never from what was cached or out before.
 	const [at, setAt] = useState<AnswersAt | null>(null)
-	const sealed = action === "exitPrivate" && exitNeedsSpendWallet(source.deployment)
-	const form = usePlanForm(account, at, action, sealed ? "sealedExit" : "exit")
-	const series = useSendSeries(account, action)
+	const sealed = exitNeedsSpendWallet(source.deployment)
+	const form = usePlanForm(account, at, "exitPrivate", sealed ? "sealedExit" : "exit")
+	const series = useSendSeries(account, "exitPrivate")
 	const { state } = series
 	const rest = (amount: bigint) => {
 		series.reset()
@@ -131,25 +115,17 @@ function useLabelsSpend(account: AztecAddress, action: LabelsAction) {
 		setAt(rereadForRest(client, account))
 	}
 	const end = state.kind === "ended" ? seriesEnd(state.series.steps, state.results) : null
-	const closed = useLabelsReason()(action)
+	const closed = useLabelsReason()()
 	const unread = !form.funds.ready && form.funds.failed ? form.funds.status : undefined
-	const blocked = closed ?? unread ?? (form.room?.max === 0n ? `No label can ${WORDS[action].verb} now.` : undefined)
-	const steps = () => (form.plan ? stepsOf(form.plan.txs, (s) => changesOf(action, s.amount, s)) : null)
+	const blocked = closed ?? unread ?? (form.room?.max === 0n ? `No label can ${WORDS.verb} now.` : undefined)
+	const steps = () => (form.plan ? stepsOf(form.plan.txs, (s) => changesOf(s.amount, s)) : null)
 	return { form, series, rest, end, blocked, closed, steps }
 }
 
 type Spend = ReturnType<typeof useLabelsSpend>
 
-/** The dialog around a one-amount spend: its progress while out, how it ended, or `body` (the form, or a review). */
-function LabelsShell(p: {
-	account: AztecAddress
-	action: LabelsAction
-	s: Spend
-	title: string
-	description: string
-	body: ReactNode
-	onClose(): void
-}) {
+/** The dialog around a one-amount exit: its progress while out, how it ended, or `body` (the form, or a review). */
+function LabelsShell(p: { account: AztecAddress; s: Spend; title: string; description: string; body: ReactNode; onClose(): void }) {
 	const { source } = useApp()
 	const { state } = p.s.series
 	const shown = p.s.end && p.s.end.kind !== "failed" ? p.s.end : null
@@ -161,7 +137,7 @@ function LabelsShell(p: {
 			title={p.title}
 			description={p.description}
 			data-testid="action-dialog"
-			data-action={p.action === "exitPrivate" ? "exit-labels" : "unshield-labels"}
+			data-action="exit-labels"
 			data-state={p.s.end?.kind ?? state.kind}
 		>
 			{state.kind === "sending" ? <SendProgress state={state} onStop={p.s.series.stop} /> : null}
@@ -173,7 +149,7 @@ function LabelsShell(p: {
 					steps={state.series.steps}
 					results={state.results}
 					onRest={p.s.rest}
-					copy={endCopy(p.action, source.deployment)}
+					copy={endCopy(source.deployment)}
 				/>
 			) : null}
 			{state.kind !== "sending" && !shown ? p.body : null}
@@ -181,50 +157,6 @@ function LabelsShell(p: {
 				<ActionButton onClick={p.onClose}>{shown || handed ? "Close" : "Cancel"}</ActionButton>
 			</div>
 		</Modal>
-	)
-}
-
-/** One unshield from as many of the account's labels as it takes, in even shares (the planner's "exit" rule). */
-export function UnshieldLabelsDialog({ account, onClose }: { account: AztecAddress; onClose(): void }) {
-	const { aztec, live } = useApp()
-	const s = useLabelsSpend(account, "unshield")
-	const facts = useFactsOf()
-	const start = () => {
-		const steps = s.steps()
-		if (!steps || s.form.amount.amount === null) return
-		const summary = [
-			facts.amount(s.form.amount.amount),
-			{ key: "from", term: "From", value: plural(labelsIn(steps), "label") },
-			{ key: "to", term: "To", value: "Your public balance" },
-		]
-		const series: Series = { steps, summary }
-		const on = bound(live, account, { fail: (code) => s.series.fail(series, code) })
-		if (on) void s.series.start(series, (step, guard) => aztec.unshieldBatch(account, { sends: step.sends }, guard(on)))
-	}
-	const body = (
-		<>
-			<PlanAmount form={s.form} account={account} words={WORDS.unshield} note={UNSHIELD_PUBLIC} />
-			<ActionButton
-				variant="primary"
-				disabledReason={s.blocked}
-				prompt={s.form.funds.ready ? s.form.amount.prompt : "Reading your labels"}
-				onClick={start}
-			>
-				Unshield
-			</ActionButton>
-			{s.end?.kind === "failed" ? <FailedCallout {...s.end.failure} /> : null}
-		</>
-	)
-	return (
-		<LabelsShell
-			account={account}
-			action="unshield"
-			s={s}
-			title="Unshield"
-			description="Moves an amount to your public balance on Aztec from as many of your labels as it takes. It carries no label there."
-			body={body}
-			onClose={onClose}
-		/>
 	)
 }
 
@@ -255,7 +187,7 @@ function ExitLabelsReview(p: { r: ExitReviewed; closed: string | undefined; onBa
 			/>
 			<PlanPreview txs={r.steps.map((s) => s.sends)} />
 			<p className="text-sm text-ink-2" data-testid="exit-public">
-				{exitPublic(r.steps)}
+				{exposedBy(r.steps)}
 			</p>
 			<OwnerWarning payee={r.payee} />
 			<p className="text-xs text-ink-3" data-testid="exit-collect-payer">
@@ -275,7 +207,7 @@ function ExitLabelsReview(p: { r: ExitReviewed; closed: string | undefined; onBa
 /** One private exit from as many of the account's labels as it takes, in even shares (the planner's "exit" rule). */
 export function ExitLabelsDialog({ account, onClose }: { account: AztecAddress; onClose(): void }) {
 	const { source, aztec, live, addPayee } = useApp()
-	const s = useLabelsSpend(account, "exitPrivate")
+	const s = useLabelsSpend(account)
 	const payee = usePayee()
 	// One hold for the whole series: a form edit drops the seed, a step's failure does not.
 	const attempt = useHeldIntent(source.exitSeed, `${s.form.amount.text}|${payee.text}`)
@@ -311,7 +243,7 @@ export function ExitLabelsDialog({ account, onClose }: { account: AztecAddress; 
 		<ExitLabelsReview r={review} closed={s.closed} onBack={() => setReview(null)} onConfirm={() => confirm(review)} />
 	) : (
 		<>
-			<PlanAmount form={s.form} account={account} words={WORDS.exitPrivate} note={exitPublic(s.steps() ?? [])} />
+			<PlanAmount form={s.form} account={account} words={WORDS} note={exposedBy(s.steps() ?? [])} />
 			<PayeeField field={payee} />
 			<ActionButton
 				variant="primary"
@@ -327,14 +259,12 @@ export function ExitLabelsDialog({ account, onClose }: { account: AztecAddress; 
 	return (
 		<LabelsShell
 			account={account}
-			action="exitPrivate"
 			s={s}
 			title="Withdraw to Ethereum"
 			description="Withdraws an amount to Ethereum from as many of your labels as it takes, without naming your Aztec account."
 			body={
 				<>
 					<SignerStop />
-					<PublicWithdrawWarning account={account} />
 					<HeldElsewhereWarning account={account} />
 					{body}
 				</>

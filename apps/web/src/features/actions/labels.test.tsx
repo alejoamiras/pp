@@ -57,21 +57,15 @@ function batches(step: (n: number, send: Batch, on: AztecSendHooks) => Promise<S
 					on,
 				)
 			},
-			unshieldBatch: (from, a, on) =>
-				through(
-					a.sends.map((x) => x.label),
-					(o) => s.aztec.unshieldBatch(from, a, o),
-					on,
-				),
 		},
 	})
 	return { calls, payees, parts, patch }
 }
 
-async function open(app: ReturnType<typeof renderApp>, name: "Unshield" | "Withdraw to Ethereum") {
+async function open(app: ReturnType<typeof renderApp>) {
 	await connectAztec(app.user)
 	await screen.findAllByTestId("label-row")
-	await app.user.click(within(screen.getByTestId("labels-actions")).getByRole("button", { name }))
+	await app.user.click(within(screen.getByTestId("labels-actions")).getByRole("button", { name: "Withdraw to Ethereum" }))
 	return within(await screen.findByTestId("action-dialog"))
 }
 
@@ -92,45 +86,42 @@ async function review(app: ReturnType<typeof renderApp>, dialog: ReturnType<type
 
 describe("one amount from as many labels as it takes", () => {
 	// One Enabled label more, whose check fails under the page: its row shows the failure and closes the spend.
-	test.each(["Unshield", "Withdraw to Ethereum"] as const)(
-		"%s offers exactly the labels whose own row's button is open",
-		async (name) => {
-			const app = renderApp({
-				store: withLabels([10, 5]),
-				patch: (s) => ({
-					...s,
-					allowList: {
-						...s.allowList,
-						check: async (view, label) => {
-							if (label === EXTRA[1]) throw new AllowListError("LIST_UNAVAILABLE")
-							return s.allowList.check(view, label)
-						},
+	test.each(["Withdraw to Ethereum"] as const)("%s offers exactly the labels whose own row's button is open", async (name) => {
+		const app = renderApp({
+			store: withLabels([10, 5]),
+			patch: (s) => ({
+				...s,
+				allowList: {
+					...s.allowList,
+					check: async (view, label) => {
+						if (label === EXTRA[1]) throw new AllowListError("LIST_UNAVAILABLE")
+						return s.allowList.check(view, label)
 					},
-				}),
-			})
-			await connectAztec(app.user)
-			const rows = await screen.findAllByTestId("label-row")
-			await waitFor(() => expect(rows.every((r) => r.dataset.state !== "reading")).toBe(true))
-			const open = rows.filter((r) => !disabled(within(r).getByRole("button", { name }))).map((r) => BigInt(r.dataset.label ?? ""))
-			expect(open.sort()).toEqual([LABELS.active, EXTRA[0]].sort())
-			await app.user.click(within(screen.getByTestId("labels-actions")).getByRole("button", { name }))
-			const dialog = within(await screen.findByTestId("action-dialog"))
-			await app.user.click(await dialog.findByRole("button", { name: "All" }))
-			expect(previewLabels(dialog).flat().sort()).toEqual(open.sort())
-			const left = within(dialog.getByTestId("send-room")).getAllByTestId("left-out")
-			expect(left.map((l) => BigInt(l.querySelector<HTMLElement>("[data-label]")?.dataset.label ?? "")).sort()).toEqual(
-				rows
-					.map((r) => BigInt(r.dataset.label ?? ""))
-					.filter((l) => !open.includes(l))
-					.sort(),
-			)
-		},
-	)
+				},
+			}),
+		})
+		await connectAztec(app.user)
+		const rows = await screen.findAllByTestId("label-row")
+		await waitFor(() => expect(rows.every((r) => r.dataset.state !== "reading")).toBe(true))
+		const open = rows.filter((r) => !disabled(within(r).getByRole("button", { name }))).map((r) => BigInt(r.dataset.label ?? ""))
+		expect(open.sort()).toEqual([LABELS.active, EXTRA[0]].sort())
+		await app.user.click(within(screen.getByTestId("labels-actions")).getByRole("button", { name }))
+		const dialog = within(await screen.findByTestId("action-dialog"))
+		await app.user.click(await dialog.findByRole("button", { name: "All" }))
+		expect(previewLabels(dialog).flat().sort()).toEqual(open.sort())
+		const left = within(dialog.getByTestId("send-room")).getAllByTestId("left-out")
+		expect(left.map((l) => BigInt(l.querySelector<HTMLElement>("[data-label]")?.dataset.label ?? "")).sort()).toEqual(
+			rows
+				.map((r) => BigInt(r.dataset.label ?? ""))
+				.filter((l) => !open.includes(l))
+				.sort(),
+		)
+	})
 
 	test("Withdraw to Ethereum reviews one ticket for each pair of labels, four labels to an approval, and sends each transaction to the payee", async () => {
 		const b = batches()
 		const app = renderApp({ store: withLabels([10, 10, 10, 10]), patch: b.patch })
-		const dialog = await open(app, "Withdraw to Ethereum")
+		const dialog = await open(app)
 		// No time beside the approvals: none is measured for these calls.
 		const r = await review(app, dialog, "75")
 		expect(within(r.getByTestId("send-preview")).getByText(/approvals? in your wallet/).textContent).toBe("2 approvals in your wallet")
@@ -180,7 +171,7 @@ describe("one amount from as many labels as it takes", () => {
 				}
 			},
 		})
-		const dialog = await open(app, "Withdraw to Ethereum")
+		const dialog = await open(app)
 		const forgets = () => exitSeed.forget.mock.calls.length
 		const mounted = forgets()
 		await app.user.type(await dialog.findByLabelText(/Amount/), "60")
@@ -203,21 +194,6 @@ describe("one amount from as many labels as it takes", () => {
 		expect(lives.map((l) => l())).toEqual([false, false])
 	})
 
-	test("Unshield moves two labels to the public balance in one approval, an even share from each", async () => {
-		const b = batches()
-		const app = renderApp({ store: withLabels([30]), patch: b.patch })
-		const dialog = await open(app, "Unshield")
-		await app.user.type(await dialog.findByLabelText(/Amount/), "50")
-		within(dialog.getByTestId("send-preview")).getByText("1 approval in your wallet")
-		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
-		await ended("done")
-		expect(b.calls).toEqual([[LABELS.active, EXTRA[0]]])
-		// 25 from each, so neither label is emptied.
-		await waitFor(() => labelRow(LABELS.active).getByText("15"))
-		labelRow(EXTRA[0]).getByText("5")
-		expect(app.control.state().publicBalances.find((p) => p.owner === ACCOUNTS.aztec)?.amount).toBe(String(usdc(15 + 50)))
-	})
-
 	test("a withdrawal stopped after its first transaction says what went out, and its rest goes to the same payee from the label left", async () => {
 		const b = batches(async (n, send, on) => {
 			if (n !== 2) return send(on)
@@ -226,7 +202,7 @@ describe("one amount from as many labels as it takes", () => {
 		})
 		const app = renderApp({ store: withLabels([10, 10, 10, 10]), patch: b.patch })
 		const before = app.control.state().exits.length
-		const dialog = await open(app, "Withdraw to Ethereum")
+		const dialog = await open(app)
 		await app.user.click((await review(app, dialog, "80")).getByRole("button", { name: "Withdraw to Ethereum" }))
 		await ended("partial")
 		dialog.getByText("70 USDC of 80 USDC went out in 1 of 2 transactions. The rest was not sent.")
@@ -265,7 +241,7 @@ describe("one amount from as many labels as it takes", () => {
 				return { ...p, aztec: { ...p.aztec, balancesByLabel } }
 			},
 		})
-		const dialog = await open(app, "Withdraw to Ethereum")
+		const dialog = await open(app)
 		const r = await review(app, dialog, "45")
 		const sent = app.control.state().sent.aztec
 		// The live plan can no longer pay 45: the second label reads 1, and the list is being reset.
@@ -298,7 +274,7 @@ describe("one amount from as many labels as it takes", () => {
 			return send(on)
 		})
 		app = renderApp({ store: withLabels([10, 10, 10, 10]), patch: b.patch })
-		const dialog = await open(app, "Withdraw to Ethereum")
+		const dialog = await open(app)
 		await app.user.click((await review(app, dialog, "80")).getByRole("button", { name: "Withdraw to Ethereum" }))
 		await ended("partial")
 		const sent = app.control.state().sent.aztec
@@ -321,7 +297,7 @@ describe("one amount from as many labels as it takes", () => {
 			receipts: receiptsReading(s, async () => ({ status: "success" })),
 		})
 		app = renderApp({ store: withLabels([10, 10, 10, 10]), patch: included, poll: 50 })
-		const dialog = await open(app, "Withdraw to Ethereum")
+		const dialog = await open(app)
 		await app.user.click((await review(app, dialog, "80")).getByRole("button", { name: "Withdraw to Ethereum" }))
 		await ended("done")
 		expect(dialog.queryByRole("button", { name: /Withdraw the remaining/ })).toBeNull()
@@ -375,7 +351,7 @@ describe("one amount from as many labels as it takes", () => {
 
 	test("the remaining amount taken into the form while a reverted step waits gives way to the series ended as sent once that step is read included", async () => {
 		const { app, later } = revertsThenLands([2], withLabels([10, 10, 10, 10]))
-		const dialog = await open(app, "Withdraw to Ethereum")
+		const dialog = await open(app)
 		await app.user.click((await review(app, dialog, "80")).getByRole("button", { name: "Withdraw to Ethereum" }))
 		await ended("partial")
 		const sent = app.control.state().sent.aztec
@@ -388,7 +364,7 @@ describe("one amount from as many labels as it takes", () => {
 
 	test("a series that lands later names the payee its review confirmed, not the one typed into the form while it waited", async () => {
 		const { app, later } = revertsThenLands([2], withLabels([10, 10, 10, 10]))
-		const dialog = await open(app, "Withdraw to Ethereum")
+		const dialog = await open(app)
 		await app.user.click((await review(app, dialog, "80")).getByRole("button", { name: "Withdraw to Ethereum" }))
 		await ended("partial")
 		dialog.getByText(PAYEE)
@@ -404,7 +380,7 @@ describe("one amount from as many labels as it takes", () => {
 	test("a middle step that reverts and is then read included leaves only the steps never sent to offer, with no failure and no stop", async () => {
 		const txHash: Hex = `0x${"ab".repeat(32)}`
 		const { app, later } = revertsThenLands([2], withLabels([10, 10, 10, 10, 10, 10, 10, 10]), txHash)
-		const dialog = await open(app, "Withdraw to Ethereum")
+		const dialog = await open(app)
 		await app.user.click((await review(app, dialog, "120")).getByRole("button", { name: "Withdraw to Ethereum" }))
 		await ended("partial")
 		const before = remaining(dialog)
@@ -422,7 +398,7 @@ describe("one amount from as many labels as it takes", () => {
 
 	test("a middle step read included while its balances fail to read pauses the series over the steps never sent, whose remainder comes back to the form after a Refresh", async () => {
 		const { app, later } = revertsThenLands([2], withLabels([10, 10, 10, 10, 10, 10, 10, 10]))
-		const dialog = await open(app, "Withdraw to Ethereum")
+		const dialog = await open(app)
 		await app.user.click((await review(app, dialog, "120")).getByRole("button", { name: "Withdraw to Ethereum" }))
 		await ended("partial")
 		const before = remaining(dialog)
@@ -438,7 +414,7 @@ describe("one amount from as many labels as it takes", () => {
 
 	test("a later withdrawal whose revert reports a hash the page already landed, unread, stays failed when the page lands that hash again", async () => {
 		const { app, later } = revertsThenLands([2, 3], withLabels([10, 10, 10, 10]), "0x01")
-		const dialog = await open(app, "Withdraw to Ethereum")
+		const dialog = await open(app)
 		await app.user.click((await review(app, dialog, "80")).getByRole("button", { name: "Withdraw to Ethereum" }))
 		await ended("partial")
 		later.unreadable = true
@@ -453,8 +429,9 @@ describe("one amount from as many labels as it takes", () => {
 		await app.user.click((await review(app, again, "10")).getByRole("button", { name: "Withdraw to Ethereum" }))
 		await ended("failed")
 		// The page reads that hash included again and lands it once more, which ends the wait it started.
-		const unshield = () => within(screen.getByTestId("labels-actions")).getByRole("button", { name: "Unshield", hidden: true })
-		await waitFor(() => expect(disabled(unshield())).toBe(false))
+		const reopened = () =>
+			within(screen.getByTestId("labels-actions")).getByRole("button", { name: "Withdraw to Ethereum", hidden: true })
+		await waitFor(() => expect(disabled(reopened())).toBe(false))
 		expect(screen.getByTestId("action-dialog").dataset.state).toBe("failed")
 	})
 })

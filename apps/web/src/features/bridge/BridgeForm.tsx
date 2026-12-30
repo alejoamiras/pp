@@ -8,15 +8,7 @@ import type { BridgeSubject, Preview } from "../../app/useBridgeFlow"
 import type { PoolNoteView } from "../../data/stack-types"
 import type { Bridgeable } from "../../data/bridge-driver"
 import type { BridgeMachine } from "../../data/bridge-machine"
-import {
-	exitNeedsSpendWallet,
-	labelSpendsOf,
-	offersPrivateExits,
-	offersRagequit,
-	ragequitNeedsSpendWallet,
-	sendNeedsSpendWallet,
-} from "../../data/capabilities"
-import type { LabelSpends } from "../../data/labels"
+import { exitNeedsSpendWallet, labelSpendsOf, offersPrivateExits, offersRagequit, ragequitNeedsSpendWallet } from "../../data/capabilities"
 import { chainName } from "../../data/chain"
 import { codeOf, messageOf, pageMessageOf, type UiCode } from "../../data/errors"
 import { bridgeView } from "../../data/model"
@@ -159,25 +151,17 @@ function wayBack(d: Parameters<typeof offersRagequit>[0] & Parameters<typeof off
 	return `only from their label, by ${ways.join(" or by ")}${sealed ? `, each of which needs ${SPEND_WALLET}` : ""}`
 }
 
-/** The spends of bridged funds the build refuses, Send and Unshield, by the verbs the warning uses. */
-const refusedSpends = (s: LabelSpends): string[] => [...(s.send ? [] : ["send"]), ...(s.unshield ? [] : ["unshield"])]
-
 /**
- * What the page can't do with bridged funds, said before the spend: where it refuses Send or Unshield, those, and that
- * the label's withdrawal or ragequit is their only way back and, where the wallet builds it, what that takes, which a
- * Send it offers there takes too. Nothing where it offers them all, nor where it offers no way out: such a build
- * refuses the bridge itself, and Submit says why.
+ * What the page can't do with bridged funds, said before the spend: where it refuses Send, that, and that the label's
+ * withdrawal or ragequit is their only way back and, where the wallet builds it, what that takes. Nothing where it
+ * offers Send, nor where it offers no way out: such a build refuses the bridge itself, and Submit says why.
  */
 function NoWayBack() {
 	const { deployment } = useApp().source
-	const refused = refusedSpends(labelSpendsOf(deployment))
-	if (refused.length === 0 || !(offersRagequit(deployment) || offersPrivateExits(deployment))) return null
+	if (labelSpendsOf(deployment).send || !(offersRagequit(deployment) || offersPrivateExits(deployment))) return null
 	return (
 		<Callout tone="attn" title="Bridged funds leave only from their label">
-			<span data-testid="no-way-back">
-				This page can't {refused.length > 1 ? "send bridged funds or unshield them" : `${refused[0]} bridged funds`}. They go back
-				to Ethereum {wayBack(deployment)}.{sendNeedsSpendWallet(deployment) ? " Sending privately needs the same." : ""}
-			</span>
+			<span data-testid="no-way-back">This page can't send bridged funds. They go back to Ethereum {wayBack(deployment)}.</span>
 		</Callout>
 	)
 }

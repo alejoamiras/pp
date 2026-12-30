@@ -1,19 +1,16 @@
 /**
  * The fixture token and hub on Aztec. The views page by `start` and their answers go through the same
  * parsers a wallet's would; the sends apply the contracts' rules the screens depend on: a checked spend
- * needs an ACTIVE label, a spend takes at most 8 notes, a ragequit only an exact chunk, a request is
- * paid once and only with its key, and a shield's or a payment's note lands among the public notes, which
- * only their unshield spends.
+ * needs an ACTIVE label, a spend takes at most 8 notes, and a ragequit only an exact chunk.
  */
-import { type Address, type Hex, keccak256 } from "viem"
+import type { Address, Hex } from "viem"
 import type { AztecAddress } from "../stack-types"
 import { assertOneTx, assertSpendable, inPairs, MAX_EXIT_LABELS_PER_TX, MAX_NOTES_PER_BURN, ragequitChunks } from "../chunks"
 import { BridgeFailure, ProviderError } from "../errors"
 import { BALANCES_PAGE, NOTES_PAGE, type PagesRead, readAllPages } from "../paging"
-import { BN254_P, isAztecPoint, parseBalanceRow, parsePayee, parseU128 } from "../parse"
+import { isAztecPoint, parseBalanceRow, parsePayee, parseU128 } from "../parse"
 import type { AztecPort, AztecReceipt, AztecSendHooks, LabelBalance, ReceiptPort, Sent } from "../ports"
-import { assertPayment, parseOpenedRequests } from "../request-code"
-import { assertIntakeOpen, fixtureLabelState } from "./allow-list"
+import { fixtureLabelState } from "./allow-list"
 import { checkedBatch, type LabelSend } from "../send-plan"
 import { type FixtureOp, readGate } from "./faults"
 import { type AztecNote, L1_BLOCK_SECONDS, L1_BLOCKS_PER_AZTEC_BLOCK, type WorldState } from "./seed"
@@ -25,14 +22,8 @@ const inLabel = (notes: readonly AztecNote[], owner: AztecAddress, label: bigint
 const ofLabel = (w: World, owner: AztecAddress, label: bigint) => inLabel(w.s.aztecNotes, owner, label)
 /** As the wallet lists them, as the stack port reads them before a spend. */
 const noteValues = (w: World, owner: AztecAddress, label: bigint) => ofLabel(w, owner, label).map((n) => n.value)
-/** The token's `public_notes`; a world stored before them holds none. */
-const publicNotesOf = (s: WorldState): readonly AztecNote[] => s.publicNotes ?? []
-/** Adds `note` to the public notes; inside `update` only. */
-function addPublicNote(s: WorldState, note: AztecNote): void {
-	s.publicNotes = [...publicNotesOf(s), note]
-}
 
-/** `private_balances_by_label` and `public_note_balances_by_label` over `notes`: raw `(label, balance)` pairs, as a wallet answers. */
+/** `private_balances_by_label` over `notes`: raw `(label, balance)` pairs, as a wallet answers. */
 function balancesView(notes: readonly AztecNote[], owner: AztecAddress, start: number): unknown[][] {
 	const totals = new Map<bigint, [bigint, bigint]>()
 	for (const n of notes) {
@@ -44,7 +35,7 @@ function balancesView(notes: readonly AztecNote[], owner: AztecAddress, start: n
 	return [...totals.values()].slice(start, start + BALANCES_PAGE)
 }
 
-/** `private_notes_by_label` and `public_notes_by_label` over `notes`: note values, largest first. */
+/** `private_notes_by_label` over `notes`: note values, largest first. */
 function notesView(notes: readonly AztecNote[], owner: AztecAddress, label: bigint, start: number): unknown[] {
 	return inLabel(notes, owner, label)
 		.sort(desc)
@@ -113,74 +104,12 @@ export function fixtureReceipts(w: World): ReceiptPort {
 				slotSeconds: FIXTURE_SLOT_SECONDS,
 			}
 		},
-		async requestStatus(commitment) {
-			await readGate(w, "requestStatus")
-			const paid = w.s.requests?.find((r) => r.commitment === commitment && r.paid)?.paid
-			if (!paid) return { status: "waiting" }
-			return {
-				status: "paid",
-				amount: paid.amount,
-				final: paid.block === undefined || paid.block <= (await w.clock.aztecFinalized()),
-			}
-		},
-		// Each status reads the world as it is now: nothing is kept to forget.
-		forgetRequestStatuses() {},
 	}
 }
 
-/** A distinct field that spans the field's width, as a real one does, so a test can search for it by value. */
-const freshField = (w: World) => (BigInt(w.nextHex(31)) * 0x2b7d9e3c51f0a7c2d4e6f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4dn) % BN254_P
-
-/** The fixture world's stand-in for the token's note commitment: deterministic, field-wide, and computed without Barretenberg. */
-export function fixtureCommitment(a: { owner: bigint; label: bigint; randomness: bigint }): bigint {
-	const words = [a.owner, a.label, a.randomness].map((n) => n.toString(16).padStart(64, "0")).join("")
-	return BigInt(keccak256(`0x${words}`)) % BN254_P
-}
-
-function openRequest(w: World, owner: AztecAddress, txHash: `0x${string}`): null {
-	const [key, label, randomness, ephX] = [freshField(w), freshField(w), freshField(w), freshField(w)]
-	const commitment = fixtureCommitment({ owner: BigInt(owner), label, randomness })
-	w.update((s) => {
-		s.requests = [...(s.requests ?? []), { owner, commitment, key, label, randomness, ephX, txHash }]
-	})
-	return null
-}
-
-/** The stack port's pre-handoff refusals, in its order: the code and amount, the balance read again, the chain's payment, the intake, the token's dry run. */
-function assertPayable(w: World, from: AztecAddress, { code, amount }: Parameters<AztecPort["payRequest"]>[1]): void {
-	assertPayment({ code, amount })
-	if (publicOf(w, from) < amount) throw new BridgeFailure("OVER_PUBLIC_BALANCE")
-	const request = w.s.requests?.find((r) => r.commitment === code.commitment)
-	if (request?.paid) throw new BridgeFailure("REQUEST_PAID")
-	assertIntakeOpen(w, "PAYMENT_PAUSED")
-	if (request?.key !== code.key || request.ephX !== code.ephX) throw new BridgeFailure("REQUEST_UNKNOWN")
-}
-
-/** The payment's public step: the payer's debit, and the note completed among the recipient's public notes under the request's label. */
-function payRequest(w: World, from: AztecAddress, commitment: bigint, amount: bigint): string | null {
-	const request = w.s.requests?.find((r) => r.commitment === commitment)
-	if (!request || request.paid) return "request already paid"
-	// As `finish_pay_request`: the opening's intake against the current one, which a pause zeroes.
-	if (w.s.allowList.intakePaused) return "intake changed"
-	if (publicOf(w, from) < amount) return "public balance too low"
-	addPublic(w, from, -amount)
-	w.update((s) => {
-		request.paid = { payer: from, amount, block: w.aztecBlock() }
-		addPublicNote(s, { owner: request.owner, label: request.label, value: amount })
-		s.allowList.pendingBirths.push(request.label)
-	})
-	return null
-}
-
 /** The largest notes of one label until `amount`, at most 8, and the change; or a revert reason. Changes nothing. */
-function pick(
-	w: World,
-	owner: AztecAddress,
-	label: bigint,
-	amount: bigint,
-	notes: readonly AztecNote[] = w.s.aztecNotes,
-): { gone: Set<AztecNote>; change: bigint } | string {
-	const picked = inLabel(notes, owner, label).sort(desc).slice(0, MAX_NOTES_PER_BURN)
+function pick(w: World, owner: AztecAddress, label: bigint, amount: bigint): { gone: Set<AztecNote>; change: bigint } | string {
+	const picked = ofLabel(w, owner, label).sort(desc).slice(0, MAX_NOTES_PER_BURN)
 	let sum = 0n
 	let used = 0
 	for (const n of picked) {
@@ -253,20 +182,6 @@ function assertListed(w: World, label: bigint): void {
 	if (state === "STALE_ROOT") throw new BridgeFailure("LIST_STALE")
 }
 
-function publicOf(w: World, owner: AztecAddress): bigint {
-	return w.s.publicBalances.find((b) => b.owner === owner)?.amount ?? 0n
-}
-
-function creditPublic(s: WorldState, owner: AztecAddress, delta: bigint): void {
-	const row = s.publicBalances.find((b) => b.owner === owner)
-	if (row) row.amount += delta
-	else s.publicBalances.push({ owner, amount: delta })
-}
-
-function addPublic(w: World, owner: AztecAddress, delta: bigint): void {
-	w.update((s) => creditPublic(s, owner, delta))
-}
-
 type ExitFields = { kind: "ragequit" | "public"; payee: Address; amount: bigint; label: bigint }
 
 /** A ticket from message `index` of transaction `l2TxHash`. */
@@ -312,69 +227,27 @@ function callTickets(rows: readonly LabelSend[]): Map<number, { amount: bigint; 
 }
 
 /**
- * As `transferBatch`, in the calls `inPairs` groups, as the stack port sends them: each call's ticket or credit, for
- * its parts' total, lands with the rest or none does.
+ * As `transferBatch`, in the calls `inPairs` groups, as the stack port sends them: each call's ticket, for its parts'
+ * total, lands with the rest or none does.
  */
-function exitBatches(w: World): Pick<AztecPort, "exitPrivateBatch" | "unshieldBatch"> {
-	const assertParts = (from: AztecAddress, rows: readonly LabelSend[]) => {
-		for (const s of rows) assertListed(w, s.label)
-		for (const s of rows) assertSpendable(noteValues(w, from, s.label), s.amount)
-	}
-	return {
-		async exitPrivateBatch(from, { payee, sends }, on) {
-			const rows = checkedBatch(sends, MAX_EXIT_LABELS_PER_TX)
-			checkPayee(w, payee)
-			assertParts(from, rows)
-			const tickets = callTickets(rows)
-			on.handoff()
-			return send(w, "exitPrivate", on, (txHash) =>
-				batchSpend(w, from, rows, (s, _, i) => {
-					const ticket = tickets.get(i)
-					if (ticket) pushExit(w, s, { kind: "public", payee, amount: ticket.amount, label: 0n }, txHash, ticket.index)
-				})(),
-			)
-		},
-		async unshieldBatch(from, { sends }, on) {
-			const rows = checkedBatch(sends, MAX_EXIT_LABELS_PER_TX)
-			assertParts(from, rows)
-			on.handoff()
-			return send(
-				w,
-				"unshield",
-				on,
-				batchSpend(w, from, rows, (s, { amount }) => creditPublic(s, from, amount)),
-			)
-		},
-	}
-}
-
-/**
- * A wallet lists the events delivered to its account as it answers `getPrivateEvents`, through the same
- * parser, with `fixtureCommitment` in place of the token's note commitment.
- */
-function requestSends(w: World): Pick<AztecPort, "openRequest" | "payRequest" | "requestCodes"> {
-	return {
-		async openRequest(from, on) {
-			assertIntakeOpen(w)
-			on.handoff()
-			return send(w, "openRequest", on, (txHash) => openRequest(w, from, txHash))
-		},
-		async payRequest(from, a, on) {
-			assertPayable(w, from, a)
-			on.handoff()
-			return send(w, "payRequest", on, () => payRequest(w, from, a.code.commitment, a.amount))
-		},
-		async requestCodes(owner) {
-			await readGate(w, "requestCodes")
-			const found = (w.s.requests ?? [])
-				.filter((r) => (r.deliveredTo ?? r.owner) === owner)
-				.map(({ commitment, key, label, randomness, ephX, txHash }) => ({
-					event: { commitment, key, label, randomness, eph_x: ephX },
-					metadata: { txHash },
-				}))
-			return parseOpenedRequests(found, async (r) => fixtureCommitment({ owner: BigInt(owner), ...r }) === r.commitment)
-		},
-	}
+async function exitPrivateBatch(
+	w: World,
+	from: AztecAddress,
+	{ payee, sends }: Parameters<AztecPort["exitPrivateBatch"]>[1],
+	on: AztecSendHooks,
+) {
+	const rows = checkedBatch(sends, MAX_EXIT_LABELS_PER_TX)
+	checkPayee(w, payee)
+	for (const s of rows) assertListed(w, s.label)
+	for (const s of rows) assertSpendable(noteValues(w, from, s.label), s.amount)
+	const tickets = callTickets(rows)
+	on.handoff()
+	return send(w, "exitPrivate", on, (txHash) =>
+		batchSpend(w, from, rows, (s, _, i) => {
+			const ticket = tickets.get(i)
+			if (ticket) pushExit(w, s, { kind: "public", payee, amount: ticket.amount, label: 0n }, txHash, ticket.index)
+		})(),
+	)
 }
 
 /** The rows of `notes()` by label, through the parser a wallet's answer goes through. */
@@ -388,41 +261,6 @@ async function labelValues(notes: () => readonly AztecNote[], owner: AztecAddres
 	return items.map(parseU128).filter((v): v is bigint => v !== null)
 }
 
-/**
- * The token's `public_notes`, read and spent: its unshield, as the stack port's, refuses before the handoff what the
- * notes cannot cover, and its transaction moves the amount to the public balance, the change staying under the label.
- */
-function publicNoteSends(w: World): Pick<AztecPort, "publicNotesByLabel" | "publicNoteValues" | "unshieldPublicNotes"> {
-	return {
-		async publicNotesByLabel(owner, read) {
-			await readGate(w, "publicNotesByLabel")
-			return labelRows(() => publicNotesOf(w.s), owner, read)
-		},
-		async publicNoteValues(owner, label) {
-			await readGate(w, "publicNoteValues")
-			return labelValues(() => publicNotesOf(w.s), owner, label)
-		},
-		async unshieldPublicNotes(from, { amount, label }, on) {
-			if (amount <= 0n) throw new BridgeFailure("AMOUNT_INVALID")
-			assertSpendable(
-				inLabel(publicNotesOf(w.s), from, label).map((n) => n.value),
-				amount,
-			)
-			on.handoff()
-			return send(w, "unshieldPublicNotes", on, () => {
-				const picked = pick(w, from, label, amount, publicNotesOf(w.s))
-				if (typeof picked === "string") return picked
-				w.update((s) => {
-					s.publicNotes = publicNotesOf(s).filter((n) => !picked.gone.has(n))
-					if (picked.change > 0n) addPublicNote(s, { owner: from, label, value: picked.change })
-					creditPublic(s, from, amount)
-				})
-				return null
-			})
-		},
-	}
-}
-
 export function fixtureAztec(w: World): AztecPort {
 	return {
 		async balancesByLabel(owner, read) {
@@ -432,11 +270,6 @@ export function fixtureAztec(w: World): AztecPort {
 		async notesByLabel(owner, label) {
 			await readGate(w, "notesByLabel")
 			return labelValues(() => w.s.aztecNotes, owner, label)
-		},
-		...publicNoteSends(w),
-		async publicBalance(owner) {
-			await readGate(w, "publicBalance")
-			return publicOf(w, owner)
 		},
 		async transferPrivate(from, { to, amount, label }, on) {
 			// The wallet refuses an address that cannot receive notes before it proves anything.
@@ -452,33 +285,6 @@ export function fixtureAztec(w: World): AztecPort {
 			)
 		},
 		transferBatch: (from, a, on) => transferBatch(w, from, a, on),
-		async unshield(from, { amount, label }, on) {
-			assertListed(w, label)
-			assertSpendable(noteValues(w, from, label), amount)
-			on.handoff()
-			return send(
-				w,
-				"unshield",
-				on,
-				checkedSpend(w, from, label, amount, () => addPublic(w, from, amount)),
-			)
-		},
-		async shield(from, { to, amount }, on) {
-			if (!isAztecPoint(to)) throw new BridgeFailure("RECIPIENT_INVALID")
-			if (publicOf(w, from) < amount) throw new BridgeFailure("OVER_PUBLIC_BALANCE")
-			assertIntakeOpen(w)
-			on.handoff()
-			return send(w, "shield", on, () => {
-				if (publicOf(w, from) < amount) return "public balance too low"
-				const label = BigInt(w.nextHex(31)) % BN254_P
-				addPublic(w, from, -amount)
-				w.update((s) => {
-					addPublicNote(s, { owner: to, label, value: amount })
-					s.allowList.pendingBirths.push(label)
-				})
-				return null
-			})
-		},
 		async ragequit(from, { payee, label, amount }, on) {
 			checkPayee(w, payee)
 			const values = ofLabel(w, from, label).map((n) => n.value)
@@ -491,19 +297,7 @@ export function fixtureAztec(w: World): AztecPort {
 				return null
 			})
 		},
-		async exitPublic(from, { payee, amount }, on) {
-			checkPayee(w, payee)
-			if (publicOf(w, from) < amount) throw new BridgeFailure("OVER_PUBLIC_BALANCE")
-			on.handoff()
-			return send(w, "exitPublic", on, () => {
-				if (publicOf(w, from) < amount) return "public balance too low"
-				addPublic(w, from, -amount)
-				addExit(w, { kind: "public", payee, amount, label: 0n })
-				return null
-			})
-		},
-		...requestSends(w),
-		...exitBatches(w),
+		exitPrivateBatch: (from, a, on) => exitPrivateBatch(w, from, a, on),
 		async exitPrivate(from, { payee, amount, label }, on) {
 			checkPayee(w, payee)
 			assertListed(w, label)

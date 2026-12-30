@@ -1,6 +1,6 @@
 /**
  * The fixture world's first state: the look board's example data (two pool notes, two private Aztec labels,
- * a shield's public note, a public balance, an allow list posted four minutes ago). Amounts are in base units of a 6-decimal
+ * an allow list posted four minutes ago). Amounts are in base units of a 6-decimal
  * token. Labels and Aztec addresses are field elements, so each is below the BN254 modulus.
  */
 import { type Address, checksumAddress, type Hash } from "viem"
@@ -50,7 +50,6 @@ export const LABELS = {
 	bridgeable: BigInt(field("2f9c", "a41e", "5")),
 	pending: BigInt(field("08b1d", "07f3", "6")),
 	active: BigInt(field("05e07", "c3d8", "7")),
-	shielded: BigInt(field("091aa", "2b6f", "8")),
 	revoked: BigInt(field("03d42", "f810", "9")),
 }
 
@@ -95,27 +94,6 @@ export interface FixtureExit {
 	settledTx?: `0x${string}`
 }
 
-/** A payment request as the fixture token and its opener's wallet hold it. */
-export interface FixtureRequest {
-	owner: AztecAddress
-	commitment: bigint
-	key: bigint
-	/** The birth label the paid note carries. */
-	label: bigint
-	/**
-	 * Opens `commitment` for `owner` under `fixtureCommitment`. Absent in a world stored before it was
-	 * kept, whose request then lists no code.
-	 */
-	randomness?: bigint
-	/** The opening's ephemeral key's x-coordinate. Absent in a world stored before it was kept, whose request then lists no code. */
-	ephX?: bigint
-	/** The account whose wallet lists the request's event; `owner` when absent. */
-	deliveredTo?: AztecAddress
-	txHash: `0x${string}`
-	/** `block` is where the payment landed; a world stored before it was kept reads its payment as final. */
-	paid?: { payer: AztecAddress; amount: bigint; block?: number }
-}
-
 export interface WorldState {
 	v: 1
 	l1Block: number
@@ -126,24 +104,16 @@ export interface WorldState {
 	selected: "owner" | "sender"
 	notes: FixtureNote[]
 	aztecNotes: AztecNote[]
-	/** Shield births and paid requests: the token's `public_notes`, which no protected spend selects. Absent in a world stored before them. */
-	publicNotes?: AztecNote[]
-	publicBalances: { owner: AztecAddress; amount: bigint }[]
 	bridges: FixtureBridge[]
 	exits: FixtureExit[]
-	/** Absent in a world stored before requests existed. */
-	requests?: FixtureRequest[]
 	allowList: {
 		sequence: bigint
 		rootTime: bigint
 		l1Block: bigint
 		pool: bigint[]
 		birth: bigint[]
-		pendingBirths: bigint[]
 		/** The registry's poster was replaced: the record reads cleared, the lists kept for the next post. */
 		cleared?: boolean
-		/** The registry's birth intake is zero: the token refuses shields, openings and payments. */
-		intakePaused?: boolean
 	}
 	faults: { fail: { op: FixtureOp; code: string }[]; reprove: string[]; hang: FixtureOp[] }
 	counter: number
@@ -151,8 +121,6 @@ export interface WorldState {
 	declineNextGrant: boolean
 	/** Every later connect shares `ACCOUNTS.aztec2` after `ACCOUNTS.aztec`. */
 	shareSecond?: boolean
-	/** Every later connect's answer leaves out `data`, so the grant allows no private event read. */
-	withholdEvents?: boolean
 	/** Which of each Ethereum account's two keys the keystore holds, by lower-case address; an account absent here is registered. */
 	keystore?: Record<string, { authPolicy: boolean; viewingKey: boolean }>
 	/** Each Ethereum account's ETH in wei, by lower-case address; an account absent here holds 1 ETH. */
@@ -190,8 +158,6 @@ export function seedWorld(chainId: number): WorldState {
 			{ owner: a, label: LABELS.active, value: unit(15) },
 			{ owner: a, label: LABELS.revoked, value: unit(6) },
 		],
-		publicNotes: [{ owner: a, label: LABELS.shielded, value: unit(12, 50) }],
-		publicBalances: [{ owner: a, amount: unit(15) }],
 		bridges: [],
 		exits: [],
 		allowList: {
@@ -200,7 +166,6 @@ export function seedWorld(chainId: number): WorldState {
 			l1Block: 0n,
 			pool: [LABELS.bridgeable, LABELS.active],
 			birth: [],
-			pendingBirths: [LABELS.shielded],
 		},
 		faults: { fail: [], reprove: [], hang: [] },
 		counter: 0,

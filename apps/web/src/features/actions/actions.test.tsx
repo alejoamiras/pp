@@ -20,13 +20,13 @@ import { LIST_WAIT_COPY, STAGE_COPY } from "../../data/pending"
 import type { AztecReceipt } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import { target } from "../../target"
-import { connectAztec, FIXTURE_PAGE, labelRow, memoryStore, publicNoteRow, receiptsReading, renderApp, signIn } from "../../test-utils/app"
+import { connectAztec, FIXTURE_PAGE, labelRow, memoryStore, receiptsReading, renderApp, signIn } from "../../test-utils/app"
 import { TX_STATUS_ID } from "../balances/Pending"
 import { signerReason } from "../bridge/SignerStop"
 import { CHECKED_HUB } from "../../data/adapters/checked-hub"
 import { exitDone } from "./ExitDialogs"
 import type { HomeAction } from "../balances/AztecPanel"
-import { heldNames, PAYEE_HINT, REPEAT_SEND_LINE, SPEND_WINDOW_LINE, UNREAD, unshieldDone } from "./shared"
+import { heldNames, PAYEE_HINT, REPEAT_SEND_LINE, SPEND_WINDOW_LINE, UNREAD } from "./shared"
 
 afterEach(cleanup)
 
@@ -39,24 +39,29 @@ async function openDialog(app: ReturnType<typeof renderApp>, label: bigint, acti
 	return within(await screen.findByTestId("action-dialog"))
 }
 
+const WITHDRAW = "Withdraw to Ethereum"
+
+/** Opens the active label's withdrawal and reviews `amount` to the sender; `confirm` is the review's own button. */
+async function reviewExit(app: ReturnType<typeof renderApp>, amount = "5") {
+	const dialog = await openDialog(app, LABELS.active, WITHDRAW)
+	await app.user.type(dialog.getByLabelText(/Amount/), amount)
+	await app.user.clear(dialog.getByLabelText("Payee on Ethereum"))
+	await app.user.type(dialog.getByLabelText("Payee on Ethereum"), ACCOUNTS.sender)
+	await app.user.click(await dialog.findByRole("button", { name: "Review" }))
+	await dialog.findByTestId("exit-review")
+	return { dialog, confirm: () => within(dialog.getByTestId("exit-review")).getByRole("button", { name: WITHDRAW }) }
+}
+
 describe("the action dialogs", () => {
 	const inRow = (testId: string, name: string) => () => within(screen.getByTestId(testId)).getByRole("button", { name })
 	const inLabel = (name: string | RegExp) => () => labelRow(LABELS.active).getByRole("button", { name })
-	// Every Home action, so a new one has to say whether it pays someone; `null` moves funds only to this account or
-	// pays nothing.
-	const PAYS: Record<HomeAction["kind"], (() => HTMLElement) | null> = {
+	// Every Home action, each of which pays someone, so a new one has to be listed here.
+	const PAYS: Record<HomeAction["kind"], () => HTMLElement> = {
 		"send-label": inLabel("Send from this label"),
 		exit: inLabel("Withdraw to Ethereum"),
 		ragequit: inLabel(/Leave to Ethereum/),
 		send: inRow("labels-actions", "Send"),
 		"exit-labels": inRow("labels-actions", "Withdraw to Ethereum"),
-		shield: inRow("public-row", "Shield"),
-		withdraw: inRow("public-row", "Withdraw to Ethereum"),
-		"pay-request": inRow("public-row", "Pay a request"),
-		unshield: null,
-		"unshield-labels": null,
-		"unshield-public-notes": null,
-		request: null,
 	}
 
 	// Fails if a payment from one account shows nothing while a send from another may still land: switching accounts would
@@ -67,7 +72,8 @@ describe("the action dialogs", () => {
 				...s,
 				aztec: {
 					...s.aztec,
-					openRequest: async (_from, on) => {
+					transferPrivate: async (from, a, on) => {
+						if (from !== ACCOUNTS.aztec2) return s.aztec.transferPrivate(from, a, on)
 						on.handoff()
 						return { txHash: `0x${"71".repeat(32)}`, status: "unconfirmed" as const }
 					},
@@ -82,16 +88,25 @@ describe("the action dialogs", () => {
 		await waitFor(() => expect(screen.getAllByTestId("aztec-account")).toHaveLength(2))
 		const pick = (address: string) =>
 			app.user.click(screen.getAllByTestId("aztec-account").find((t) => t.dataset.address === address) as HTMLElement)
+		// The second account gets notes of the active label, so it has a send to leave out.
+		await act(() =>
+			app.source.aztec.transferPrivate(
+				ACCOUNTS.aztec,
+				{ to: ACCOUNTS.aztec2, amount: 5_000_000n, label: LABELS.active },
+				{ epoch: 0, handoff: () => {}, live: () => true },
+			),
+		)
 		await pick(ACCOUNTS.aztec2)
-		await app.user.click(await screen.findByRole("button", { name: "Request a payment" }))
-		const request = within(await screen.findByTestId("action-dialog"))
-		await app.user.click(request.getByRole("button", { name: "Create the code" }))
-		await request.findByText("Not confirmed")
+		const out = await openDialog(app, LABELS.active, "Send from this label")
+		await app.user.type(out.getByLabelText(/Amount/), "1")
+		await app.user.click(out.getByLabelText("Recipient on Aztec"))
+		await app.user.paste(OTHER)
+		await app.user.click(out.getByRole("button", { name: "Send" }))
+		await out.findByText("Not confirmed")
 		await app.user.keyboard("{Escape}")
 		await pick(ACCOUNTS.aztec)
 		await screen.findAllByTestId("label-row")
 		for (const button of Object.values(PAYS)) {
-			if (button === null) continue
 			await waitFor(() => expect(disabled(button())).toBe(false))
 			await app.user.click(button())
 			const dialog = within(await screen.findByTestId("action-dialog"))
@@ -115,10 +130,6 @@ describe("the action dialogs", () => {
 	test.each([
 		{ dialog: "a ragequit", button: () => labelRow(LABELS.active).getByRole("button", { name: /Leave to Ethereum/ }) },
 		{ dialog: "a label's withdrawal", button: () => labelRow(LABELS.active).getByRole("button", { name: "Withdraw to Ethereum" }) },
-		{
-			dialog: "a public withdrawal",
-			button: () => within(screen.getByTestId("public-row")).getByRole("button", { name: "Withdraw to Ethereum" }),
-		},
 		{
 			dialog: "a withdrawal from many labels",
 			button: () => within(screen.getByTestId("labels-actions")).getByRole("button", { name: "Withdraw to Ethereum" }),
@@ -485,29 +496,30 @@ describe("the action dialogs", () => {
 		expect(screen.queryByTestId("tx-status")).toBeNull()
 	})
 
-	test("an unshield that waits for the page's next allow-list load says so, and its Cancel ends the wait with nothing sent", async () => {
+	test("a send that waits for the page's next allow-list load says so, and its Cancel ends the wait with nothing sent", async () => {
 		let signal: AbortSignal | undefined
 		const app = renderApp({
 			patch: (s) => ({
 				...s,
 				aztec: {
 					...s.aztec,
-					unshield: async (from, a, on) => {
+					transferPrivate: async (from, a, on) => {
 						signal = on.signal
 						on.waiting?.(true)
 						await new Promise((_, stop) =>
 							on.signal?.addEventListener("abort", () => stop(new AllowListError("LIST_CANCELLED"))),
 						)
-						return s.aztec.unshield(from, a, on)
+						return s.aztec.transferPrivate(from, a, on)
 					},
 				},
 			}),
 		})
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
-		const dialog = await openDialog(app, LABELS.active, "Unshield")
+		const dialog = await openDialog(app, LABELS.active, "Send from this label")
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
-		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
+		await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
+		await app.user.click(dialog.getByRole("button", { name: "Send" }))
 		await dialog.findByText(LIST_WAIT_COPY.title)
 		dialog.getByText(LIST_WAIT_COPY.body)
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
@@ -516,7 +528,7 @@ describe("the action dialogs", () => {
 		expect(app.control.state().sent.aztec).toBe(0)
 	})
 
-	test("an unshield shows on both balances as pending through its stages, and reads done only once the balances are read again", async () => {
+	test("a send shows on its label's balance as pending through its stages, and reads done only once the balances are read again", async () => {
 		let land: () => void = () => {}
 		let read: () => void = () => {}
 		const landed = new Promise<void>((r) => (land = r))
@@ -526,43 +538,39 @@ describe("the action dialogs", () => {
 				...s,
 				aztec: {
 					...s.aztec,
-					unshield: async (from, a, on) => {
+					transferPrivate: async (from, a, on) => {
 						on.handoff()
 						on.sent?.()
 						await landed
 						reread = new Promise((r) => (read = r))
-						return s.aztec.unshield(from, a, { epoch: on.epoch, handoff: () => {} })
+						return s.aztec.transferPrivate(from, a, { epoch: on.epoch, handoff: () => {}, live: on.live })
 					},
-					publicBalance: async (owner) => {
+					balancesByLabel: async (owner) => {
 						await reread
-						return s.aztec.publicBalance(owner)
+						return s.aztec.balancesByLabel(owner)
 					},
 				},
 			}),
 		})
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
-		const dialog = await openDialog(app, LABELS.active, "Unshield")
+		const dialog = await openDialog(app, LABELS.active, "Send from this label")
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
-		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
+		await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
+		await app.user.click(dialog.getByRole("button", { name: "Send" }))
 		await dialog.findByText(STAGE_COPY.sent.title)
-		const pending = () => [
-			labelRow(LABELS.active).queryByText("−5 pending") !== null,
-			within(screen.getByTestId("public-row")).queryByText("+5 pending") !== null,
-		]
-		expect(pending()).toEqual([true, true])
-		expect(screen.getByTestId("tx-status").textContent).toMatch(/^Unshielding 5 USDC/)
+		const pending = () => labelRow(LABELS.active).queryByText("−5 pending") !== null
+		expect(pending()).toBe(true)
+		expect(screen.getByTestId("tx-status").textContent).toMatch(/^Sending 5 USDC privately/)
 		await act(async () => land())
 		await dialog.findByText(STAGE_COPY.included.title)
-		expect(dialog.queryByText(/^Unshielded\./)).toBeNull()
-		// The private read lands first: that row carries the change once, while the public one stays pending.
-		await waitFor(() => expect(pending()).toEqual([false, true]))
-		labelRow(LABELS.active).getByText("35")
+		expect(dialog.queryByText(/^The transfer is on Aztec\./)).toBeNull()
+		expect(pending()).toBe(true)
 		await act(async () => read())
-		await dialog.findByText(/^Unshielded\./)
-		expect(pending()).toEqual([false, false])
+		await dialog.findByText(/^The transfer is on Aztec\./)
+		expect(pending()).toBe(false)
 		expect(screen.queryByTestId("tx-status")).toBeNull()
-		within(screen.getByTestId("public-row")).getByText("20")
+		labelRow(LABELS.active).getByText("35")
 	})
 
 	test("a private send refuses the zero address and an address off the curve, neither of which can receive notes", async () => {
@@ -668,7 +676,7 @@ describe("the action dialogs", () => {
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
 		const row = () => labelRow(LABELS.active)
 		const held = () =>
-			["Send from this label", "Unshield", /Leave to Ethereum/].every((name) => disabled(row().getByRole("button", { name })))
+			["Send from this label", WITHDRAW, /Leave to Ethereum/].every((name) => disabled(row().getByRole("button", { name })))
 		await waitFor(() => row().getAllByText(messageOf("TX_UNSETTLED")))
 		expect(held()).toBe(true)
 		expect(reads, "only a Refresh reads the receipt").toBe(0)
@@ -754,7 +762,7 @@ describe("the action dialogs", () => {
 				},
 				aztec: {
 					...s.aztec,
-					unshield: async (_from, _a, on) => {
+					transferPrivate: async (_from, _a, on) => {
 						on.handoff()
 						throw refuse ? new ProviderError(4001, "User rejected the request.") : new Error("the wallet's socket closed")
 					},
@@ -763,18 +771,19 @@ describe("the action dialogs", () => {
 		})
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
-		const unshield = async () => {
-			const dialog = await openDialog(app, LABELS.active, "Unshield")
+		const send = async () => {
+			const dialog = await openDialog(app, LABELS.active, "Send from this label")
 			await app.user.type(dialog.getByLabelText(/Amount/), "5")
-			await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
+			await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
+			await app.user.click(dialog.getByRole("button", { name: "Send" }))
 			return dialog
 		}
-		const declined = await unshield()
+		const declined = await send()
 		await declined.findByText(messageOf("WALLET_REJECTED"))
 		await app.user.click(declined.getByRole("button", { name: "Cancel" }))
-		await waitFor(() => expect(disabled(labelRow(LABELS.active).getByRole("button", { name: "Unshield" }))).toBe(false))
+		await waitFor(() => expect(disabled(labelRow(LABELS.active).getByRole("button", { name: "Send from this label" }))).toBe(false))
 		refuse = false
-		const lost = await unshield()
+		const lost = await send()
 		within(await lost.findByRole("alert")).getByText("Not confirmed")
 		lost.getByText(messageOf("UNKNOWN"))
 		await app.user.click(lost.getByRole("button", { name: "Cancel" }))
@@ -785,10 +794,7 @@ describe("the action dialogs", () => {
 		expect(reads).toBe(0)
 	})
 
-	test.each([
-		["Send from this label", "Send"],
-		["Unshield", "Unshield"],
-	])("%s takes at most the label's 8 largest notes", async (row, submit) => {
+	test("Send from this label takes at most the label's 8 largest notes", async () => {
 		const nine = [5, 5, 5, 5, 5, 5, 5, 4, 1].map((n) => BigInt(n) * 10n ** BigInt(6))
 		const sent: string[] = []
 		const app = renderApp({
@@ -801,25 +807,21 @@ describe("the action dialogs", () => {
 						sent.push("send")
 						return s.aztec.transferPrivate(from, a, on)
 					},
-					unshield: (from, a, on) => {
-						sent.push("unshield")
-						return s.aztec.unshield(from, a, on)
-					},
 				},
 			}),
 		})
 		await signIn(app.user)
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
-		const dialog = await openDialog(app, LABELS.active, row)
+		const dialog = await openDialog(app, LABELS.active, "Send from this label")
 		await dialog.findByText(/^One transaction spends at most this label's 8 largest notes: up to 39 USDC\. Move the rest/)
-		if (row === "Send from this label") await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
+		await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
 		const amount = dialog.getByLabelText(/Amount/)
 		await app.user.type(amount, "40")
 		expect(disabled(dialog.getByRole("button", { name: "Enter a valid amount" }))).toBe(true)
 		await app.user.clear(amount)
 		await app.user.type(amount, "39")
-		await app.user.click(dialog.getByRole("button", { name: submit }))
+		await app.user.click(dialog.getByRole("button", { name: "Send" }))
 		await waitFor(() => expect(sent).toHaveLength(1))
 	})
 
@@ -861,20 +863,19 @@ describe("the action dialogs", () => {
 	})
 
 	test("a revert reason the page does not list never renders, and a listed one shows only its own sentence", async () => {
-		/** The failed dialog's text after an unshield the chain reverts with `reason`. */
+		/** The failed dialog's text after a label's withdrawal the chain reverts with `reason`. */
 		async function revertedWith(reason: string): Promise<string> {
 			const app = renderApp({
 				patch: (s) => ({
 					...s,
-					aztec: { ...s.aztec, unshield: async () => ({ txHash: "0x01", status: "reverted", block: 9, reason }) },
+					aztec: { ...s.aztec, exitPrivate: async () => ({ txHash: "0x01", status: "reverted", block: 9, reason }) },
 				}),
 			})
 			await connectAztec(app.user)
 			await screen.findAllByTestId("label-row")
-			const dialog = await openDialog(app, LABELS.active, "Unshield")
-			await app.user.type(dialog.getByLabelText(/Amount/), "5")
-			await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
-			await dialog.findByText(pageMessageOf("UNSHIELD_REVERTED", FIXTURE_PAGE))
+			const { dialog, confirm } = await reviewExit(app)
+			await app.user.click(confirm())
+			await dialog.findByText(pageMessageOf("WITHDRAW_REVERTED", FIXTURE_PAGE))
 			const text = screen.getByTestId("action-dialog").textContent ?? ""
 			cleanup()
 			return text
@@ -887,15 +888,14 @@ describe("the action dialogs", () => {
 		expect(unlisted).not.toContain("Assertion failed")
 	})
 
-	test("an unshield revert says the fee was paid; Unshield waits for its block to be final while Send and ragequit stay open, the ragequit unwarned", async () => {
+	test("a label's withdrawal that reverts waits for its block to be final while Send and ragequit stay open", async () => {
 		const app = renderApp()
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
-		app.control.failNext("unshield", "REVERTED")
-		const dialog = await openDialog(app, LABELS.active, "Unshield")
-		await app.user.type(dialog.getByLabelText(/Amount/), "5")
-		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
-		await dialog.findByText(pageMessageOf("UNSHIELD_REVERTED", FIXTURE_PAGE))
+		app.control.failNext("exitPrivate", "REVERTED")
+		const { dialog, confirm } = await reviewExit(app)
+		await app.user.click(confirm())
+		await dialog.findByText(pageMessageOf("WITHDRAW_REVERTED", FIXTURE_PAGE))
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
 
 		await waitFor(() =>
@@ -903,19 +903,14 @@ describe("the action dialogs", () => {
 		)
 		const row = labelRow(LABELS.active)
 		expect([
-			disabled(row.getByRole("button", { name: "Unshield" })),
+			disabled(row.getByRole("button", { name: WITHDRAW })),
 			disabled(row.getByRole("button", { name: "Send from this label" })),
 			disabled(row.getByRole("button", { name: /Leave to Ethereum/ })),
 		]).toEqual([true, false, false])
-		// An unshield names no payee, so nothing it could still pay warns the ragequit.
-		const quit = await openDialog(app, LABELS.active, /Leave to Ethereum/)
-		expect(quit.queryByText(/may still land/)).toBeNull()
-		await app.user.click(quit.getByRole("button", { name: "Cancel" }))
-		await waitFor(() => expect(screen.queryByTestId("action-dialog")).toBeNull())
 
 		act(() => app.control.advance(12))
 		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
-		await waitFor(() => expect(disabled(labelRow(LABELS.active).getByRole("button", { name: "Unshield" }))).toBe(false))
+		await waitFor(() => expect(disabled(labelRow(LABELS.active).getByRole("button", { name: WITHDRAW }))).toBe(false))
 	})
 
 	test("the narrow hold ends by the chain's clock with the dialog open when the reverted block is never read final", async () => {
@@ -925,18 +920,17 @@ describe("the action dialogs", () => {
 		})
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
-		app.control.failNext("unshield", "REVERTED")
-		const dialog = await openDialog(app, LABELS.active, "Unshield")
-		await app.user.type(dialog.getByLabelText(/Amount/), "5")
-		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
-		await dialog.findByText(pageMessageOf("UNSHIELD_REVERTED", FIXTURE_PAGE))
-		const held = () => disabled(labelRow(LABELS.active).getByRole("button", { name: "Unshield", hidden: true }))
+		app.control.failNext("exitPrivate", "REVERTED")
+		const { dialog, confirm } = await reviewExit(app)
+		await app.user.click(confirm())
+		await dialog.findByText(pageMessageOf("WITHDRAW_REVERTED", FIXTURE_PAGE))
+		const held = () => disabled(labelRow(LABELS.active).getByRole("button", { name: WITHDRAW, hidden: true }))
 		await waitFor(() => expect(held()).toBe(true))
 		// Nine Aztec slots, 648 s of chain time: past the 600 s spend window, the deadline at most, but not past the
-		// margin's slot. Each fresh post keeps the label's list current, so only the hold can keep Unshield closed.
+		// margin's slot. Each fresh post keeps the label's list current, so only the hold can keep Withdraw closed.
 		act(() => {
 			app.control.advance(54)
-			app.control.approveBirths()
+			app.control.postList()
 		})
 		await act(() => new Promise((r) => setTimeout(r, 300)))
 		expect([held(), labelRow(LABELS.active).getAllByText(pageMessageOf("WAIT_REVERTED", FIXTURE_PAGE)).length > 0]).toEqual([
@@ -945,7 +939,7 @@ describe("the action dialogs", () => {
 		])
 		act(() => {
 			app.control.advance(12)
-			app.control.approveBirths()
+			app.control.postList()
 		})
 		await waitFor(() => expect(held()).toBe(false))
 		expect(screen.getByTestId("action-dialog").dataset.state).toBe("failed")
@@ -969,7 +963,7 @@ describe("the action dialogs", () => {
 						return finalized
 					},
 				},
-				aztec: { ...s.aztec, unshield: async () => ({ txHash: "0x01", status: "reverted", block: REVERT_BLOCK }) },
+				aztec: { ...s.aztec, exitPrivate: async () => ({ txHash: "0x01", status: "reverted", block: REVERT_BLOCK }) },
 				receipts: {
 					...s.receipts,
 					aztec: async () => {
@@ -981,12 +975,11 @@ describe("the action dialogs", () => {
 		})
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
-		const dialog = await openDialog(app, LABELS.active, "Unshield")
-		await app.user.type(dialog.getByLabelText(/Amount/), "5")
-		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
-		await dialog.findByText(pageMessageOf("UNSHIELD_REVERTED", FIXTURE_PAGE))
+		const { dialog, confirm } = await reviewExit(app)
+		await app.user.click(confirm())
+		await dialog.findByText(pageMessageOf("WITHDRAW_REVERTED", FIXTURE_PAGE))
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
-		const held = () => disabled(labelRow(LABELS.active).getByRole("button", { name: "Unshield" }))
+		const held = () => disabled(labelRow(LABELS.active).getByRole("button", { name: WITHDRAW }))
 		/** Reads the finalized block again, and waits until that read has settled on screen. */
 		const readAgain = async () => {
 			const before = reads
@@ -1017,8 +1010,8 @@ describe("the action dialogs", () => {
 		await waitFor(() => expect(held()).toBe(false))
 	})
 
-	test("an unshield that reverts and is then read included at the finalized block shows as sent in its open dialog, which offers it no more", async () => {
-		let unshields = 0
+	test("a label's withdrawal that reverts and is then read included at the finalized block shows as sent in its open dialog, which offers it no more", async () => {
+		let exits = 0
 		const app = renderApp({
 			poll: 50,
 			patch: (s) => ({
@@ -1026,8 +1019,8 @@ describe("the action dialogs", () => {
 				clock: { ...s.clock, aztecFinalized: async () => 40 },
 				aztec: {
 					...s.aztec,
-					unshield: async (_from, _a, on) => {
-						unshields++
+					exitPrivate: async (_from, _a, on) => {
+						exits++
 						on.handoff()
 						on.sent?.()
 						return { txHash: "0x01", status: "reverted", block: 40 }
@@ -1039,21 +1032,11 @@ describe("the action dialogs", () => {
 		})
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
-		const dialog = await openDialog(app, LABELS.active, "Unshield")
-		await app.user.type(dialog.getByLabelText(/Amount/), "5")
-		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
+		const { dialog, confirm } = await reviewExit(app)
+		await app.user.click(confirm())
 		await waitFor(() => expect(screen.getByTestId("action-dialog").dataset.state).toBe("done"))
-		expect([dialog.queryByRole("button", { name: "Unshield" }), unshields]).toEqual([null, 1])
-		dialog.getByText("Unshielded. The amount is in your public balance; withdraw it to Ethereum from there.")
-	})
-
-	// Fails if a landed unshield points to a Withdraw to Ethereum the build keeps closed.
-	test("an unshield's end names the withdrawal only where the build offers it", () => {
-		expect(unshieldDone({})).toBe("Unshielded. The amount is in your public balance; withdraw it to Ethereum from there.")
-		for (const d of [{ noExitCosigner: true as const }, { checkedHub: CHECKED_HUB }])
-			expect(unshieldDone(d)).toBe(
-				"Unshielded. The amount is in your public balance on Aztec, where you can shield it again or pay a request with it.",
-			)
+		expect([dialog.queryByRole("button", { name: WITHDRAW }), exits]).toEqual([null, 1])
+		dialog.getByText(exitDone({}))
 	})
 
 	// Fails if a sent exit promises a collect once its epoch is proven where the enclave signer's policy co-signs only
@@ -1067,8 +1050,8 @@ describe("the action dialogs", () => {
 		)
 	})
 
-	test("an unshield retried while its revert waits, refused, still ends as sent when the first is read included, unread when its balances fail to read; a later revert reporting that hash stays failed", async () => {
-		let unshields = 0
+	test("a label's withdrawal retried while its revert waits, refused, still ends as sent when the first is read included, unread when its balances fail to read; a later revert reporting that hash stays failed", async () => {
+		let exits = 0
 		let included = false
 		let unreadable = false
 		const app = renderApp({
@@ -1082,8 +1065,8 @@ describe("the action dialogs", () => {
 						if (unreadable) throw new Error("the wallet did not answer")
 						return s.aztec.balancesByLabel(owner)
 					},
-					unshield: async (_from, _a, on) => {
-						unshields++
+					exitPrivate: async (_from, _a, on) => {
+						exits++
 						on.handoff()
 						on.sent?.()
 						return { txHash: "0x01", status: "reverted", block: 40 }
@@ -1094,36 +1077,34 @@ describe("the action dialogs", () => {
 		})
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
-		const dialog = await openDialog(app, LABELS.active, "Unshield")
-		await app.user.type(dialog.getByLabelText(/Amount/), "5")
-		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
-		await dialog.findByText(pageMessageOf("UNSHIELD_REVERTED", FIXTURE_PAGE))
-		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
+		const { dialog, confirm } = await reviewExit(app)
+		await app.user.click(confirm())
+		await dialog.findByText(pageMessageOf("WITHDRAW_REVERTED", FIXTURE_PAGE))
+		await app.user.click(confirm())
 		await dialog.findByText(pageMessageOf("WAIT_REVERTED", FIXTURE_PAGE))
 		unreadable = true
 		included = true
 		// The failed balance read is retried once, about a second later, before the landing ends unread.
 		await waitFor(() => expect(screen.getByTestId("action-dialog").dataset.state).toBe("done"), { timeout: 5_000 })
-		expect([dialog.queryByRole("button", { name: "Unshield" }), unshields]).toEqual([null, 1])
+		expect([dialog.queryByRole("button", { name: WITHDRAW }), exits]).toEqual([null, 1])
 		dialog.getByText(UNREAD)
 
 		// A wallet that answers a new send with the hash landed unread: that attempt is not the one the page landed.
 		unreadable = false
 		await app.user.click(dialog.getByRole("button", { name: "Close" }))
-		await waitFor(() => expect(disabled(labelRow(LABELS.active).getByRole("button", { name: "Unshield" }))).toBe(false))
-		const again = await openDialog(app, LABELS.active, "Unshield")
-		await app.user.type(again.getByLabelText(/Amount/), "5")
-		await app.user.click(again.getByRole("button", { name: "Unshield" }))
-		await again.findByText(pageMessageOf("UNSHIELD_REVERTED", FIXTURE_PAGE))
+		await waitFor(() => expect(disabled(labelRow(LABELS.active).getByRole("button", { name: WITHDRAW }))).toBe(false))
+		const again = await reviewExit(app)
+		await app.user.click(again.confirm())
+		await again.dialog.findByText(pageMessageOf("WITHDRAW_REVERTED", FIXTURE_PAGE))
 		// The page reads that hash included again and lands it once more, which ends the wait it started.
-		const unshieldRow = () => labelRow(LABELS.active).getByRole("button", { name: "Unshield", hidden: true })
-		await waitFor(() => expect(disabled(unshieldRow())).toBe(false))
+		const withdrawRow = () => labelRow(LABELS.active).getByRole("button", { name: WITHDRAW, hidden: true })
+		await waitFor(() => expect(disabled(withdrawRow())).toBe(false))
 		expect(screen.getByTestId("action-dialog").dataset.state).toBe("failed")
 		// That second landing is the first one's: no notice claims the later attempt moved its amount.
 		expect(screen.queryByTestId("landed-notice")).toBeNull()
 	})
 
-	test("while an unshield's revert waits, its button says why it is closed, and the landing names the amount that landed, not the one typed since", async () => {
+	test("while a label's withdrawal's revert waits, its confirm says why it is closed, and the landing names the amount that landed, not the one typed since", async () => {
 		let included = false
 		const app = renderApp({
 			poll: 50,
@@ -1132,7 +1113,7 @@ describe("the action dialogs", () => {
 				clock: { ...s.clock, aztecFinalized: async () => 40 },
 				aztec: {
 					...s.aztec,
-					unshield: async (_from, _a, on) => {
+					exitPrivate: async (_from, _a, on) => {
 						on.handoff()
 						on.sent?.()
 						return { txHash: "0x01", status: "reverted", block: 40 }
@@ -1143,24 +1124,24 @@ describe("the action dialogs", () => {
 		})
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
-		const dialog = await openDialog(app, LABELS.active, "Unshield")
-		await app.user.type(dialog.getByLabelText(/Amount/), "5")
-		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
-		await dialog.findByText(pageMessageOf("UNSHIELD_REVERTED", FIXTURE_PAGE))
-		await waitFor(() => expect(disabled(dialog.getByRole("button", { name: "Unshield" }))).toBe(true))
+		const { dialog, confirm } = await reviewExit(app)
+		await app.user.click(confirm())
+		await dialog.findByText(pageMessageOf("WITHDRAW_REVERTED", FIXTURE_PAGE))
+		await waitFor(() => expect(disabled(confirm())).toBe(true))
 		dialog.getByText(pageMessageOf("WAIT_REVERTED", FIXTURE_PAGE))
+		await app.user.click(within(dialog.getByTestId("exit-review")).getByRole("button", { name: "Back" }))
 		await app.user.clear(dialog.getByLabelText(/Amount/))
 		await app.user.type(dialog.getByLabelText(/Amount/), "8")
 		included = true
 		await waitFor(() => expect(screen.getByTestId("action-dialog").dataset.state).toBe("done"))
 		dialog.getByText("5 USDC")
 		expect(dialog.queryByText("8 USDC")).toBeNull()
-		dialog.getByText("Your public balance")
+		dialog.getByText(ACCOUNTS.sender)
 		// The dialog that sent it says so; the panel adds nothing.
 		expect(screen.queryByTestId("landed-notice")).toBeNull()
 	})
 
-	test("an unshield that read reverted and lands after its dialog closed leaves a notice on the panel until dismissed", async () => {
+	test("a label's withdrawal that read reverted and lands after its dialog closed leaves a notice on the panel until dismissed", async () => {
 		let included = false
 		const app = renderApp({
 			poll: 50,
@@ -1169,7 +1150,7 @@ describe("the action dialogs", () => {
 				clock: { ...s.clock, aztecFinalized: async () => 40 },
 				aztec: {
 					...s.aztec,
-					unshield: async (_from, _a, on) => {
+					exitPrivate: async (_from, _a, on) => {
 						on.handoff()
 						on.sent?.()
 						return { txHash: "0x01", status: "reverted", block: 40 }
@@ -1180,21 +1161,20 @@ describe("the action dialogs", () => {
 		})
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
-		const dialog = await openDialog(app, LABELS.active, "Unshield")
-		await app.user.type(dialog.getByLabelText(/Amount/), "5.123456")
-		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
-		await dialog.findByText(pageMessageOf("UNSHIELD_REVERTED", FIXTURE_PAGE))
+		const { dialog, confirm } = await reviewExit(app, "5.123456")
+		await app.user.click(confirm())
+		await dialog.findByText(pageMessageOf("WITHDRAW_REVERTED", FIXTURE_PAGE))
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
 		included = true
 		const notice = within(await screen.findByTestId("landed-notice", undefined, { timeout: 5_000 }))
 		notice.getByText(
-			/^Your unshield of 5\.123456 USDC read as reverted, but a later block carried it: it landed\. The balances here include it\. Nothing needs sending again: the amount went to your public balance\.$/,
+			/^Your withdrawal of 5\.123456 USDC read as reverted, but a later block carried it: it landed\. The balances here include it\. Nothing needs sending again: collect it on Ethereum from Exits once its epoch is proven\.$/,
 		)
 		await app.user.click(notice.getByRole("button", { name: "Dismiss" }))
 		expect(screen.queryByTestId("landed-notice")).toBeNull()
 	})
 
-	test("an unshield retried after its revert is final, reverting again, ends as sent once the retry is read included", async () => {
+	test("a label's withdrawal retried after its revert is final, reverting again, ends as sent once the retry is read included", async () => {
 		const hashes: Hex[] = ["0x01", "0x02"]
 		let included = false
 		const app = renderApp({
@@ -1204,7 +1184,7 @@ describe("the action dialogs", () => {
 				clock: { ...s.clock, aztecFinalized: async () => 40 },
 				aztec: {
 					...s.aztec,
-					unshield: async (_from, _a, on) => {
+					exitPrivate: async (_from, _a, on) => {
 						on.handoff()
 						on.sent?.()
 						return { txHash: hashes.shift() ?? "0x03", status: "reverted", block: 40 }
@@ -1223,16 +1203,14 @@ describe("the action dialogs", () => {
 		})
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
-		const dialog = await openDialog(app, LABELS.active, "Unshield")
-		await app.user.type(dialog.getByLabelText(/Amount/), "5")
-		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
-		await dialog.findByText(pageMessageOf("UNSHIELD_REVERTED", FIXTURE_PAGE))
+		const { dialog, confirm } = await reviewExit(app)
+		await app.user.click(confirm())
+		await dialog.findByText(pageMessageOf("WITHDRAW_REVERTED", FIXTURE_PAGE))
 		// The first revert reads final, which ends the wait it started.
-		const sendFromRow = () => labelRow(LABELS.active).getByRole("button", { name: "Send from this label", hidden: true })
-		await waitFor(() => expect(disabled(sendFromRow())).toBe(false))
-		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
+		await waitFor(() => expect(disabled(confirm())).toBe(false))
+		await app.user.click(confirm())
 		await waitFor(() => expect(hashes).toEqual([]))
-		await dialog.findByText(pageMessageOf("UNSHIELD_REVERTED", FIXTURE_PAGE))
+		await dialog.findByText(pageMessageOf("WITHDRAW_REVERTED", FIXTURE_PAGE))
 		included = true
 		await waitFor(() => expect(screen.getByTestId("action-dialog").dataset.state).toBe("done"))
 	})
@@ -1282,21 +1260,22 @@ describe("the action dialogs", () => {
 	})
 })
 
-const SHIELDED_HERE = "Shielded. It shows under Public notes."
-const SHIELDED_THERE = "Shielded. The recipient sees it under Public notes."
-
-describe("the shield dialog", () => {
-	const openShield = async (app: ReturnType<typeof renderApp>) => {
-		const shield = () => within(screen.getByTestId("public-row")).getByRole("button", { name: "Shield" })
-		await waitFor(() => expect(disabled(shield())).toBe(false))
-		await app.user.click(shield())
+describe("the label's send dialog", () => {
+	const openSend = async (app: ReturnType<typeof renderApp>) => {
+		const send = () => labelRow(LABELS.active).getByRole("button", { name: "Send from this label" })
+		await waitFor(() => expect(disabled(send())).toBe(false))
+		await app.user.click(send())
 		return within(await screen.findByTestId("action-dialog"))
+	}
+	const fill = async (app: ReturnType<typeof renderApp>, dialog: ReturnType<typeof within>) => {
+		await app.user.type(dialog.getByLabelText(/Amount/), "5")
+		await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
 	}
 
 	test("a dialog opened under one connection does not come back under the next, even for the same account", async () => {
 		const app = renderApp()
 		await connectAztec(app.user)
-		await openShield(app)
+		await openSend(app)
 		act(() => app.control.disconnectAztec())
 		await waitFor(() => expect(screen.queryByTestId("action-dialog")).toBeNull())
 		await connectAztec(app.user)
@@ -1305,7 +1284,7 @@ describe("the shield dialog", () => {
 		expect(app.control.state().sent.aztec).toBe(0)
 	})
 
-	test("a shield whose connection ends while it waits to send sends nothing", async () => {
+	test("a send whose connection ends while it waits to send sends nothing", async () => {
 		let release = () => {}
 		let entered = false
 		const held = new Promise<void>((r) => {
@@ -1316,160 +1295,36 @@ describe("the shield dialog", () => {
 				...s,
 				aztec: {
 					...s.aztec,
-					shield: async (from, a, on) => {
+					transferPrivate: async (from, a, on) => {
 						entered = true
 						await held
-						return s.aztec.shield(from, a, on)
+						return s.aztec.transferPrivate(from, a, on)
 					},
 				},
 			}),
 		})
 		await connectAztec(app.user)
-		const dialog = await openShield(app)
-		await app.user.type(dialog.getByLabelText(/Amount/), "5")
-		await app.user.click(dialog.getByRole("button", { name: "Shield" }))
+		const dialog = await openSend(app)
+		await fill(app, dialog)
+		await app.user.click(dialog.getByRole("button", { name: "Send" }))
 		await waitFor(() => expect(entered).toBe(true))
 		act(() => app.control.disconnectAztec())
 		await act(async () => release())
 		expect(app.control.state().sent.aztec).toBe(0)
 	})
 
-	test("a shield still out closes another row's spend, pointing at the status line that names it", async () => {
-		const app = renderApp({ patch: (s) => ({ ...s, aztec: { ...s.aztec, shield: () => new Promise<never>(() => {}) } }) })
+	test("a send still out closes the panel's other spends, pointing at the status line that names it", async () => {
+		const app = renderApp({ patch: (s) => ({ ...s, aztec: { ...s.aztec, transferPrivate: () => new Promise<never>(() => {}) } }) })
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
-		const dialog = await openShield(app)
-		await app.user.type(dialog.getByLabelText(/Amount/), "5")
-		await app.user.click(dialog.getByRole("button", { name: "Shield" }))
+		const dialog = await openSend(app)
+		await fill(app, dialog)
+		await app.user.click(dialog.getByRole("button", { name: "Send" }))
 		// The open dialog hides the page behind it from the accessibility tree.
-		const send = labelRow(LABELS.active).getByRole("button", { name: "Send from this label", hidden: true })
-		await waitFor(() => expect(send.getAttribute("aria-describedby")).toBe(TX_STATUS_ID))
+		const withdraw = within(screen.getByTestId("labels-actions")).getByRole("button", { name: WITHDRAW, hidden: true })
+		await waitFor(() => expect(withdraw.getAttribute("aria-describedby")).toBe(TX_STATUS_ID))
 		expect(document.getElementById(TX_STATUS_ID)?.textContent).toMatch(
-			/^Shielding 5 USDC into a public note.*Other Aztec actions wait until it lands\.$/,
+			/^Sending 5 USDC privately.*Other Aztec actions wait until it lands\.$/,
 		)
-	})
-
-	test.each([
-		["this account, read", ACCOUNTS.aztec, ACCOUNTS.aztec2, false, SHIELDED_HERE],
-		["another account, read", ACCOUNTS.aztec2, ACCOUNTS.aztec, false, SHIELDED_THERE],
-		["this account, unread", ACCOUNTS.aztec, ACCOUNTS.aztec2, true, UNREAD],
-	] as const)(
-		"a shield to %s after a retry to the other recipient the wait refused says what it sent",
-		async (_, first, retry, unread, said) => {
-			let included = false
-			let unreadable = false
-			const app = renderApp({
-				poll: 50,
-				patch: (s) => ({
-					...s,
-					clock: { ...s.clock, aztecFinalized: async () => 40 },
-					aztec: {
-						...s.aztec,
-						balancesByLabel: async (owner) => {
-							if (unreadable) throw new Error("the wallet did not answer")
-							return s.aztec.balancesByLabel(owner)
-						},
-						shield: async (_from, _a, on) => {
-							on.handoff()
-							on.sent?.()
-							return { txHash: "0x01", status: "reverted", block: 40 }
-						},
-					},
-					receipts: receiptsReading(s, async () => (included ? { status: "success" } : { status: "pending" })),
-				}),
-			})
-			await connectAztec(app.user)
-			const dialog = await openShield(app)
-			const to = async (address: AztecAddress) => {
-				await app.user.clear(dialog.getByLabelText("To on Aztec"))
-				await app.user.type(dialog.getByLabelText("To on Aztec"), address)
-			}
-			await to(first)
-			await app.user.type(dialog.getByLabelText(/Amount/), "5")
-			await app.user.click(dialog.getByRole("button", { name: "Shield" }))
-			await dialog.findByText(messageOf("TX_REVERTED"))
-			await to(retry)
-			await app.user.click(dialog.getByRole("button", { name: "Shield" }))
-			await dialog.findByText(pageMessageOf("WAIT_FINALITY", FIXTURE_PAGE))
-			unreadable = unread
-			included = true
-			// A failed balance read is retried about a second later before a landing ends unread.
-			await dialog.findByText(said, undefined, { timeout: 5_000 })
-		},
-	)
-
-	test("a shield the public balance no longer covers is refused before the wallet is asked", async () => {
-		const app = renderApp()
-		await connectAztec(app.user)
-		const dialog = await openShield(app)
-		await app.user.type(dialog.getByLabelText(/Amount/), "15")
-		// Elsewhere, 10 of the 15 the dialog opened with leaves the public balance.
-		await act(() =>
-			app.source.aztec.shield(ACCOUNTS.aztec, { to: ACCOUNTS.aztec, amount: 10_000_000n }, { epoch: 0, handoff: () => {} }),
-		)
-		const sent = app.control.state().sent.aztec
-		await app.user.click(dialog.getByRole("button", { name: "Shield" }))
-		await dialog.findByText(messageOf("OVER_PUBLIC_BALANCE"))
-		expect(app.control.state().sent.aztec).toBe(sent)
-	})
-
-	test("a shield to this account lands among the public notes, never as a private label, and its Unshield moves part back to the public balance", async () => {
-		let release = () => {}
-		const held = new Promise<void>((r) => {
-			release = r
-		})
-		const calls: unknown[] = []
-		const app = renderApp({
-			patch: (s) => ({
-				...s,
-				aztec: {
-					...s.aztec,
-					unshieldPublicNotes: async (from, a, on) => {
-						calls.push([from, a])
-						await held
-						return s.aztec.unshieldPublicNotes(from, a, on)
-					},
-				},
-			}),
-		})
-		await connectAztec(app.user)
-		const labels = (await screen.findAllByTestId("label-row")).map((r) => r.dataset.label)
-		const notes = new Set((await screen.findAllByTestId("public-note-row")).map((r) => r.dataset.label))
-		const dialog = await openShield(app)
-		await app.user.type(dialog.getByLabelText(/Amount/), "5")
-		await app.user.click(dialog.getByRole("button", { name: "Shield" }))
-		await dialog.findByText(SHIELDED_HERE)
-		await app.user.click(dialog.getByRole("button", { name: "Close" }))
-		const label = await waitFor(() => {
-			const born = screen.getAllByTestId("public-note-row").find((r) => !notes.has(r.dataset.label))
-			expect(born).toBeDefined()
-			return BigInt(born?.dataset.label ?? "")
-		})
-		// The bot still admits its label, which opens no private spend: it never becomes a label row.
-		act(() => app.control.approveBirths())
-		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
-		await waitFor(() => labelRow(LABELS.active).getByText("Enabled"))
-		expect(screen.getAllByTestId("label-row").map((r) => r.dataset.label)).toEqual(labels)
-
-		await app.user.click(publicNoteRow(label).getByRole("button", { name: "Unshield" }))
-		const unshield = within(await screen.findByTestId("action-dialog"))
-		unshield.getByRole("heading", { name: "Unshield public notes" })
-		await app.user.type(unshield.getByLabelText(/Amount/), "3")
-		await app.user.click(unshield.getByRole("button", { name: "Unshield" }))
-		await waitFor(() => expect(calls).toEqual([[ACCOUNTS.aztec, { amount: 3_000_000n, label }]]))
-		// The page behind the open dialog is hidden from the accessibility tree.
-		const page = screen.getByTestId("connect-panel")
-		expect([within(page).getByTestId("public-row").textContent, publicNoteRow(label).getByText("−3 pending")]).toEqual([
-			expect.stringContaining("+3 pending"),
-			expect.anything(),
-		])
-		await act(async () => release())
-		await unshield.findByText(
-			"Unshielded. The amount is in your public balance on Aztec, where you can shield it again or pay a request with it.",
-		)
-		await app.user.click(unshield.getByRole("button", { name: "Close" }))
-		await waitFor(() => expect(within(screen.getByTestId("public-row")).getByText("13")).toBeDefined())
-		publicNoteRow(label).getByText("2")
-		expect(screen.queryByText(/pending$/)).toBeNull()
 	})
 })

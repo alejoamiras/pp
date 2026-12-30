@@ -167,9 +167,9 @@ describe("view models", () => {
 			"The wallet declined the claim. Claim again when you are ready.",
 		])
 		// A refusal whose sentence depends on the page names only what the page offers.
-		const waiting: Notice[] = [{ kind: "refused", code: "WAIT_FINALITY" }]
+		const waiting: Notice[] = [{ kind: "refused", code: "TX_DROPPED" }]
 		for (const page of [FIXTURE_PAGE, BARE_PAGE])
-			expect(bridgeView({ ...initialBridge, notices: waiting }, page).log).toEqual([pageMessageOf("WAIT_FINALITY", page)])
-		expect(pageMessageOf("WAIT_FINALITY", BARE_PAGE)).not.toBe(pageMessageOf("WAIT_FINALITY", FIXTURE_PAGE))
+			expect(bridgeView({ ...initialBridge, notices: waiting }, page).log).toEqual([pageMessageOf("TX_DROPPED", page)])
+		expect(pageMessageOf("TX_DROPPED", BARE_PAGE)).not.toBe(pageMessageOf("TX_DROPPED", FIXTURE_PAGE))
 	})
 })

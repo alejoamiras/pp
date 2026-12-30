@@ -19,7 +19,6 @@ import {
 	LabelWithdrawWarning,
 	OwnerWarning,
 	PayeeField,
-	PublicWithdrawWarning,
 	EXIT_WINDOW_LINE,
 	SPEND_WINDOW_MIN,
 	SpendCapNote,
@@ -42,7 +41,6 @@ const COLLECT_FINAL =
 export const PAYER_RULE =
 	"not your pool owner's, and not one that sent a bridge in. Collecting from either links it to this payee in public."
 const COLLECT_PAYER = `Collecting it on Ethereum later takes a funded Ethereum account to pay the gas: ${PAYER_RULE}`
-const BALANCE_PUBLIC = "Public: your Aztec account, the payee and the amount."
 export const PRIVATE_PUBLIC =
 	"Public: the payee and the amount. This transaction does not name your Aztec account, but the amount and the timing can still link it to you."
 
@@ -84,8 +82,8 @@ export function SealedExitNotes({ tickets = 1 }: { tickets?: number }) {
 interface ReviewProps {
 	payee: Address
 	amount: bigint
-	/** The label the amount leaves from, `null` for the public balance. */
-	label: bigint | null
+	/** The label the amount leaves from. */
+	label: bigint
 	/** Whether the exit shows the label on Ethereum, which tags the confirm public. */
 	labelPublic: boolean
 	/** What the exit makes public, when the dialog does not already say it. */
@@ -99,13 +97,12 @@ interface ReviewProps {
 	onConfirm(): void
 }
 
-/** What an exit carries: no label fact for the public balance, which has none. */
 function useExitFacts() {
 	const facts = useFactsOf()
-	return ({ payee, amount }: Reviewed, label: bigint | null): Fact[] => [
+	return ({ payee, amount }: Reviewed, label: bigint): Fact[] => [
 		{ key: "payee", term: "Payee on Ethereum", value: payee, mono: true },
 		facts.amount(amount),
-		...(label === null ? [] : [facts.label(label)]),
+		facts.label(label),
 	]
 }
 
@@ -204,7 +201,7 @@ export function RagequitDialog({ account, balance, onClose }: LabelProps) {
 			action: "ragequit",
 			summary: exitFacts(r, at.label),
 			amount: value,
-			changes: changesOf("ragequit", value, at),
+			changes: changesOf(value, at),
 		} as const
 		await act.send(request, async (guard) => {
 			if (ragequitChunks(await aztec.notesByLabel(account, balance.label), value).length !== 1)
@@ -229,7 +226,6 @@ export function RagequitDialog({ account, balance, onClose }: LabelProps) {
 				{RAGEQUIT_PUBLIC}
 			</Callout>
 			<SignerStop />
-			<PublicWithdrawWarning account={account} />
 			<LabelWithdrawWarning />
 			<HeldElsewhereWarning account={account} />
 			{review ? (
@@ -274,75 +270,6 @@ export function RagequitDialog({ account, balance, onClose }: LabelProps) {
 	)
 }
 
-/** Leaves the public balance to Ethereum; no label is shown there. The send stays bound to the Aztec connection the confirm was made in. */
-export function WithdrawDialog({ account, amount: available, onClose }: { account: AztecAddress; amount: bigint; onClose(): void }) {
-	const { source, aztec, live, addPayee } = useApp()
-	const amount = useAmount(available)
-	const payee = usePayee()
-	const [review, setReview] = useState<Reviewed | null>(null)
-	const act = useAction(account)
-	const exitFacts = useExitFacts()
-	const closed = useSendClosed(account)("exitPublic")
-	const confirm = async (a: Reviewed) => {
-		const on = bound(live, account, act)
-		if (!on) return
-		const request = {
-			action: "exitPublic",
-			summary: exitFacts(a, null),
-			amount: a.amount,
-			changes: changesOf("exitPublic", a.amount),
-		} as const
-		await act.send(request, (guard) =>
-			aztec.exitPublic(
-				account,
-				a,
-				listedAt(guard, on, () => addPayee(a.payee)),
-			),
-		)
-	}
-	return (
-		<ActionShell
-			title="Withdraw to Ethereum"
-			description="Leaves your public balance to Ethereum. It carries no label, so none is shown there."
-			action="withdraw"
-			state={act.state}
-			onClose={onClose}
-			done={exitDone(source.deployment)}
-		>
-			<HeldElsewhereWarning account={account} />
-			{review ? (
-				<ExitReview
-					payee={review.payee}
-					amount={review.amount}
-					label={null}
-					labelPublic={false}
-					exposes={BALANCE_PUBLIC}
-					confirm="Withdraw to Ethereum"
-					closed={closed}
-					onBack={() => {
-						act.stop()
-						setReview(null)
-					}}
-					onConfirm={() => void confirm(review)}
-				/>
-			) : (
-				<>
-					<AmountField field={amount} />
-					<PayeeField field={payee} />
-					<ActionButton
-						variant="primary"
-						disabledReason={closed}
-						prompt={amount.prompt ?? payee.prompt}
-						onClick={() => setReview(reviewed(payee.payee, amount.amount))}
-					>
-						Review
-					</ActionButton>
-				</>
-			)}
-		</ActionShell>
-	)
-}
-
 export function LabelExitDialog({ account, balance, onClose }: LabelProps) {
 	const { source, aztec, live, addPayee } = useApp()
 	const spend = useSpendCap(account, balance)
@@ -363,7 +290,7 @@ export function LabelExitDialog({ account, balance, onClose }: LabelProps) {
 			action: "exitPrivate",
 			summary: exitFacts(r, a.label),
 			amount: a.amount,
-			changes: changesOf("exitPrivate", a.amount, a),
+			changes: changesOf(a.amount, a),
 		} as const
 		await act.send(request, (guard) =>
 			aztec.exitPrivate(
@@ -383,7 +310,6 @@ export function LabelExitDialog({ account, balance, onClose }: LabelProps) {
 			done={exitDone(source.deployment)}
 		>
 			<SignerStop />
-			<PublicWithdrawWarning account={account} />
 			<HeldElsewhereWarning account={account} />
 			{review ? (
 				<ExitReview

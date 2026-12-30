@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react"
 import { type Address, type Hex, isAddressEqual } from "viem"
 import { type App, useApp, usePageMessage, useSignerVerdict } from "../../app/context"
 import { useLive } from "../../app/live"
-import { type NoteSet, useLabelNotes } from "../../app/queries"
+import { useLabelNotes } from "../../app/queries"
 import { spendCap } from "../../data/chunks"
 import {
 	type AspRecordFacts,
@@ -21,9 +21,9 @@ import {
 import { accountName, type AztecConnection } from "../../data/wallet/types"
 import { inputPrompt, isAztecPoint, parseAmount, parseAztecAddress, parsePayee } from "../../data/parse"
 import { bindAztecSend } from "../../data/sends"
-import type { AztecSendHooks, Deployment, LabelBalance, Sent } from "../../data/ports"
+import type { AztecSendHooks, LabelBalance, Sent } from "../../data/ports"
 import type { SeedHold } from "../../data/source"
-import { type AztecAction, offersExits, pageOffers, sendNeedsSpendWallet } from "../../data/capabilities"
+import { type AztecAction, pageOffers, sendNeedsSpendWallet } from "../../data/capabilities"
 import type { AztecAddress } from "../../data/stack-types"
 import { type Change, LIST_WAIT_COPY, STAGE_COPY, type Stage } from "../../data/pending"
 import { type TxAction, type TxOutcome, UNCONFIRMED } from "../../data/tx"
@@ -232,13 +232,13 @@ export function bound(live: App["live"], account: AztecAddress, act: { fail(code
 }
 
 /**
- * The most one spend of `balance`'s label can move (`spendCap`), from the label's notes in `set`: `max` for the
+ * The most one spend of `balance`'s label can move (`spendCap`), from the label's notes: `max` for the
  * form, never above the balance, which is read apart and can lag the notes; `cap` is null until they
  * are read, and `blocked` says why the spend waits meanwhile. The port checks again before the handoff.
  */
-export function useSpendCap(account: AztecAddress, balance: LabelBalance, set: NoteSet = "private") {
+export function useSpendCap(account: AztecAddress, balance: LabelBalance) {
 	const { aztec } = useApp()
-	const notes = useLabelNotes(aztec, account, balance.label, set)
+	const notes = useLabelNotes(aztec, account, balance.label)
 	const cap = notes.data ? spendCap(notes.data) : null
 	const short = cap !== null && cap < balance.balance
 	const blocked = notes.isError ? "We could not read this label's notes." : cap === null ? "Reading this label's notes…" : null
@@ -282,23 +282,13 @@ export function AmountField({ field, label = "Amount" }: { field: ReturnType<typ
 }
 
 /** The connection's other accounts as one-tap recipients; nothing when it has no other. */
-export function OwnAccounts({
-	from,
-	chosen,
-	onPick,
-	legend = "Or send to one of your other accounts:",
-}: {
-	from: AztecAddress
-	chosen: AztecAddress | null
-	onPick(a: AztecAddress): void
-	legend?: string
-}) {
+export function OwnAccounts({ from, chosen, onPick }: { from: AztecAddress; chosen: AztecAddress | null; onPick(a: AztecAddress): void }) {
 	const { connection } = useApp()
 	const others = connection?.accounts.filter((a) => a !== from) ?? []
 	if (!connection || others.length === 0) return null
 	return (
 		<fieldset className="grid min-w-0 gap-1.5">
-			<legend className="text-meta text-ink-3">{legend}</legend>
+			<legend className="text-meta text-ink-3">Or send to one of your other accounts:</legend>
 			<div className="flex flex-wrap gap-1.5">
 				{others.map((a) => (
 					<button
@@ -319,8 +309,8 @@ export function OwnAccounts({
 }
 
 /** A recipient typed or picked, checked on the curve: an address off it can receive no notes. */
-export function useRecipient(initial = "") {
-	const [to, setTo] = useState(initial)
+export function useRecipient() {
+	const [to, setTo] = useState("")
 	const typed = parseAztecAddress(to)
 	const recipient = typed !== null && isAztecPoint(typed) ? typed : null
 	const error = to === "" || recipient ? undefined : typed === null ? RECIPIENT_MESSAGE : messageOf("RECIPIENT_INVALID")
@@ -363,18 +353,6 @@ export function OwnerWarning({ payee }: { payee: Address }) {
 	)
 }
 
-/** Warns, never refuses: a public withdrawal from `account` that reverted can still land, to the payee it named. */
-export function PublicWithdrawWarning({ account }: { account: AztecAddress }) {
-	const { tx } = useApp()
-	if (tx.reverting("exitPublic", account) !== "WAIT_PUBLIC_WITHDRAW") return null
-	return (
-		<Callout tone="attn" title="Your last withdrawal from your public balance may still land">
-			It read as reverted, but another block can carry it until its block is finalized. Withdrawing to the same address from a label
-			now could pay it twice.
-		</Callout>
-	)
-}
-
 /**
  * Warns, never refuses: a send from another account on this page may still land, and switching accounts does not show
  * it failed. Shown in every dialog that pays someone, before its confirm.
@@ -402,8 +380,7 @@ export const heldNames = (connection: Pick<AztecConnection, "accounts" | "aliase
 /** Warns, never refuses: a withdrawal from a label that reverted on this page, from any account, can still land. */
 export function LabelWithdrawWarning() {
 	const { tx } = useApp()
-	// No account, so only the page-wide hold that a private exit's revert puts on a public exit answers.
-	if (tx.reverting("exitPublic", null) !== "WAIT_LABEL_WITHDRAW") return null
+	if (tx.reverting("exitPrivate") !== "WAIT_REVERTED") return null
 	return (
 		<Callout tone="attn" title="A withdrawal from a label may still land">
 			It read as reverted, but another block can carry it until its block is finalized or its deadline has passed. Leaving to the same
@@ -424,8 +401,8 @@ interface ShellProps {
 	action: string
 	state: ActionState
 	onClose(): void
-	/** What happened, in the page's words, after a success; from what the landed attempt sent when that matters. */
-	done: string | ((landed: Landed) => string)
+	/** What happened, in the page's words, after a success. */
+	done: string
 	/** After a success whose balances were not read in time; a send that moves no balance says `done` again. */
 	unread?: string
 	/** Below the success, for what the landed send leads to. */
@@ -547,7 +524,7 @@ export function ActionShell({ title, description, action, state, onClose, done, 
 			{state.kind === "done" ? (
 				<>
 					<Callout tone="ok" title="Sent" role="status">
-						{state.read ? (typeof done === "string" ? done : done(state.landed)) : unread}
+						{state.read ? done : unread}
 					</Callout>
 					<Facts facts={state.landed.request.summary} />
 					{after?.(state.landed)}
@@ -564,9 +541,3 @@ export function ActionShell({ title, description, action, state, onClose, done, 
 		</Modal>
 	)
 }
-
-/** What a landed unshield says next: withdraw from the public balance, or, where the build refuses that, what is left. */
-export const unshieldDone = (d: Pick<Deployment, "checkedHub" | "noExitCosigner">): string =>
-	offersExits(d)
-		? "Unshielded. The amount is in your public balance; withdraw it to Ethereum from there."
-		: "Unshielded. The amount is in your public balance on Aztec, where you can shield it again or pay a request with it."

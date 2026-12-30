@@ -2,7 +2,7 @@
  * The stack behind `#data`: the deployment and endpoints from the build's stack target, the asset's
  * pinned decimals and symbol as the factory's registration confirms them, Ethereum through the page's injected wallet, chain time from both chains, the owner's session over
  * pool-client and the bridge client, the token's views, its checked spends and the ragequit through
- * the connected Aztec wallet, payment requests through it and the node, exit tickets over the bridge
+ * the connected Aztec wallet, exit tickets over the bridge
  * client, and the allow list from the registry's record and the bot's snapshots, checked in a worker.
  *
  * Everything that carries aztec.js, the contract artifacts, the bridge client or the allow list's
@@ -16,7 +16,7 @@ import { claimsPublishS1, exitsCosigned, target } from "../../target"
 import { stageManifest } from "../capabilities"
 import { importChunk, loadOnce } from "../lazy"
 import { parseAztecAddress } from "../parse"
-import type { AllowListPort, AztecPort, Deployment, ExitPort, ReceiptPort, SessionPort } from "../ports"
+import type { AllowListPort, AztecPort, Deployment, ExitPort, SessionPort } from "../ports"
 import { MAX_EXIT_LABELS_PER_TX } from "../chunks"
 import { checkedBatch, MAX_SEALED_EXIT_LABELS } from "../send-plan"
 import { watchRelay } from "../signer-verdict"
@@ -58,7 +58,7 @@ const deployment: Omit<Deployment, "decimals" | "symbol"> = {
 	...(CHECKED_HUB ? { checkedHub: CHECKED_HUB } : {}),
 	...(exitsCosigned ? {} : { noExitCosigner: true }),
 }
-/** The ASP root registry: its record for the allow list, its birth intake for shields, openings and payments. */
+/** The ASP root registry: its record for the allow list. */
 const registry = aztecAddress(manifest.bridge.registry, "bridge.registry")
 
 /** The TEE pair the hub must hold: the manifest's where the page seals claims' S1s; on every other build, none. */
@@ -125,7 +125,7 @@ const loadSessions = loadOnce(
 
 type ExitSide = {
 	exits: Pick<AztecPort, "ragequit"> & ExitPort
-	withdraw: Pick<AztecPort, "exitPublic" | "exitPrivate" | "exitPrivateBatch">
+	withdraw: Pick<AztecPort, "exitPrivate" | "exitPrivateBatch">
 }
 /** Set once the exits load, so forgetting before then loads nothing. */
 let loadedExits: ExitPort | null = null
@@ -150,7 +150,6 @@ const loadExits = loadOnce(
 					sponsoredFpc: deployment.sponsoredFpc,
 					client,
 					notes,
-					publicBalance: (owner) => side.port.publicBalance(owner),
 				}),
 			}
 		}),
@@ -248,7 +247,7 @@ function screenedDeps(side: Awaited<ReturnType<typeof loadAztec>>, sealer: Scree
 	}
 }
 
-type SendSide = Pick<AztecPort, "transferPrivate" | "transferBatch" | "unshield" | "unshieldBatch" | "shield" | "unshieldPublicNotes">
+type SendSide = Pick<AztecPort, "transferPrivate" | "transferBatch">
 const loadSends = loadOnce(
 	(): Promise<SendSide> =>
 		Promise.all([importChunk(import("./token-sends")), loadAztec()]).then(([m, side]) =>
@@ -257,38 +256,9 @@ const loadSends = loadOnce(
 				allowList,
 				sponsoredFpc: deployment.sponsoredFpc,
 				notes: (owner, label) => side.port.notesByLabel(owner, label),
-				publicNotes: (owner, label) => side.port.publicNoteValues(owner, label),
-				publicBalance: (owner) => side.port.publicBalance(owner),
-				registry,
 			}),
 		),
 )
-
-type RequestSide = Pick<AztecPort, "openRequest" | "payRequest" | "requestCodes"> &
-	Pick<ReceiptPort, "requestStatus" | "forgetRequestStatuses">
-/** Set once the requests load, so forgetting their statuses before then loads nothing. */
-let loadedRequests: RequestSide | null = null
-let requestForgets = 0
-const loadRequests = loadOnce(
-	(): Promise<RequestSide> =>
-		Promise.all([importChunk(import("./requests")), loadAztec()]).then(([m, side]) => {
-			loadedRequests = m.stackRequests({
-				aztec: side.deps,
-				sponsoredFpc: deployment.sponsoredFpc,
-				publicBalance: (owner) => side.port.publicBalance(owner),
-				registry,
-			})
-			return loadedRequests
-		}),
-)
-/** As `exitRead`, for a listing or status read of the requests. */
-async function requestRead<T>(read: (r: RequestSide) => Promise<T>): Promise<T> {
-	const at = requestForgets
-	const requests = await loadRequests()
-	const started = read(requests)
-	if (at !== requestForgets) requests.forgetRequestStatuses()
-	return started
-}
 
 const sessions: SessionPort = {
 	open: async (a) => (await loadSessions()).open(a),
@@ -298,7 +268,6 @@ const sessions: SessionPort = {
 const aztec: AztecPort = {
 	balancesByLabel: async (owner, read) => (await loadAztec()).port.balancesByLabel(owner, read),
 	notesByLabel: async (owner, label) => (await loadAztec()).port.notesByLabel(owner, label),
-	publicBalance: async (owner) => (await loadAztec()).port.publicBalance(owner),
 	transferPrivate: async (from, a, on) =>
 		claimsPublishS1 ? (await loadSealedSend()).transferPrivate(from, a, on) : (await loadSends()).transferPrivate(from, a, on),
 	// Copied before the chunk loads, so a caller's change to its rows meanwhile reaches neither the checks nor the payload.
@@ -308,16 +277,8 @@ const aztec: AztecPort = {
 			? (await loadSealedSend()).transferBatch(from, { to, sends: rows }, on)
 			: (await loadSends()).transferBatch(from, { to, sends: rows }, on)
 	},
-	unshield: async (from, a, on) => (await loadSends()).unshield(from, a, on),
-	// As `transferBatch`: copied before the chunk loads.
-	unshieldBatch: async (from, { sends }, on) => {
-		const rows = checkedBatch(sends, MAX_EXIT_LABELS_PER_TX)
-		return (await loadSends()).unshieldBatch(from, { sends: rows }, on)
-	},
-	shield: async (from, a, on) => (await loadSends()).shield(from, a, on),
 	ragequit: async (from, a, on) =>
 		claimsPublishS1 ? (await loadSealedRagequit()).ragequit(from, a, on) : (await loadExits()).exits.ragequit(from, a, on),
-	exitPublic: async (from, a, on) => (await loadExits()).withdraw.exitPublic(from, a, on),
 	exitPrivate: async (from, a, on) =>
 		claimsPublishS1 ? (await loadSealedExit()).exitPrivate(from, a, on) : (await loadExits()).withdraw.exitPrivate(from, a, on),
 	// As `transferBatch`: copied before the chunk loads, and as many labels as the route's one transaction takes.
@@ -327,12 +288,6 @@ const aztec: AztecPort = {
 			? (await loadSealedExit()).exitPrivateBatch(from, { payee, sends: rows }, on)
 			: (await loadExits()).withdraw.exitPrivateBatch(from, { payee, sends: rows }, on)
 	},
-	openRequest: async (from, on) => (await loadRequests()).openRequest(from, on),
-	payRequest: async (from, a, on) => (await loadRequests()).payRequest(from, a, on),
-	requestCodes: (owner) => requestRead((r) => r.requestCodes(owner)),
-	publicNotesByLabel: async (owner, read) => (await loadAztec()).port.publicNotesByLabel(owner, read),
-	publicNoteValues: async (owner, label) => (await loadAztec()).port.publicNoteValues(owner, label),
-	unshieldPublicNotes: async (from, a, on) => (await loadSends()).unshieldPublicNotes(from, a, on),
 }
 /**
  * `read` on the loaded exits. A read asked for before a `forget` it reaches the exits after is
@@ -408,11 +363,6 @@ const ports: Omit<DataSource, "deployment"> = {
 	receipts: {
 		aztec: async (txHash) => (await aztecChunk()).readReceipt((await loadAztec()).deps.node, txHash),
 		aztecRevertView: async (txHash, blockHash) => (await aztecChunk()).readRevertView(target.nodeUrl, txHash, blockHash),
-		requestStatus: (commitment) => requestRead((r) => r.requestStatus(commitment)),
-		forgetRequestStatuses: () => {
-			requestForgets++
-			loadedRequests?.forgetRequestStatuses()
-		},
 	},
 	timer: browserTimer,
 	walletWaits: waits,

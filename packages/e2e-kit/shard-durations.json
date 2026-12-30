@@ -15,22 +15,6 @@
 		"tests": 1,
 		"seconds": 57
 	},
-	"request.spec.ts": {
-		"tests": 1,
-		"seconds": 84
-	},
-	"shield.spec.ts": {
-		"tests": 1,
-		"seconds": 92
-	},
-	"unshield.spec.ts": {
-		"tests": 1,
-		"seconds": 55
-	},
-	"withdraw-public.spec.ts": {
-		"tests": 1,
-		"seconds": 59
-	},
 	"withdraw.spec.ts": {
 		"tests": 1,
 		"seconds": 54

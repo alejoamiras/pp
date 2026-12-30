@@ -18,8 +18,8 @@ export interface Series {
 	summary: readonly Fact[]
 }
 
-/** The actions a series runs: a send, or a one-amount unshield or private exit. */
-export type SeriesAction = Extract<TxAction, "transferPrivate" | "unshield" | "exitPrivate">
+/** The actions a series runs: a send, or a one-amount private exit. */
+type SeriesAction = Extract<TxAction, "transferPrivate" | "exitPrivate">
 
 /** `since`: when the current step started, for its elapsed time. */
 export type SeriesState =

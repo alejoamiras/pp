@@ -22,7 +22,7 @@ const USDC = 1_000_000n
 /** The seeded approved note (100 under `LABELS.bridgeable`), and the ones a test adds beside it. */
 const [A, B, C, D, E] = [0x1001n, 0x2001n, 0x2002n, 0x2003n, 0x2004n]
 const B60 = { commitment: B, label: LABELS.active, value: 60n * USDC }
-const C40 = { commitment: C, label: LABELS.shielded, value: 40n * USDC }
+const C40 = { commitment: C, label: LABELS.pending, value: 40n * USDC }
 
 /** A page store whose world also holds `extra`, every one approved. */
 function storeWith(...extra: { commitment: bigint; label: bigint; value: bigint }[]) {
@@ -169,7 +169,7 @@ describe("the main entry", () => {
 			expect(spends()).toEqual([
 				[A.toString(), labelHex(LABELS.bridgeable), "100 USDC", "The whole note"],
 				[B.toString(), labelHex(LABELS.active), "60 USDC", "The whole note"],
-				[C.toString(), labelHex(LABELS.shielded), "40 USDC", "The whole note"],
+				[C.toString(), labelHex(LABELS.pending), "40 USDC", "The whole note"],
 				[E.toString(), labelHex(LABELS.active), "5 USDC", "15 USDC stays in the pool under this label"],
 			]),
 		)

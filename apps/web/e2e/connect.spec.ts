@@ -8,7 +8,6 @@
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { expect, test } from "@pp/e2e-kit/fixtures/test.ts"
-import { messageOf } from "../src/data/errors"
 import { approvedNote, seededStack } from "./stack"
 import { chooseWallet, connectWallet, declineNextGrant, signInToPool, submitted, walletOption, watchPage } from "./support"
 
@@ -73,35 +72,27 @@ test("discovers both wallet profiles and connects the full one after its emoji c
 	await watch.clean()
 })
 
-// Fails if the page reads a grant it was not given: a declined contract scope must close the bridge and
-// every token action, with a reason, and a later full grant must lift exactly that refusal.
-test("a declined grant closes the bridge and token actions with a reason; granting again opens them", async ({ page, run, actor }) => {
+// Fails if the page reads a grant it was not given: a declined contract scope must close the bridge, with a
+// reason, and a later full grant must lift exactly that refusal.
+test("a declined grant closes the bridge with a reason; granting again opens it", async ({ page, run, actor }) => {
 	const watch = await watchPage(page)
 	const stack = run.mode === "stack"
 	const note = stack ? (await approvedNote((await seededStack(run)).pool)).commitment.toString() : FIXTURE_NOTE
 	await page.goto("/")
 	await signInToPool(page)
 	const bridge = page.locator(`[data-testid="note-row"][data-commitment="${note}"]`).getByRole("button", { name: "Bridge to Aztec" })
-	const publicRow = page.getByTestId("public-row")
-	const tokenActions = ["Shield", "Withdraw to Ethereum"].map((name) => publicRow.getByRole("button", { name, exact: true }))
 	const wallet = { profile: "plain", origin: run.testWalletOrigins.plain, account: actor.address } as const
 
 	const declined = await connectWallet(page, { ...wallet, whileVerifying: declineNextGrant })
 	await expect(page.getByTestId("connect-panel")).toContainText("Your balances are hidden from this page")
 	await expect(bridge).toBeDisabled()
 	await expect(bridge).toHaveAccessibleDescription("Your Aztec wallet did not allow claiming. Connect again and allow it.")
-	for (const action of tokenActions) {
-		await expect(action).toBeDisabled()
-		await expect(action).toHaveAccessibleDescription(messageOf("NOT_GRANTED"))
-	}
 	expect(await submitted(declined)).toEqual([])
 
 	await page.getByTestId("disconnect-button").click()
 	const granted = await connectWallet(page, wallet)
 	await expect(page.getByTestId("connect-panel")).toContainText("No private balance on this account yet")
 	await expect(bridge).toBeEnabled()
-	// The grant no longer closes them; the account's empty public balance is the reason now.
-	for (const action of tokenActions) await expect(action).toHaveAccessibleDescription("Your public balance is empty.")
 	expect(await submitted(granted)).toEqual([])
 	await watch.clean()
 })

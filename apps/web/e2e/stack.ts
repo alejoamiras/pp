@@ -7,11 +7,10 @@ import { readFileSync } from "node:fs"
 import { parseStackManifest, readRegistration, requireBlocks } from "@pp/bridge-core"
 import { fromWord } from "@pp/bridge-spec/aztec"
 import { type RunEnv, stackRun } from "@pp/e2e-kit/env.ts"
-import { readRootRecord } from "@pp/label-paths"
 import { openPoolClient, type PoolNoteView } from "@pp/pool-client"
 import { type Owner, owner, seedOf } from "@pp/bridge-core/stack-actors"
 import { anvilAccount, circuitsDir, derivationSignature } from "@pp/pool-client/testing"
-import { createPublicClient, http, parseAbi } from "viem"
+import { createPublicClient, http } from "viem"
 
 export async function seededStack(run: RunEnv) {
 	const stack = stackRun(run)
@@ -51,21 +50,6 @@ export async function ownPoolUser(s: Awaited<ReturnType<typeof seededStack>>, va
 		await new Promise((r) => setTimeout(r, 1_000))
 	}
 	return own
-}
-
-const ASP_ROOT = parseAbi(["function latestASPRoot() view returns (uint256)"])
-
-/**
- * Whether the registry's record carries the pool's association-set root on Ethereum now, which the
- * allow-list bot copies into it: once it does, every pool approval made so far has posted.
- */
-export async function poolRootPosted(s: Awaited<ReturnType<typeof seededStack>>): Promise<boolean> {
-	const l1 = createPublicClient({ transport: http(s.manifest.l1Rpc), ccipRead: false })
-	const [onL1, record] = await Promise.all([
-		l1.readContract({ address: s.manifest.pool.aspRegistry, abi: ASP_ROOT, functionName: "latestASPRoot" }),
-		readRootRecord({ aztecNode: s.manifest.aztecNode, registry: s.manifest.bridge.registry }),
-	])
-	return record.poolRoot === onL1
 }
 
 /** The seeded user's first approved note with value left; a bridged note's change counts. */

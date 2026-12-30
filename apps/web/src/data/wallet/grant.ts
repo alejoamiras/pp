@@ -26,8 +26,6 @@ const contractOfKey = (key: string) => key.split("|")[1] ?? ""
 interface Side {
 	contracts: AztecAddress[]
 	scopes: Set<string>
-	/** Contracts whose private events the side names under `data`. */
-	events: AztecAddress[]
 	wildcard: boolean
 }
 
@@ -42,16 +40,6 @@ function readContracts(cap: unknown, out: Side): void {
 	for (const entry of value.slice(0, MAX_CONTRACTS)) {
 		const address = parseAztecAddress(entry)
 		if (address !== null && !out.contracts.includes(address)) out.contracts.push(address)
-	}
-}
-
-function readEvents(cap: unknown, out: Side): void {
-	const value = fieldOf(fieldOf(cap, "privateEvents"), "contracts")
-	if (value === WILDCARD) out.wildcard = true
-	if (!Array.isArray(value)) return
-	for (const entry of value.slice(0, MAX_CONTRACTS)) {
-		const address = parseAztecAddress(entry)
-		if (address !== null && !out.events.includes(address)) out.events.push(address)
 	}
 }
 
@@ -73,13 +61,12 @@ function readScope(scope: unknown, bucket: ScopeBucket, out: Side): void {
 }
 
 function readSide(list: unknown): Side {
-	const out: Side = { contracts: [], scopes: new Set(), events: [], wildcard: false }
+	const out: Side = { contracts: [], scopes: new Set(), wildcard: false }
 	if (!Array.isArray(list)) return out
 	for (const cap of list) {
 		const type = fieldOf(cap, "type")
 		if (type === "contracts") readContracts(cap, out)
 		else if (type === "transaction") readScope(fieldOf(cap, "scope"), "transaction", out)
-		else if (type === "data") readEvents(cap, out)
 		else if (type === "simulation") {
 			readScope(fieldOf(fieldOf(cap, "transactions"), "scope"), "simulation.transactions", out)
 			readScope(fieldOf(fieldOf(cap, "utilities"), "scope"), "simulation.utilities", out)
@@ -139,15 +126,13 @@ export function grantedAliases(answer: unknown, accounts: readonly AztecAddress[
  * The request intersected with the answer. A requested contract is kept only when the answer lists it
  * with `canRegister: true` and returns every scope the request named on it; a scope on a contract the
  * request does not register (the fee contract) is kept on its own. Anything the request did not name
- * is ignored, and a `"*"` on either side (a contract, a function, `additionalScopes` or the contracts
- * whose events `data` reads) grants nothing at all. A requested contract's private events are granted
- * when the answer's `data` lists it; an answer without `data` refuses those reads alone.
+ * is ignored, and a `"*"` on either side (a contract, a function or `additionalScopes`) grants nothing at all.
  */
 export function parseGrant(request: unknown, answer: unknown): Grant {
 	const accounts = grantedAccounts(answer)
 	const asked = readSide(fieldOf(request, "capabilities"))
 	const given = readSide(fieldOf(answer, "granted"))
-	if (asked.wildcard || given.wildcard) return { accounts, contracts: [], scopes: new Set(), privateEvents: [] }
+	if (asked.wildcard || given.wildcard) return { accounts, contracts: [], scopes: new Set() }
 	const askedOn = (c: AztecAddress) => [...asked.scopes].filter((k) => contractOfKey(k) === c)
 	const contracts = asked.contracts.filter((c) => given.contracts.includes(c) && askedOn(c).every((k) => given.scopes.has(k)))
 	const scopes = new Set(
@@ -156,5 +141,5 @@ export function parseGrant(request: unknown, answer: unknown): Grant {
 			return given.scopes.has(k) && (contracts.includes(c) || !asked.contracts.includes(c))
 		}),
 	)
-	return { accounts, contracts, scopes, privateEvents: asked.events.filter((c) => given.events.includes(c)) }
+	return { accounts, contracts, scopes }
 }

@@ -123,39 +123,19 @@ test("the stack guard lets the SponsoredFPC artifact into the lazy session chunk
 
 const BB = "/repo/node_modules/.bun/@aztec-foundation+bb.js@6.0.0/node_modules/@aztec-foundation/bb.js/dest/browser/index.js"
 const SYNC = "/repo/node_modules/.bun/@aztec-labs+foundation@6.0.0/node_modules/@aztec-labs/foundation/dest/crypto/sync/index.js"
-const POSEIDON = "/repo/node_modules/.bun/@aztec-labs+foundation@6.0.0/node_modules/@aztec-labs/foundation/dest/crypto/poseidon/index.js"
 const NOTE_COMMITMENT = "/repo/packages/bridge-spec/src/note-commitment.ts"
 const BIRTH = "/repo/node_modules/@pp/bridge-spec/src/birth.ts"
 const SPEC_AZTEC = "/repo/packages/bridge-spec/src/aztec/da.ts"
-const REQUESTS = "/app/src/data/adapters/requests.ts"
 
-test("the stack guard keeps Barretenberg out of the page's first chunks and crypto/sync out of the request adapter's static imports", () => {
-	const none = new Map([[REQUESTS, []]])
+test("the stack guard keeps Barretenberg out of the page's first chunks", () => {
 	const specRoot = ["/repo/packages/bridge-spec/src/index.ts", "/repo/node_modules/@pp/bridge-spec/src/fields.ts"]
-	expect(barretenbergLeaks(chunks({ entry: specRoot, session: [BB, SYNC, NOTE_COMMITMENT], other: [BB] }), none, REQUESTS)).toEqual([])
+	expect(barretenbergLeaks(chunks({ entry: specRoot, session: [BB, SYNC, NOTE_COMMITMENT], other: [BB] }))).toEqual([])
 	for (const id of [BB, SYNC, NOTE_COMMITMENT, BIRTH, SPEC_AZTEC]) {
-		expect(barretenbergLeaks(chunks({ entry: [id] }), none, REQUESTS)).toEqual([`index.js holds ${id}`])
-		expect(barretenbergLeaks(chunks({ shared: [`\0${id}`] }), none, REQUESTS)).toEqual([`shared.js holds \0${id}`])
+		expect(barretenbergLeaks(chunks({ entry: [id] }))).toEqual([`index.js holds ${id}`])
+		expect(barretenbergLeaks(chunks({ shared: [`\0${id}`] }))).toEqual([`shared.js holds \0${id}`])
 	}
-	expect(barretenbergLeaks(chunks({ session: [SYNC] }, true), none, REQUESTS)).toEqual([`session.js holds ${SYNC}`])
-	expect(barretenbergLeaks(chunks({ entry: [`${NOTE_COMMITMENT}?x`] }), none, REQUESTS)).toEqual([`index.js holds ${NOTE_COMMITMENT}?x`])
-	const graph = (adapter: string[]) =>
-		new Map([
-			[REQUESTS, adapter],
-			[NOTE_COMMITMENT, [POSEIDON]],
-			[POSEIDON, [BB]],
-			[BIRTH, [SYNC]],
-		])
-	expect(barretenbergLeaks(chunks({}), graph([NOTE_COMMITMENT, BIRTH]), REQUESTS)).toEqual([`${REQUESTS} imports ${SYNC} statically`])
-	expect(barretenbergLeaks(chunks({}), graph([NOTE_COMMITMENT]), REQUESTS)).toEqual([])
-	expect(barretenbergLeaks(chunks({}), new Map(), REQUESTS)).toEqual([`${REQUESTS} is not in the module graph`])
-	const rawFirst = new Map([
-		[`${REQUESTS}?raw`, []],
-		[REQUESTS, [SYNC]],
-	])
-	expect(barretenbergLeaks(chunks({}), rawFirst, REQUESTS)).toEqual([`${REQUESTS} imports ${SYNC} statically`])
-	const rawOnly = new Map([[`${REQUESTS}?raw`, []]])
-	expect(barretenbergLeaks(chunks({}), rawOnly, REQUESTS)).toEqual([`${REQUESTS} is not in the module graph`])
+	expect(barretenbergLeaks(chunks({ session: [SYNC] }, true))).toEqual([`session.js holds ${SYNC}`])
+	expect(barretenbergLeaks(chunks({ entry: [`${NOTE_COMMITMENT}?x`] }))).toEqual([`index.js holds ${NOTE_COMMITMENT}?x`])
 })
 
 const ARTIFACT = resolveExportedAsset("@aztec-labs/noir-contracts.js", "artifacts/sponsored_fpc_contract-SponsoredFPC", {
@@ -193,7 +173,10 @@ async function guardedBuild(
 			mkdirSync(dirname(join(dir, path)), { recursive: true })
 			writeFileSync(join(dir, path), `${text}\n`)
 		}
-		for (const [path, target] of Object.entries(links)) symlinkSync(target, join(dir, path))
+		for (const [path, target] of Object.entries(links)) {
+			mkdirSync(dirname(join(dir, path)), { recursive: true })
+			symlinkSync(target, join(dir, path))
+		}
 		if (linked) symlinkSync(dir, root)
 		const guard = stackBuildGuard(root)
 		let workerBuilds = 0
@@ -213,14 +196,10 @@ async function guardedBuild(
 	}
 }
 
-/** `lazy` puts the artifact behind the session's dynamic import; the request adapter loads on demand either way. */
+/** `lazy` puts the artifact behind the session's dynamic import. */
 const sessionApp = (lazy: boolean) => ({
 	"src/data/adapters/session.ts": `import a from ${JSON.stringify(ARTIFACT)}\nexport const name = a.name`,
-	"src/data/adapters/requests.ts": 'export const name = "requests"',
-	"src/main.ts": [
-		lazy ? lazyImport("./data/adapters/session.ts") : `import a from ${JSON.stringify(ARTIFACT)}\nconsole.log(a.name)`,
-		lazyImport("./data/adapters/requests.ts"),
-	].join("\n"),
+	"src/main.ts": lazy ? lazyImport("./data/adapters/session.ts") : `import a from ${JSON.stringify(ARTIFACT)}\nconsole.log(a.name)`,
 })
 
 test("a real build fails when the page's entry imports the SponsoredFPC artifact, and passes when only the session does", async () => {
@@ -228,23 +207,6 @@ test("a real build fails when the page's entry imports the SponsoredFPC artifact
 		/build-time-only code:[\s\S]*index-[\w-]+\.js holds .*sponsored_fpc_contract-SponsoredFPC\.json/,
 	)
 	await expect(guardedBuild(sessionApp(true))).resolves.toBeUndefined()
-}, 60_000)
-
-/** A stand-in at the path the guard matches, imported by a request adapter the page loads on demand. */
-const requestsApp = (requests: string) => ({
-	"node_modules/@aztec-labs/foundation/dest/crypto/sync/index.js": "export const h = 1",
-	"src/data/adapters/requests.ts": requests,
-	"src/main.ts": lazyImport("./data/adapters/requests.ts"),
-})
-const SYNC_FROM_ADAPTER = JSON.stringify("../../../node_modules/@aztec-labs/foundation/dest/crypto/sync/index.js")
-
-test("a real build fails when the request adapter imports crypto/sync statically, and passes when it imports it on call", async () => {
-	await expect(guardedBuild(requestsApp(`import { h } from ${SYNC_FROM_ADAPTER}\nexport const name = h`))).rejects.toThrow(
-		/Barretenberg before it is needed:[\s\S]*requests\.ts imports .*crypto[\\/]sync[\\/]index\.js statically/,
-	)
-	await expect(
-		guardedBuild(requestsApp(`export const name = () => import(${SYNC_FROM_ADAPTER}).then((m) => m.h)`)),
-	).resolves.toBeUndefined()
 }, 60_000)
 
 /** Past Vite's 4 KB inline limit, so `new URL` copies the file as an asset. */
@@ -259,8 +221,7 @@ const workerApp = (main: string, files: Record<string, string>) => ({
 	"packages/pp-env/src/index.ts": 'export const env = "env"',
 	"src/data/fixtures/index.ts": 'export const fixture = "fixture"',
 	"src/data/fixtures/world.ts": LARGE,
-	"src/data/adapters/requests.ts": 'export const name = "requests"',
-	"src/main.ts": [main, lazyImport("./data/adapters/requests.ts")].join("\n"),
+	"src/main.ts": main,
 	...files,
 })
 const FIXTURE_IN_WORKER = 'import { fixture } from "./data/fixtures/index.ts"\nconsole.log(fixture)'
@@ -432,13 +393,10 @@ test("a stack build through a link to the app's directory reads every file where
 		await expect(guardedBuild(workerApp(WORKER, { "src/w.ts": FIXTURE_IN_WORKER }), linked)).rejects.toThrow(WORKER_REFUSED)
 		await expect(guardedBuild(workerApp(WORKER, copied), linked)).rejects.toThrow(/module .*fixtures[\\/]world\.ts/)
 		await expect(guardedBuild(sessionApp(true), linked)).resolves.toBeUndefined()
-		const early = requestsApp(`import { h } from ${SYNC_FROM_ADAPTER}\nexport const name = h`)
-		await expect(guardedBuild(early, linked)).rejects.toThrow(/Barretenberg before it is needed:[\s\S]*statically/)
 	}
 	const relinked = {
 		"fixtures-real/index.ts": 'export const fixture = "fixture"',
-		"src/data/adapters/requests.ts": 'export const name = "requests"',
-		"src/main.ts": [WORKER, lazyImport("./data/adapters/requests.ts")].join("\n"),
+		"src/main.ts": WORKER,
 		"src/w.ts": FIXTURE_IN_WORKER,
 	}
 	const links = { "src/data/fixtures": "../../fixtures-real" }
@@ -466,7 +424,6 @@ test("a stack build fails when a file copied beside the bundle (as from public/)
 		const guard = stackBuildGuard("/app").page
 		const ctx = {
 			getModuleIds: () => [join("/app", "src", "main.tsx")][Symbol.iterator](),
-			getModuleInfo: () => ({ importedIds: [] }),
 			error: (message: string): never => {
 				throw new Error(message)
 			},
@@ -528,7 +485,6 @@ test("a clean stack build passes the guard, which logs it, reads the directory t
 			const info = vi.fn()
 			const ctx = {
 				getModuleIds: () => ids[Symbol.iterator](),
-				getModuleInfo: () => ({ importedIds: [] }),
 				error: (message: string): never => {
 					throw new Error(message)
 				},
@@ -537,7 +493,7 @@ test("a clean stack build passes the guard, which logs it, reads the directory t
 			run(guard.generateBundle, ctx, {}, bundle)
 			return { info, write: (options: object) => run(guard.writeBundle, ctx, options, bundle) }
 		}
-		const clean = guarded([join("/app", "src", "main.tsx"), join("/app", "src", "data", "adapters", "requests.ts")])
+		const clean = guarded([join("/app", "src", "main.tsx")])
 		clean.write({})
 		expect(clean.info).toHaveBeenCalledWith(expect.stringContaining(GUARD_PASSED))
 		expect(() => clean.write({ dir: other })).toThrow("copied.txt names __ppFixtures")
@@ -761,12 +717,11 @@ interface Watching {
 test("a watch rebuild after a page-only edit passes both guards, though Vite reuses the worker it built the first time", async () => {
 	const dir = scratchDir("seal-watch")
 	let watcher: Watching | undefined
-	const page = `${CLIENT}\n${WORKER}\n${lazyImport("./data/adapters/requests.ts")}`
+	const page = `${CLIENT}\n${WORKER}`
 	try {
 		const app = {
 			"index.html": '<!doctype html><script type="module" src="/src/main.ts"></script>',
 			"seal/src/index.ts": 'export const label = "client"',
-			"src/data/adapters/requests.ts": 'export const name = "requests"',
 			"src/main.ts": page,
 			"src/w.ts": CLIENT,
 		}

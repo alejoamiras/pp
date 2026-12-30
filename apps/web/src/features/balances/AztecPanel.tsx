@@ -1,5 +1,5 @@
 import { useApp, usePageMessage } from "../../app/context"
-import { useAllowList, useAllowListProgress, useBalances, useBalancesCut, usePublicBalance } from "../../app/queries"
+import { useAllowList, useAllowListProgress, useBalances, useBalancesCut } from "../../app/queries"
 import type { AztecAddress } from "../../data/stack-types"
 import { listPost } from "../../data/list-post"
 import { accountName } from "../../data/wallet/types"
@@ -10,26 +10,15 @@ import { SignerStop } from "../bridge/SignerStop"
 import { AztecConnect } from "../connect/AztecConnect"
 import { type LabelAction, LabelRow, LabelRowSkeleton } from "./LabelRow"
 import { busyReasonId, ExpiredNotices, LandedNotices, TxStatus } from "./Pending"
-import { PublicNotes } from "./PublicNotes"
-import { type PublicAction, PublicRow } from "./PublicRow"
 import { ReadFailed } from "./ReadFailed"
-import { useLabelsReason, useRequestReason, useSendReason } from "./reasons"
-import { Requests } from "./Requests"
+import { useLabelsReason, useSendReason } from "./reasons"
 import { ShowMore } from "./ShowMore"
 
 /**
- * What an action is on, never what it can spend: its dialog reads that from the live balances. `send`,
- * `unshield-labels` and `exit-labels` pay from whichever labels they take; `request` opens a payment request to
- * the account; `unshield-public-notes` spends one label's public notes.
+ * What an action is on, never what it can spend: its dialog reads that from the live balances. `send` and
+ * `exit-labels` pay from whichever labels they take.
  */
-export type HomeAction =
-	| { kind: LabelAction; label: bigint }
-	| { kind: "unshield-public-notes"; label: bigint }
-	| { kind: PublicAction }
-	| { kind: "send" }
-	| { kind: "unshield-labels" }
-	| { kind: "exit-labels" }
-	| { kind: "request" }
+export type HomeAction = { kind: LabelAction; label: bigint } | { kind: "send" } | { kind: "exit-labels" }
 
 const CAP = "text-cap font-bold tracking-[0.06em] text-ink-3 uppercase"
 
@@ -157,14 +146,14 @@ function LabelsCut({ account }: { account: AztecAddress }) {
 			<p>
 				This account holds more labels than this page has read, so labels received later are missing from Notes and from the total.
 			</p>
-			<ShowMore list="balances" account={account} />
+			<ShowMore account={account} />
 		</Callout>
 	)
 }
 
 /**
- * The account's Send, Unshield and Withdraw to Ethereum, once it holds a label; which labels pay is each dialog's
- * to work out, by the labels' own rows' gates.
+ * The account's Send and Withdraw to Ethereum, once it holds a label; which labels pay is each dialog's to work out, by
+ * the labels' own rows' gates.
  */
 function LabelsButtons({ account, onAction }: { account: AztecAddress; onAction(a: HomeAction): void }) {
 	const { aztec, refusal } = useApp()
@@ -174,8 +163,7 @@ function LabelsButtons({ account, onAction }: { account: AztecAddress; onAction(
 	const balances = useBalances(aztec, account, !refused)
 	if (refused || !balances.data || balances.data.length === 0) return null
 	const reason = sendReason()
-	const unshield = labelsReason("unshield")
-	const exit = labelsReason("exitPrivate")
+	const exit = labelsReason()
 	return (
 		<div className="flex flex-wrap items-start gap-1.5" data-testid="labels-actions">
 			<ActionButton
@@ -186,32 +174,10 @@ function LabelsButtons({ account, onAction }: { account: AztecAddress; onAction(
 			>
 				Send
 			</ActionButton>
-			<ActionButton
-				disabledReason={unshield}
-				sharedReasonId={busyReasonId(unshield)}
-				onClick={() => onAction({ kind: "unshield-labels" })}
-			>
-				Unshield
-			</ActionButton>
 			<ActionButton disabledReason={exit} sharedReasonId={busyReasonId(exit)} onClick={() => onAction({ kind: "exit-labels" })}>
 				Withdraw to Ethereum
 			</ActionButton>
 		</div>
-	)
-}
-
-function RequestSection({ account, onAction }: { account: AztecAddress; onAction(a: HomeAction): void }) {
-	const reason = useRequestReason()()
-	return (
-		<>
-			<p className={CAP}>Requests</p>
-			<div>
-				<ActionButton disabledReason={reason} sharedReasonId={busyReasonId(reason)} onClick={() => onAction({ kind: "request" })}>
-					Request a payment
-				</ActionButton>
-			</div>
-			<Requests account={account} />
-		</>
 	)
 }
 
@@ -237,9 +203,7 @@ function PrivateTotal({ account }: { account: AztecAddress }) {
 }
 
 function Balances({ account, onAction }: { account: AztecAddress; onAction(a: HomeAction): void }) {
-	const { aztec, refusal, refresh, tx, eth } = useApp()
-	const pubRefused = refusal("publicBalance") !== null
-	const pub = usePublicBalance(aztec, account, !pubRefused)
+	const { refresh, tx, eth } = useApp()
 	// The one place a held send is read again: a hold ends only on a Refresh the user makes.
 	const reread = () => {
 		void tx.check()
@@ -264,14 +228,6 @@ function Balances({ account, onAction }: { account: AztecAddress; onAction(a: Ho
 			<Disclosure title="Notes" data-testid="notes">
 				<PrivateBalances account={account} onAction={onAction} />
 			</Disclosure>
-			<PublicNotes account={account} onUnshield={(label) => onAction({ kind: "unshield-public-notes", label })} />
-			<p className={CAP}>Public</p>
-			<PublicRow
-				amount={pubRefused ? undefined : pub.data}
-				readError={!pubRefused && pub.isError && pub.data === undefined ? pub.error : undefined}
-				onAction={(kind) => onAction({ kind })}
-			/>
-			<RequestSection account={account} onAction={onAction} />
 		</div>
 	)
 }

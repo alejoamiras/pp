@@ -23,29 +23,18 @@ function answer(edit: (caps: Cap[]) => Cap[] = (c) => c, asked: { capabilities: 
 }
 const without = (type: string) => (caps: Cap[]) => caps.filter((c) => c.type !== type)
 const allowed = (ans: unknown, action: AztecAction) => canDispatch(parseGrant(request, ans), action, "2b", T)
-const SENDS: AztecAction[] = ["claim", "ragequit", "transferPrivate", "transferLabels", "transferPair", "unshield", "unshieldPair"]
+const SENDS: AztecAction[] = ["claim", "ragequit", "transferPrivate", "transferLabels", "transferPair"]
 /** Each action, by what a deployment whose hub is checked answers for it. */
 const CHECKED_AS: Record<AztecAction, Refusal | null> = {
 	balances: null,
 	notes: null,
 	claim: null,
 	ragequit: null,
-	publicBalance: null,
 	transferPrivate: null,
 	transferLabels: null,
 	transferPair: "UNSIGNED_OUTPUTS",
-	unshield: "UNSIGNED_OUTPUTS",
-	unshieldPair: "UNSIGNED_OUTPUTS",
-	exitPublic: "EXITS_UNAVAILABLE",
 	exitPrivate: null,
 	exitPrivatePair: null,
-	shield: null,
-	openRequest: "REQUESTS_UNPAYABLE",
-	payRequest: null,
-	requestCodes: null,
-	publicNotes: null,
-	publicNoteValues: null,
-	unshieldPublicNotes: null,
 }
 const ALL = Object.keys(CHECKED_AS) as AztecAction[]
 /** A build that bundles no exit co-signer, and a grant of every action's scopes. */
@@ -54,7 +43,6 @@ const FULL: Grant = {
 	accounts: [],
 	contracts: [T.hub, T.token],
 	scopes: new Set(ALL.flatMap((a) => requiredScopes(a, T))),
-	privateEvents: [T.token],
 }
 /** The actions whose call is a send: what a build without an exit co-signer refuses. */
 const SENDS_OF_ALL = ALL.filter((a) => requiredScopes(a, T).some((k) => k.startsWith("transaction|")))
@@ -62,64 +50,55 @@ const SENDS_OF_ALL = ALL.filter((a) => requiredScopes(a, T).some((k) => k.starts
 const MEMBERS: Record<keyof AztecPort, "send" | "read"> = {
 	balancesByLabel: "read",
 	notesByLabel: "read",
-	publicBalance: "read",
 	transferPrivate: "send",
 	transferBatch: "send",
-	unshield: "send",
-	unshieldBatch: "send",
-	shield: "send",
 	ragequit: "send",
-	exitPublic: "send",
 	exitPrivate: "send",
 	exitPrivateBatch: "send",
-	openRequest: "send",
-	payRequest: "send",
-	requestCodes: "read",
-	publicNotesByLabel: "read",
-	publicNoteValues: "read",
-	unshieldPublicNotes: "send",
 }
 
 describe("dispatch", () => {
 	test("allows what was requested and granted in full", () => {
-		for (const a of [...SENDS, "balances", "notes", "publicBalance"] as const) expect(allowed(answer(), a), a).toBe(true)
+		for (const a of [...SENDS, "balances", "notes"] as const) expect(allowed(answer(), a), a).toBe(true)
 		expect(parseGrant(request, answer()).accounts).toEqual([ACCOUNT])
-		// The 2b request does not name the public exit, whose client call comes with 2d.
-		expect(dispatchRefusal(parseGrant(request, answer()), "exitPublic", "2b", T)).toBe("STAGE_UNSUPPORTED")
+		// The 2b request does not name the private exit, whose client call comes with 2e.
+		expect(dispatchRefusal(parseGrant(request, answer()), "exitPrivate", "2b", T)).toBe("STAGE_UNSUPPORTED")
 	})
 
 	test("tells no wallet apart from a grant that leaves the action out, with the stage still checked first", () => {
 		expect(dispatchRefusal(null, "claim", "2b", T)).toBe("AZTEC_NOT_CONNECTED")
 		expect(dispatchRefusal(parseGrant(request, answer(without("transaction"))), "claim", "2b", T)).toBe("NOT_GRANTED")
-		expect(dispatchRefusal(null, "exitPublic", "2b", T)).toBe("STAGE_UNSUPPORTED")
+		expect(dispatchRefusal(null, "exitPrivate", "2b", T)).toBe("STAGE_UNSUPPORTED")
 	})
 
 	test("refuses every send when the grant lacks the transaction scope, and every dry run when it lacks simulation", () => {
 		const noTx = answer(without("transaction"))
 		for (const a of SENDS) expect(allowed(noTx, a), a).toBe(false)
 		const noSim = answer(without("simulation"))
-		for (const a of [...SENDS, "balances", "notes", "publicBalance"] as const) expect(allowed(noSim, a), a).toBe(false)
+		for (const a of [...SENDS, "balances", "notes"] as const) expect(allowed(noSim, a), a).toBe(false)
 		expect(allowed(answer(without("contracts")), "claim")).toBe(false)
 	})
 
 	test("refuses one function the wallet dropped, and ignores what it granted beyond the request", () => {
-		const dropUnshield = answer((caps) =>
-			caps.map((c) => (c.type === "transaction" ? { ...c, scope: (c.scope as Cap[]).filter((s) => s.function !== "unshield") } : c)),
+		const dropPair = answer((caps) =>
+			caps.map((c) =>
+				c.type === "transaction" ? { ...c, scope: (c.scope as Cap[]).filter((s) => s.function !== "transfer_private_pair") } : c,
+			),
 		)
-		expect(allowed(dropUnshield, "unshield")).toBe(false)
+		expect(allowed(dropPair, "transferPair")).toBe(false)
 		// A dropped scope on the token withdraws the whole contract: its other calls close too, and so does
 		// the claim, whose call runs the token.
-		expect(allowed(dropUnshield, "transferPrivate")).toBe(false)
-		expect(allowed(dropUnshield, "claim")).toBe(false)
+		expect(allowed(dropPair, "transferPrivate")).toBe(false)
+		expect(allowed(dropPair, "claim")).toBe(false)
 		const more = answer((caps) =>
 			caps.map((c) =>
 				c.type === "transaction"
-					? { ...c, scope: [...(c.scope as Cap[]), { contract: sdkAddress(T.token), function: "shield" }] }
+					? { ...c, scope: [...(c.scope as Cap[]), { contract: sdkAddress(T.hub), function: "exit_private" }] }
 					: c,
 			),
 		)
-		expect(canDispatch(parseGrant(request, more), "shield", "2c", T)).toBe(false)
-		expect([...parseGrant(request, more).scopes].some((k) => k.endsWith("|shield"))).toBe(false)
+		expect(canDispatch(parseGrant(request, more), "exitPrivate", "2e", T)).toBe(false)
+		expect([...parseGrant(request, more).scopes].some((k) => k.endsWith("|exit_private"))).toBe(false)
 	})
 
 	test("grants nothing when either side carries a wildcard", () => {
@@ -135,9 +114,9 @@ describe("dispatch", () => {
 			expect(parseGrant(request, wildIn(patch)), Object.keys(patch)[0]).toMatchObject(none)
 		expect(parseGrant(request, pattern)).toMatchObject(none)
 		expect(parseGrant({ capabilities: [...request.capabilities, { type: "transaction", scope: "*" }] }, answer())).toMatchObject(none)
-		// Every send rides the sponsor's call: without its send scope no send goes out, while a view still may.
+		// Every send rides the sponsor's call: without its send scope no send goes out, while a read still may.
 		const noSponsor = scoped((s) => s.filter((p) => p.contract !== T.sponsoredFpc))
-		expect([...SENDS, "publicBalance" as const].map((a) => allowed(noSponsor, a))).toEqual([...SENDS.map(() => false), true])
+		expect([...SENDS, "balances" as const].map((a) => allowed(noSponsor, a))).toEqual([...SENDS.map(() => false), true])
 	})
 
 	// The Send dialog reads only `transferLabels` for its button, though a one-label transaction goes through `transferPrivate`.
@@ -186,10 +165,10 @@ describe("dispatch", () => {
 	})
 
 	test("refuses with no grant, outside the stage, or off the granted contracts", () => {
-		const scopes = new Set([...requiredScopes("claim", T), ...requiredScopes("shield", T)])
+		const scopes = new Set([...requiredScopes("claim", T), ...requiredScopes("exitPrivate", T)])
 		const can = (g: Grant | null, a: AztecAction) => canDispatch(g, a, "2b", T)
-		const all: Grant = { accounts: [], contracts: [T.hub, T.token], scopes, privateEvents: [] }
-		const refused = [can(all, "shield"), can(null, "claim"), can({ ...all, contracts: [T.token] }, "claim")]
+		const all: Grant = { accounts: [], contracts: [T.hub, T.token], scopes }
+		const refused = [can(all, "exitPrivate"), can(null, "claim"), can({ ...all, contracts: [T.token] }, "claim")]
 		expect([can(all, "claim"), ...refused]).toEqual([true, false, false, false])
 	})
 
@@ -197,21 +176,21 @@ describe("dispatch", () => {
 	test("a claim that publishes an S1 needs the token's emit_validity granted too", () => {
 		const s1 = { ...T, claimS1: true }
 		const plain = new Set(requiredScopes("claim", T))
-		const grant = (scopes: Set<string>): Grant => ({ accounts: [], contracts: [T.hub, T.token], scopes, privateEvents: [] })
+		const grant = (scopes: Set<string>): Grant => ({ accounts: [], contracts: [T.hub, T.token], scopes })
 		expect(canDispatch(grant(plain), "claim", "2a", T)).toBe(true)
 		expect(canDispatch(grant(plain), "claim", "2a", s1)).toBe(false)
 		expect(canDispatch(grant(new Set(requiredScopes("claim", s1))), "claim", "2a", s1)).toBe(true)
 		expect(requiredScopes("claim", s1).filter((k) => !plain.has(k))).toHaveLength(2)
 	})
 
-	// Fails if a checked hub's build lets the public withdrawal, a send whose notes no S1 covers, or a payment request
-	// nothing on it can pay reach the wallet, or refuses anything else (the ragequit and the sealed sends and private
-	// withdrawals, which publish an S1, included); if an unchecked hub's build refuses for it; or if a checked hub's build
-	// whose claims publish no S1 lets out a private send or withdrawal, which nothing there seals.
-	test("a checked hub's deployment refuses its public withdrawal and the sends that publish no S1 before the grant and the port", async () => {
+	// Fails if a checked hub's build lets a send whose notes no S1 covers reach the wallet, or refuses anything else (the
+	// ragequit and the sealed sends and private withdrawals, which publish an S1, included); if an unchecked hub's build
+	// refuses for it; or if a checked hub's build whose claims publish no S1 lets out a private send or withdrawal, which
+	// nothing there seals.
+	test("a checked hub's deployment refuses the sends that publish no S1 before the grant and the port", async () => {
 		const checked = { ...T, claimS1: true, checkedHub: CHECKED_HUB }
 		const scopes = new Set(ALL.flatMap((a) => requiredScopes(a, checked)))
-		const full: Grant = { accounts: [], contracts: [T.hub, T.token], scopes, privateEvents: [T.token] }
+		const full: Grant = { accounts: [], contracts: [T.hub, T.token], scopes }
 		for (const [a, why] of Object.entries(CHECKED_AS) as [AztecAction, Refusal | null][]) {
 			expect(dispatchRefusal(full, a, "2e", checked), a).toBe(why)
 			expect(canDispatch(full, a, "2e", checked), a).toBe(why === null)
@@ -224,10 +203,6 @@ describe("dispatch", () => {
 			["exitPrivateBatch", null],
 			// Its wallet seals a send from several labels, never the pair, which stays refused.
 			["transferBatch", null],
-			["unshieldBatch", "UNSIGNED_OUTPUTS"],
-			["openRequest", "REQUESTS_UNPAYABLE"],
-			["shield", null],
-			["unshieldPublicNotes", null],
 		]
 		for (const [member, why] of members) {
 			const inner = vi.fn(async () => ({ txHash: "0x01" as const, status: "success" as const }))
@@ -304,17 +279,9 @@ describe("dispatch", () => {
 			["transferBatch", ["transferLabels", "transferPair", "notes"]],
 			// Where the wallet seals it: one row's `transfer_private` or several labels', never the pair.
 			["transferBatch", ["transferLabels", "transferPrivate", "notes"], true],
-			["unshield", ["unshield", "notes"]],
-			["unshieldBatch", ["unshield", "unshieldPair", "notes"]],
 			["ragequit", ["ragequit", "notes"]],
-			["shield", ["shield", "publicBalance"]],
-			["exitPublic", ["exitPublic", "publicBalance"]],
 			["exitPrivate", ["exitPrivate", "notes"]],
 			["exitPrivateBatch", ["exitPrivate", "exitPrivatePair", "notes"]],
-			["openRequest", ["openRequest", "requestCodes"]],
-			["payRequest", ["payRequest", "publicBalance"]],
-			// Reads the label's public notes for the cap before the handoff; no allow list, as no label check applies.
-			["unshieldPublicNotes", ["unshieldPublicNotes", "publicNoteValues"]],
 		]
 		for (const [member, actions, sealed] of needs)
 			for (const withheld of actions) {
@@ -340,7 +307,7 @@ describe("dispatch", () => {
 })
 
 describe("the contracts an action's call registers", () => {
-	const STAGES: Stage[] = ["2a", "2b", "2c", "2d", "2e"]
+	const STAGES: Stage[] = ["2a", "2b", "2e"]
 	/** A wallet's answer to `stage`'s request that grants it as asked, except for `contracts` when given. */
 	function grantAt(stage: Stage, contracts?: AztecAddress[]): Grant {
 		const req = stageManifest(stage, T)
@@ -354,10 +321,10 @@ describe("the contracts an action's call registers", () => {
 		return parseGrant(req, { granted })
 	}
 
-	test("a grant that keeps the hub and drops the token refuses the five hub actions, whose calls run the token", () => {
+	test("a grant that keeps the hub and drops the token refuses the four hub actions, whose calls run the token", () => {
 		const hubOnly = grantAt("2e", [T.hub])
 		expect(hubOnly.contracts).toEqual([T.hub])
-		const hubActions = ["claim", "ragequit", "exitPublic", "exitPrivate", "exitPrivatePair"] as const
+		const hubActions = ["claim", "ragequit", "exitPrivate", "exitPrivatePair"] as const
 		expect(hubActions.map((a) => dispatchRefusal(hubOnly, a, "2e", T))).toEqual(hubActions.map(() => "NOT_GRANTED"))
 	})
 
@@ -367,22 +334,11 @@ describe("the contracts an action's call registers", () => {
 		["notes", "2a"],
 		["claim", "2a"],
 		["ragequit", "2a"],
-		["publicBalance", "2b"],
 		["transferPrivate", "2b"],
 		["transferLabels", "2b"],
 		["transferPair", "2b"],
-		["unshield", "2b"],
-		["unshieldPair", "2b"],
-		["shield", "2c"],
-		["exitPublic", "2d"],
 		["exitPrivate", "2e"],
 		["exitPrivatePair", "2e"],
-		["openRequest", "2c"],
-		["payRequest", "2c"],
-		["requestCodes", "2c"],
-		["publicNotes", "2c"],
-		["publicNoteValues", "2c"],
-		["unshieldPublicNotes", "2c"],
 	])("a full grant at every stage leaves %s as it was: allowed from stage %s on", (action, from) => {
 		const got = STAGES.map((s) => dispatchRefusal(grantAt(s), action, s, T))
 		expect(got).toEqual(STAGES.map((s) => (s >= from ? null : "STAGE_UNSUPPORTED")))

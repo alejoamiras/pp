@@ -117,13 +117,11 @@ function toSdkCapability(c: Capability): AppCapabilities["capabilities"][number]
 		case "simulation":
 			return {
 				type: "simulation",
-				transactions: { scope: scopes(c.transactions.scope) },
+				...(c.transactions ? { transactions: { scope: scopes(c.transactions.scope) } } : {}),
 				utilities: { scope: scopes(c.utilities.scope) },
 			}
 		case "transaction":
 			return { type: "transaction", scope: scopes(c.scope) }
-		case "data":
-			return { type: "data", privateEvents: { contracts: addresses(c.privateEvents.contracts) } }
 	}
 }
 

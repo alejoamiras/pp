@@ -61,7 +61,6 @@ function mount(patch: (s: DataSource) => DataSource = (s) => s) {
 				checkpointed: EXPIRES + BigInt(SLOT) + 1n,
 				slotSeconds: SLOT,
 			}),
-			forgetRequestStatuses: vi.fn(),
 		},
 	})
 	const at: { app: App } = { app: null as unknown as App }
@@ -82,10 +81,8 @@ function mount(patch: (s: DataSource) => DataSource = (s) => s) {
 
 const SEND = { amount: 5n, changes: [] }
 
-// The request statuses' own forget, and the late scans it ends, are tested in `request-status.test.ts`, under node:
-// bb.js does not hash under jsdom.
-test("Forget this device drops failed collects, left-out turns, notices and request statuses; held sends and withdrawals, revert waits and a collect in flight stay", async () => {
-	const { at, source } = mount()
+test("Forget this device drops failed collects, left-out turns and notices; held sends and withdrawals, revert waits and a collect in flight stay", async () => {
+	const { at } = mount()
 	await act(async () => {
 		await at.app.collecting.run("failed", async () => ({ code: "REVERTED", txHash: L1_TX }))
 	})
@@ -96,23 +93,25 @@ test("Forget this device drops failed collects, left-out turns, notices and requ
 		await at.app.tx.run("transferPrivate", EXPIRING, unanswered(TX_EXPIRES, EXPIRES), { ...SEND, recipient: HELD })
 		await at.app.tx.run("transferPrivate", HELD, unanswered(TX_HELD), { ...SEND, recipient: EXPIRING })
 		await at.app.tx.run("exitPrivate", EXITS, unanswered(TX_EXIT), SEND)
-		await at.app.tx.run("unshield", LANDS, reverted(TX_LANDS, FINALIZED), SEND)
-		// A payment, since the unshield's revert closes unshields for every account until it ends.
-		await at.app.tx.run("payRequest", WAITS, reverted(TX_WAITS, 1_000_000), SEND)
+		await at.app.tx.run("exitPrivate", LANDS, reverted(TX_LANDS, FINALIZED), SEND)
 	})
 	await act(async () => {
 		await at.app.tx.check()
 	})
 	// The revert at the finalized tip read included: it lands, and no dialog watches it, so it leaves a notice.
 	await waitFor(() => expect(at.app.tx.notices.map((n) => n.txHash)).toEqual([TX_LANDS]))
+	// Only now, since a withdrawal's revert closes withdrawals for every account until it ends.
+	await act(async () => {
+		await at.app.tx.run("exitPrivate", WAITS, reverted(TX_WAITS, 1_000_000), SEND)
+	})
 	const kept = () => [
 		at.app.tx.blocked("transferPrivate", HELD),
 		at.app.tx.blocked("exitPrivate", EXITS),
-		at.app.tx.blocked("payRequest", WAITS),
+		at.app.tx.blocked("exitPrivate", WAITS),
 		at.app.collecting.has("flying"),
 	]
 	expect([at.app.collecting.failure("failed")?.txHash, at.app.leftOut.turn("left"), at.app.tx.expired.length]).toEqual([L1_TX, 0, 1])
-	expect(kept()).toEqual(["TX_UNSETTLED", "TX_UNSETTLED", "WAIT_PAYMENT", true])
+	expect(kept()).toEqual(["TX_UNSETTLED", "TX_UNSETTLED", "WAIT_REVERTED", true])
 
 	const era = at.app.leftOut.era()
 	await act(() => at.app.forget())
@@ -122,8 +121,7 @@ test("Forget this device drops failed collects, left-out turns, notices and requ
 		[],
 		[],
 	])
-	expect(kept()).toEqual(["TX_UNSETTLED", "TX_UNSETTLED", "WAIT_PAYMENT", true])
-	expect(source.receipts.forgetRequestStatuses).toHaveBeenCalledOnce()
+	expect(kept()).toEqual(["TX_UNSETTLED", "TX_UNSETTLED", "WAIT_REVERTED", true])
 
 	// A collect, and a Collect all's marks, that end after the Forget keep nothing; the collect frees its key.
 	await act(async () => land({ code: "UNCERTAIN", txHash: L1_TX_2 }))
@@ -194,6 +192,5 @@ test.each([
 		})
 		expect(source.sessions.forget).toHaveBeenCalledOnce()
 		expect([at.app.collecting.failure("failed"), at.app.leftOut.turn("left")]).toEqual([undefined, undefined])
-		expect(source.receipts.forgetRequestStatuses).toHaveBeenCalledOnce()
 	},
 )

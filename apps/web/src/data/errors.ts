@@ -4,7 +4,6 @@
  */
 import type { BridgeClientErrorCode, StaleRootCode } from "./stack-types"
 import type { PayeeRefusal } from "./parse"
-import type { RequestCodeRefusal } from "./request-code"
 import type { WalletKind } from "./wallet/types"
 import type { SpendWalletRefusal, WalletRefusal } from "@pp/bridge-core/wallet-schema"
 
@@ -34,20 +33,12 @@ export type AppCode =
 	| "SESSION_CLOSED"
 	| "NO_SENDER"
 	| "TX_REVERTED"
-	| "UNSHIELD_REVERTED"
-	| "UNSHIELD_PUBLIC_NOTES_REVERTED"
 	| "WITHDRAW_REVERTED"
-	| "PUBLIC_WITHDRAW_REVERTED"
-	| "PAYMENT_REVERTED"
 	| "TX_DROPPED"
 	| "TX_UNCONFIRMED"
 	| "TX_UNSETTLED"
 	| "TX_UNSETTLED_NO_HASH"
-	| "WAIT_FINALITY"
 	| "WAIT_REVERTED"
-	| "WAIT_LABEL_WITHDRAW"
-	| "WAIT_PUBLIC_WITHDRAW"
-	| "WAIT_PAYMENT"
 	| "TX_BUSY"
 	| "CLAIM_BUSY"
 	| "BRIDGE_UNAVAILABLE"
@@ -55,7 +46,6 @@ export type AppCode =
 	| "LABEL_ABSENT"
 	| "OVER_NOTE_CAP"
 	| "OVER_TX_LIMIT"
-	| "OVER_PUBLIC_BALANCE"
 	| "LIST_STALE"
 	| "LIST_MOVED"
 	| "KEYSTORE_MISMATCH"
@@ -71,13 +61,6 @@ export type AppCode =
 	| "NOT_SENT"
 	| "PAGE_LOAD_FAILED"
 	| "PROVING_FILES_FAILED"
-	| "REQUEST_UNKNOWN"
-	| "REQUEST_STALE"
-	| "REQUEST_PAID"
-	| "PAYMENT_AMOUNT_INVALID"
-	| "INTAKE_PAUSED"
-	| "PAYMENT_PAUSED"
-	| "EVENTS_UNREADABLE"
 	| DepositCode
 	| "UNKNOWN"
 
@@ -140,7 +123,7 @@ export type AspRecordCode =
 export const spendRefusalCode = (r: SpendWalletRefusal): SpendCode => (r === "DEPLOYMENT_MISMATCH" ? "WALLET_DEPLOYMENT_MISMATCH" : r)
 
 /** An action the build refuses before any wallet request (`BuildRefusal`): it bundles no exit co-signer, or its hub is checked. */
-export type BuildCode = "READ_ONLY" | "EXITS_UNAVAILABLE" | "UNSIGNED_OUTPUTS" | "REQUESTS_UNPAYABLE"
+export type BuildCode = "READ_ONLY" | "EXITS_UNAVAILABLE" | "UNSIGNED_OUTPUTS"
 
 /** Why a deposit was refused before any wallet prompt, or stopped at one of its steps. */
 export type DepositCode =
@@ -252,16 +235,6 @@ const SWITCHING = "Switching to another account does not show that it failed: a 
 export const listed = (names: readonly string[]): string =>
 	names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`
 
-/** A private withdrawal's revert, naming the withdrawals the page offers that wait on it. */
-const withdrawReverted = (p: Pick<PageOffers, "unshield" | "exits">): string => {
-	const waiting = [
-		...(p.unshield ? ["Unshield"] : []),
-		"Withdraw from a label",
-		...(p.exits ? ["Withdraw to Ethereum from your public balance"] : []),
-	]
-	return `The withdrawal reverted, which can happen when the allow list changes before it lands. The fee was sponsored. Until its block is final or its deadline has passed, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. ${listed(waiting)} ${waiting.length > 1 ? "wait" : "waits"} until then; try again after that if your balances do not show it.`
-}
-
 /** A wallet without the seal, naming the spends the page offers that need it. */
 const sealMissing = (p: Pick<PageOffers, "ragequit" | "send" | "privateExits">): string => {
 	const sealed = [
@@ -303,8 +276,6 @@ const MESSAGES: Record<UiCode, string> = {
 	NOT_CLAIMABLE: "This bridge cannot be claimed.",
 	EXIT_NOT_READY: "This exit is still waiting for an epoch proof.",
 	COSIGNER_MISSING: "This page can't collect exits, so nothing was sent, and your exit is unchanged.",
-	EXIT_WITHOUT_S1:
-		"This deployment pays only exits that carry the enclave's signature, which a public balance's exit cannot, so nothing was sent and your balance is unchanged.",
 	STAGE_UNSUPPORTED: "This deployment does not support that action yet.",
 	TICKET_NOT_FOUND: "That exit is not on chain.",
 	NO_EXACT_CHUNKS: "That amount is not a sum of whole notes. Pick one of the listed amounts.",
@@ -344,7 +315,7 @@ const MESSAGES: Record<UiCode, string> = {
 	SPEND_SEND_REFUSED:
 		"Your wallet refused this transaction before sending it, so nothing was sent. Try again; a new attempt may use one of the enclave's limited signatures for these notes.",
 	SPEND_EXIT_UNSUPPORTED:
-		"This wallet doesn't send that exit on this deployment, so nothing was sent. Your protected notes go back to Ethereum by ragequit; a public balance has no way back here.",
+		"This wallet doesn't send that exit on this deployment, so nothing was sent. Your protected notes go back to Ethereum by ragequit.",
 	SPEND_WALLET_STUCK:
 		"Your wallet is still held by an earlier send that never finished, so this one was not sent. Reload the wallet, then try again. The earlier send may still have reached the network.",
 	COLLECT_REFUSED:
@@ -361,8 +332,6 @@ const MESSAGES: Record<UiCode, string> = {
 		"This page shows balances only, because it was built without the link to the enclave, and money sent through it could not leave to Ethereum.",
 	EXITS_UNAVAILABLE:
 		"Withdrawing to Ethereum, ragequit included, isn't available on this page, and nothing was sent. Your funds stay in your Aztec wallet, and this page can't move them back to Ethereum.",
-	REQUESTS_UNPAYABLE:
-		"Requesting a payment isn't available on this page, and nothing was sent: a request is paid from a public balance, and this page offers no way to fund one.",
 	UNSIGNED_OUTPUTS:
 		"On this build your Aztec wallet keeps only private notes the bridge's enclave signed for, and this send would make private notes it has not signed, which your wallet would not show. Nothing was sent, and your notes stay as they are.",
 	NOT_GRANTED: "Your Aztec wallet did not allow this action. Connect again and allow it.",
@@ -376,29 +345,14 @@ const MESSAGES: Record<UiCode, string> = {
 	SESSION_CLOSED: "Sign in with Ethereum first.",
 	NO_SENDER: "Connect your Ethereum wallet first.",
 	TX_REVERTED: "The transaction reverted on Aztec. Refresh your balances, then try again.",
-	UNSHIELD_REVERTED:
-		"The unshield reverted, which can happen when the allow list changes before it lands. The fee was sponsored. Until its block is final or its deadline has passed, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. Unshield and Withdraw from a label wait until then; try again after that if your balances do not show it.",
-	UNSHIELD_PUBLIC_NOTES_REVERTED:
-		"The unshield of your public notes reverted. The fee was sponsored. Refresh your balances: if they do not show it, try again.",
-	WITHDRAW_REVERTED: withdrawReverted({ unshield: true, exits: true }),
-	PUBLIC_WITHDRAW_REVERTED:
-		"The withdrawal reverted, which can happen when your public balance fell below the amount before it landed, for example after a send from another tab or device. The fee was sponsored. Until its block is final, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. So that a second withdrawal from this public balance cannot pay the payee again, Withdraw to Ethereum from it waits until the page reads that transaction reverted in a finalized block, then opens by itself. If it stays closed, the network may no longer know the transaction: check your wallet's activity first, then reload.",
-	PAYMENT_REVERTED:
-		"The payment reverted. Until its block is finalized, another block can still carry the same transaction: the page reads it again, and if it landed this window says so while it stays open, and a notice on this account's Balances says so if you closed it. Paying waits until then, from every account on this page. The same code can never be paid twice, but a new code can, so ask for one only once Pay opens again and neither this window nor a notice on this account's Balances said that this payment landed. A reload ends that wait without reading the payment again. Its public balance can show a landed payment late.",
+	WITHDRAW_REVERTED:
+		"The withdrawal reverted, which can happen when the allow list changes before it lands. The fee was sponsored. Until its block is final or its deadline has passed, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. Withdraw from a label waits until then; try again after that if your balances do not show it.",
 	TX_DROPPED: `Aztec has not included the transaction yet, and it may still be. The page will not send it again, and sending or claiming with this account waits until Refresh reads it included, or reads that its deadline passed without it. ${SWITCHING}`,
 	TX_UNCONFIRMED: `Your wallet sent the transaction, but the page could not read whether it landed. The page will not send it again, and sending or claiming with this account waits until Refresh reads it included, or reads that its deadline passed without it. ${SWITCHING}`,
 	TX_UNSETTLED: `Your last send from this account may still land on Aztec. Refresh on Balances checks again. The account opens once the page knows how that send ended, included or past its deadline without being included, so the same funds cannot go out twice. ${SWITCHING}`,
 	TX_UNSETTLED_NO_HASH: `Your last send from this account may have gone out, and the page has no transaction to check. Sending and claiming stay closed until you reload; check your wallet's activity first, or the same funds can go out twice. ${SWITCHING}`,
-	WAIT_FINALITY:
-		"Send, Shield, Unshield, Withdraw from a label, Request a payment and Claim wait until the reverted transaction's block is finalized; the page then reads that transaction again and opens them by itself. If they stay closed, the network may no longer know it: check your wallet's activity first, then reload.",
 	WAIT_REVERTED:
-		"Unshield and Withdraw from a label wait until the reverted transaction can no longer land: until its block is finalized, or until its deadline on the chain, about 10 minutes after it reverted, has passed and the network no longer lists it as pending. They open by themselves. If they stay closed, check your wallet's activity first, then reload.",
-	WAIT_LABEL_WITHDRAW:
-		"A withdrawal from a label reverted and can still land, so withdrawing from here to the same address could pay it twice. Withdraw to Ethereum waits until that transaction can no longer land: until its block is finalized, or until its deadline on the chain, about 10 minutes after it reverted, has passed and the network no longer lists it as pending. It opens by itself. If it stays closed, check your wallet's activity first, then reload.",
-	WAIT_PUBLIC_WITHDRAW:
-		"Your last withdrawal from this public balance reverted, and another block can still carry it until its block is finalized. So that a second withdrawal from here cannot pay the payee again, Withdraw to Ethereum waits until the page reads that transaction reverted in a finalized block, then opens by itself. If it stays closed, the network may no longer know it: check your wallet's activity first, then reload.",
-	WAIT_PAYMENT:
-		"A payment from this page reverted, and another block can still carry it until its block is finalized. So that paying a new code cannot pay twice, Pay waits on every account until the page reads that transaction reverted in a finalized block, or landed, then opens by itself. If it stays closed, the network may no longer know it: check your wallet's activity first, then reload.",
+		"Withdraw from a label waits until the reverted transaction can no longer land: until its block is finalized, or until its deadline on the chain, about 10 minutes after it reverted, has passed and the network no longer lists it as pending. It opens by itself. If it stays closed, check your wallet's activity first, then reload.",
 	TX_BUSY: "Wait for your last Aztec transaction to finish.",
 	CLAIM_BUSY: "Wait for your claim on Aztec to finish: the page sends one Aztec transaction at a time.",
 	BRIDGE_UNAVAILABLE: "Bridging is not available in this version of the app yet. Your notes stay in the pool.",
@@ -419,7 +373,6 @@ const MESSAGES: Record<UiCode, string> = {
 		"The notes in these labels changed since your review, so this transaction could go over what one transaction can carry. Nothing was sent. Review the send again.",
 	LIST_STALE: "The allow list this page read is not the posted one, so nothing was sent. Try again once the page reads the posted list.",
 	LIST_MOVED: "The allow list changed while your send was being proved, so nothing was sent. Try again.",
-	OVER_PUBLIC_BALANCE: "Your public balance no longer covers that amount, so nothing was sent. Refresh, check the amount and try again.",
 	KEYSTORE_MISMATCH: "The pool on chain reads another keystore than this app's deployment, so nothing was sent. Reload the page.",
 	KEYS_REGISTERED_ELSEWHERE:
 		"The pool's keystore holds other keys for this account, so this app cannot register it or read its notes. Sign in with the account you use here.",
@@ -444,16 +397,6 @@ const MESSAGES: Record<UiCode, string> = {
 	PAGE_LOAD_FAILED: "A part of this page failed to load. Reload the page.",
 	PROVING_FILES_FAILED:
 		"The proving files did not load or did not match what this app expects, so nothing was sent. Reload the page and try again.",
-	REQUEST_UNKNOWN: "If the request was just made, wait a minute and retry; otherwise ask the recipient for a new code.",
-	REQUEST_STALE:
-		"The deployment's approval of new labels changed while this payment was being checked, so nothing was sent. Try again; if it fails again, ask the recipient for a new code.",
-	REQUEST_PAID: "This request is already paid, so nothing was sent.",
-	PAYMENT_AMOUNT_INVALID: "Enter an amount above zero that your public balance covers. Nothing was sent.",
-	INTAKE_PAUSED: "Shielding, payment requests and payments are paused on this deployment for now, so nothing was sent. Try again later.",
-	PAYMENT_PAUSED:
-		"Payments are paused on this deployment for now, so nothing was sent. Try again later; if the code still fails then, ask the recipient for a new code.",
-	EVENTS_UNREADABLE:
-		"Your Aztec wallet can't list request codes yet. You can still open and pay requests; their codes show here once your wallet can list them.",
 	DEPOSIT_ASSET_MISMATCH:
 		"The pool, its token or the bridge on chain do not match this app's deployment, so no deposit was prepared and nothing was sent. Reload the page; if this stays, the deployment needs fixing.",
 	DEPOSIT_AMOUNT_INVALID: "Enter an amount above zero. Nothing was sent.",
@@ -490,24 +433,20 @@ export const UI_CODES = Object.keys(MESSAGES) as readonly UiCode[]
 const KNOWN_CODES: ReadonlySet<string> = new Set(UI_CODES)
 
 /**
- * What a page offers that some sentences name: the public balance's exit (`offersExits`), a label's private exit
- * (`offersPrivateExits`), the ragequit (`offersRagequit`), Send and Unshield from a label (`labelSpendsOf`), and opening
- * a payment request.
+ * What a page offers that some sentences name: a label's private exit (`offersPrivateExits`), the ragequit
+ * (`offersRagequit`) and Send from a label (`labelSpendsOf`).
  */
 export interface PageOffers {
-	readonly exits: boolean
 	readonly privateExits: boolean
 	readonly ragequit: boolean
 	readonly send: boolean
-	readonly unshield: boolean
-	readonly requests: boolean
 }
 
 /** A page that offers none of them: a sentence for it is true on any page. */
-const BARE: PageOffers = { exits: false, privateExits: false, ragequit: false, send: false, unshield: false, requests: false }
+const BARE: PageOffers = { privateExits: false, ragequit: false, send: false }
 
 /** Whether the page offers a way back to Ethereum (an exit or the ragequit), which an account hold also closes. */
-const leaves = (p: PageOffers): boolean => p.exits || p.privateExits || p.ragequit
+const leaves = (p: PageOffers): boolean => p.privateExits || p.ragequit
 
 /** The codes whose sentence names an action some page refuses, each built from what the page offers. */
 const PAGE_SENTENCES = {
@@ -517,38 +456,11 @@ const PAGE_SENTENCES = {
 		`Your wallet sent the transaction, but the page could not read whether it landed. The page will not send it again, and ${leaves(p) ? "sending, claiming or leaving to Ethereum" : "sending or claiming"} with this account waits until Refresh reads it included, or reads that its deadline passed without it. ${SWITCHING}`,
 	TX_UNSETTLED_NO_HASH: (p: PageOffers) =>
 		`Your last send from this account may have gone out, and the page has no transaction to check. ${leaves(p) ? "Sending, claiming and leaving to Ethereum" : "Sending and claiming"} stay closed until you reload; check your wallet's activity first, or the same funds can go out twice. ${SWITCHING}`,
-	EXITS_UNAVAILABLE: (p: PageOffers) => {
-		if (p.privateExits)
-			return `Withdrawing a public balance to Ethereum isn't available on this page, and nothing was sent. Your protected notes go back to Ethereum from their label's Withdraw${p.ragequit ? " or by ragequit" : ""}; a public balance has no way back here.`
-		return p.ragequit
-			? "Withdrawing to Ethereum isn't available on this page, and nothing was sent. Your protected notes go back to Ethereum by ragequit; a public balance has no way back here."
-			: MESSAGES.EXITS_UNAVAILABLE
-	},
-	UNSHIELD_REVERTED: (p: PageOffers) =>
-		p.privateExits
-			? MESSAGES.UNSHIELD_REVERTED
-			: "The unshield reverted, which can happen when the allow list changes before it lands. The fee was sponsored. Until its block is final or its deadline has passed, another block can still carry the same transaction: the page reads it again, and if it landed your balances show it, and so does this window while it stays open. Unshield waits until then; try again after that if your balances do not show it.",
-	WAIT_FINALITY: (p: PageOffers) => {
-		const waiting = [
-			...(p.send ? ["Send"] : []),
-			"Shield",
-			...(p.unshield ? ["Unshield"] : []),
-			...(p.privateExits ? ["Withdraw from a label"] : []),
-			...(p.requests ? ["Request a payment"] : []),
-			"Claim",
-		]
-		return `${listed(waiting)} wait until the reverted transaction's block is finalized; the page then reads that transaction again and opens them by itself. If they stay closed, the network may no longer know it: check your wallet's activity first, then reload.`
-	},
-	WAIT_REVERTED: (p: PageOffers) =>
-		p.privateExits && p.unshield
-			? MESSAGES.WAIT_REVERTED
-			: `${p.privateExits ? "Withdraw from a label" : "Unshield"} waits until the reverted transaction can no longer land: until its block is finalized, or until its deadline on the chain, about 10 minutes after it reverted, has passed and the network no longer lists it as pending. It opens by itself. If it stays closed, check your wallet's activity first, then reload.`,
-	WITHDRAW_REVERTED: withdrawReverted,
+	EXITS_UNAVAILABLE: (p: PageOffers) =>
+		p.ragequit
+			? "Withdrawing to Ethereum isn't available on this page, and nothing was sent. Your protected notes go back to Ethereum by ragequit."
+			: MESSAGES.EXITS_UNAVAILABLE,
 	SPEND_SEAL_MISSING: sealMissing,
-	EVENTS_UNREADABLE: (p: PageOffers) =>
-		p.requests
-			? MESSAGES.EVENTS_UNREADABLE
-			: "Your Aztec wallet can't list request codes yet. They show here once your wallet can list them.",
 } satisfies Partial<Record<UiCode, (p: PageOffers) => string>>
 
 /** A code whose sentence depends on what the page offers. */
@@ -588,16 +500,6 @@ export const PAYEE_MESSAGES: Record<PayeeRefusal, string> = {
 
 export const RECIPIENT_MESSAGE = "Enter an Aztec address: 0x followed by 64 hex digits."
 
-/** Why a pasted request code is refused, each with what to do instead. */
-export const REQUEST_CODE_MESSAGES: Record<RequestCodeRefusal, string> = {
-	generation:
-		"That code is from generation 6 or earlier of this app, which this page cannot pay. Pay it on the page it was made on, or ask whoever sent it for a new code.",
-	prefix: "That is not a request code: a code starts with ppreq2:. Paste the whole code.",
-	format: "That code is incomplete or mistyped. Copy it again from whoever sent it.",
-	field: "That code holds a value no request can have. Copy it again from whoever sent it.",
-	token: "That code is for another token, so this page cannot pay it.",
-}
-
 /** A revert's stop once its own transaction's pick does not read open as reverted: the note's line says where it is. */
 export const REVERTED_READ_SINCE = "The Ethereum transaction reverted. The note's own line says where it stands now."
 
@@ -615,12 +517,10 @@ export const reprovingMessage = (code: StaleRootCode): string => `A root changed
 
 /**
  * The contract assertions a transaction can revert on after it was sent, each with the page's own
- * sentence: the token's unshield and the hub's private exit both re-check the allow list's roots in a
- * public step, and a request payment re-checks the birth intake.
+ * sentence: the hub's private exit re-checks the allow list's roots in a public step.
  */
 const REVERTS = [
 	["root retired", "The allow list dropped a label, or changed twice, before the transaction landed. Check the label again, then retry."],
-	["intake changed", "The deployment's approval of new labels changed before this payment landed."],
 ] as const
 
 export type KnownRevert = (typeof REVERTS)[number][0]
@@ -656,23 +556,6 @@ export function isUserRejection(err: unknown): boolean {
 		if (typeof e.message === "string" && REJECTION_WORDS.test(e.message)) return true
 	}
 	return false
-}
-
-/** Whether a message in `err`'s chain matches `re`: it picks the page's sentence, never whether anything was sent. */
-export function messageMatches(err: unknown, re: RegExp): boolean {
-	for (const e of chain(err)) if (typeof e.message === "string" && re.test(e.message)) return true
-	return false
-}
-
-/**
- * The first capture of every match of the global `re` in the messages of `err`'s chain. A wallet
- * transport's JSON envelope is one message, so a value inside it is found too.
- */
-export function messageCaptures(err: unknown, re: RegExp): string[] {
-	const out: string[] = []
-	for (const e of chain(err))
-		if (typeof e.message === "string") for (const m of e.message.matchAll(re)) if (m[1] !== undefined) out.push(m[1])
-	return out
 }
 
 /** wallet-sdk 6.0.0's extension transport throws each wallet error as `new Error(JSON.stringify(error))`. */
@@ -831,17 +714,6 @@ export function claimedOf(err: unknown): ReadonlySet<string> {
 	if (codeOf(err) !== "NOT_CLAIMABLE") return new Set()
 	const ids = (err as { claimed?: unknown }).claimed
 	return new Set(Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [])
-}
-
-/**
- * A request-status poll that stopped at its page limit without reading past the finalized blocks it had already
- * read. It reads unknown like any failed status read, with the same code and copy, and the next poll tries again.
- */
-export class StatusLimitReached extends BridgeFailure {
-	constructor() {
-		super("RPC_INCONSISTENT")
-		this.name = "StatusLimitReached"
-	}
 }
 
 /** Why a label could not be checked; `retryInMs` is how long a manual Check again must wait. */

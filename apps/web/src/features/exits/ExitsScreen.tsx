@@ -5,7 +5,7 @@ import { type CollectFailure, useApp, usePageOffers } from "../../app/context"
 import { useLive } from "../../app/live"
 import { exitKey, useExitStatus, useExits, useExitViews } from "../../app/queries"
 import type { ExitStatus } from "../../data/stack-types"
-import { collectsAfterFinality, offersCollect, offersExits, offersRagequit } from "../../data/capabilities"
+import { collectsAfterFinality, offersCollect } from "../../data/capabilities"
 import { PAYEE_MESSAGES } from "../../data/errors"
 import { inputPrompt, parsePayee } from "../../data/parse"
 import type { ExitBody, ExitRow as ListedRow, ExitView } from "../../data/ports"
@@ -249,10 +249,9 @@ function PayeeLookup({ onAdd }: { onAdd(p: Address): void }) {
 	)
 }
 
-/** Where exits come from, by what the page offers: Withdraw, the ragequit, or neither. */
-function emptyNote(d: Parameters<typeof offersExits>[0]): string {
-	if (offersExits(d)) return "Exits you start from a label or your public balance show here."
-	return offersRagequit(d) ? "Exits you start from a label show here." : "Exits that pay you or a payee you look up show here."
+/** Where exits come from, by what the page offers: an exit from a label, or none. */
+function emptyNote(d: Parameters<typeof offersCollect>[0]): string {
+	return offersCollect(d) ? "Exits you start from a label show here." : "Exits that pay you or a payee you look up show here."
 }
 
 /** Exits are read from the chain for each payee: the pool owner, the selected account and any payee used or looked up here. */

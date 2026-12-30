@@ -16,8 +16,6 @@ export const NOT_MEMBER_MESSAGE = [
 export const LEAN_TOKEN_MESSAGES = {
 	notMember: "Assertion failed: NotMember",
 	siblingOutOfRange: "Assertion failed: SiblingOutOfRange",
-	birthIntakeUnset: "Assertion failed: birth intake unset",
-	intakeChanged: "Assertion failed: intake changed",
 	unknownNullifier:
 		"Nullifier read request at index 2 is reading an unknown nullifier: 0x259df18c704f5bf7db17e4a975d42d6fc699def24b9b37a81e3cc3fa1d2c3e54",
 	duplicateNullifier: (siloed: string) =>

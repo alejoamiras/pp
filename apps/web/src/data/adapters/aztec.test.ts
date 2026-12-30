@@ -109,13 +109,7 @@ const CLAIM = payload([FPC, "sponsor_unconditionally"], [HUB, "claim_from_pool"]
 /** The token as `Contract.at` hands it back, each view answering the next of its queued simulation results. */
 function viewing(answers: Record<string, unknown[]>) {
 	const view = (name: string) => () => ({ simulate: async () => answers[name]?.shift() })
-	const names = [
-		"private_balances_by_label",
-		"private_notes_by_label",
-		"public_note_balances_by_label",
-		"public_notes_by_label",
-		"balance_of_public",
-	]
+	const names = ["private_balances_by_label", "private_notes_by_label"]
 	const spy = vi.spyOn(Contract, "at").mockReturnValue({ methods: Object.fromEntries(names.map((n) => [n, view(n)])) } as never)
 	onTestFinished(() => spy.mockRestore())
 }
@@ -309,7 +303,7 @@ describe("the Aztec adapter", () => {
 			[rig(), { epoch: 4 }, "CONTEXT_CHANGED"],
 			[gone, {}, "CONTEXT_CHANGED"],
 			[listsMore, { from: STRANGER }, "RECIPIENT_NOT_IN_WALLET"],
-			[rig(), { payload: payload([FPC, "sponsor_unconditionally"], [TOKEN, "transfer_public"]) }, "NOT_GRANTED"],
+			[rig(), { payload: payload([FPC, "sponsor_unconditionally"], [TOKEN, "not_in_the_grant"]) }, "NOT_GRANTED"],
 		]
 		for (const [r, over, code] of cases) {
 			const handoff = vi.fn()
@@ -475,7 +469,7 @@ describe("the Aztec adapter", () => {
 	])("a build $build refuses a hub of the other kind before the wallet learns the token", async ({ expects, holds }) => {
 		const r = rig({ hubTee: { expects, holds } })
 		await expect(registerScoped(r.d, r.held, ["token"])).rejects.toMatchObject({ code: "DEPLOYMENT_MISMATCH" })
-		await expect(stackAztec(r.d).publicBalance(ME)).rejects.toMatchObject({ code: "DEPLOYMENT_MISMATCH" })
+		await expect(stackAztec(r.d).balancesByLabel(ME)).rejects.toMatchObject({ code: "DEPLOYMENT_MISMATCH" })
 		expect([r.wallet.registerContract.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([0, 0])
 		const kept = rig({ hubTee: { expects, holds: expects ?? NO_HUB_TEE } })
 		await registerScoped(kept.d, kept.held, ["token"])
@@ -484,17 +478,14 @@ describe("the Aztec adapter", () => {
 
 	test("reads the token's views only for a granted account of the live connection, after teaching its wallet the token", async () => {
 		const r = rig()
-		viewing({ balance_of_public: [{ result: 7n }, 7n, { result: "7" }, null] })
+		viewing({ private_notes_by_label: [{ storage: [7n], len: 1n }] })
 		const views = stackAztec(r.d)
-		await expect(views.publicBalance(ME)).resolves.toBe(7n)
+		await expect(views.notesByLabel(ME, 1n)).resolves.toEqual([7n])
 		expect(r.node.getContract.mock.calls.map(([a]) => a.toString())).toEqual([TOKEN])
-		await expect(views.publicBalance(ME)).resolves.toBe(7n)
-		await expect(views.publicBalance(ME)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
-		await expect(views.publicBalance(ME)).rejects.toMatchObject({ code: "RPC_INCONSISTENT" })
-		await expect(views.publicBalance(STRANGER)).rejects.toMatchObject({ code: "RECIPIENT_NOT_IN_WALLET" })
-		await expect(stackAztec(rig({ contracts: [HUB] }).d).publicBalance(ME)).rejects.toMatchObject({ code: "NOT_GRANTED" })
+		await expect(views.notesByLabel(STRANGER, 1n)).rejects.toMatchObject({ code: "RECIPIENT_NOT_IN_WALLET" })
+		await expect(stackAztec(rig({ contracts: [HUB] }).d).notesByLabel(ME, 1n)).rejects.toMatchObject({ code: "NOT_GRANTED" })
 		r.drop()
-		await expect(views.publicBalance(ME)).rejects.toMatchObject({ code: "CONTEXT_CHANGED" })
+		await expect(views.notesByLabel(ME, 1n)).rejects.toMatchObject({ code: "CONTEXT_CHANGED" })
 	})
 
 	test("keeps only the well-formed balance rows and positive note values of a page, bare or under result", async () => {
@@ -502,17 +493,11 @@ describe("the Aztec adapter", () => {
 		const rows = [{ label: 1n, balance: 5n }, null, { label: "x", balance: 1n }, callable, 3n]
 		viewing({
 			private_balances_by_label: [{ result: { storage: rows, len: rows.length } }],
-			private_notes_by_label: [{ storage: [4n, 1n, 0n], len: 3n }],
-			public_note_balances_by_label: [{ result: { storage: rows, len: rows.length } }],
-			public_notes_by_label: [{ storage: [6n, 0n, "x"], len: 3n }],
+			private_notes_by_label: [{ storage: [4n, 1n, 0n, "x"], len: 4n }],
 		})
 		const views = stackAztec(rig().d)
 		await expect(views.balancesByLabel(ME)).resolves.toEqual({ rows: [{ label: 1n, balance: 5n }], complete: true })
 		await expect(views.notesByLabel(ME, 1n)).resolves.toEqual([4n, 1n])
-		// The public notes, a set of their own, read through their own views under the same rules.
-		await expect(views.publicNotesByLabel(ME)).resolves.toEqual({ rows: [{ label: 1n, balance: 5n }], complete: true })
-		await expect(views.publicNoteValues(ME, 1n)).resolves.toEqual([6n])
-		await expect(views.publicNotesByLabel(STRANGER)).rejects.toMatchObject({ code: "RECIPIENT_NOT_IN_WALLET" })
 	})
 
 	test("reads an account's labels up to the view's page bound, and on from label 0 a batch further, and says whether any were left unread", async () => {
@@ -532,9 +517,6 @@ describe("the Aztec adapter", () => {
 		viewing({ private_balances_by_label: pagesOf(1024) })
 		const fit = await stackAztec(rig().d).balancesByLabel(ME)
 		expect([fit.rows.length, fit.complete]).toEqual([1024, true])
-		viewing({ public_note_balances_by_label: pagesOf(1100) })
-		const publicCut = await stackAztec(rig().d).publicNotesByLabel(ME)
-		expect([publicCut.rows.length, publicCut.complete]).toEqual([1024, false])
 	})
 
 	test("answers a sent transaction's hash with its outcome, a revert with its block and that block's hash, and after a failed wait what one more read of the receipt says", async () => {

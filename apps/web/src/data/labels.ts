@@ -3,8 +3,7 @@
  * is proved by a path to the posted root. One snapshot also cannot tell a label never approved from one
  * dropped. So an absent label reads as not enabled yet, never as revoked or removed, with a fresh read
  * offered and no advice to leave: an absence alone never recommends a public exit. Leaving to Ethereum
- * never reads the allow list, so ragequit stays open in every state. A shield's or a paid request's
- * label never reaches here: its notes are public notes, which no protected spend selects.
+ * never reads the allow list, so ragequit stays open in every state.
  */
 import type { LabelState } from "./stack-types"
 import type { Tone } from "../ui"
@@ -16,8 +15,8 @@ export interface LabelView {
 	text: string
 	tone: Tone
 	meaning: string
-	can: { send: boolean; unshield: boolean; ragequit: boolean }
-	/** Why send and unshield are closed; empty when they are open. */
+	can: { send: boolean; exit: boolean; ragequit: boolean }
+	/** Why send and the private exit are closed; empty when they are open. */
 	reason: string
 	/** Offer a fresh read of the allow list beside the ragequit. */
 	checkAgain: boolean
@@ -25,36 +24,32 @@ export interface LabelView {
 	retrying: boolean
 }
 
-const CLOSED = { send: false, unshield: false, ragequit: true }
+const CLOSED = { send: false, exit: false, ragequit: true }
 
 /**
- * Whether `view` lets its label pay through `action`: a send by `can.send`, an unshield or a private exit by
- * `can.unshield`. A label row and a spend across labels both ask this, so neither spends a label the other refuses.
+ * Whether `view` lets its label pay through `action`: a send by `can.send`, a private exit by `can.exit`. A label row
+ * and a spend across labels both ask this, so neither spends a label the other refuses.
  */
-export const labelOpen = (action: Extract<TxAction, "transferPrivate" | "unshield" | "exitPrivate">, view: LabelView): boolean =>
-	action === "transferPrivate" ? view.can.send : view.can.unshield
+export const labelOpen = (action: Extract<TxAction, "transferPrivate" | "exitPrivate">, view: LabelView): boolean =>
+	action === "transferPrivate" ? view.can.send : view.can.exit
+
+/** Which of the spends a label's allow-list state opens the build offers, Send and the private withdrawal (`labelSpendsOf`). */
+export type LabelSpends = { readonly send: boolean; readonly exit: boolean }
+
+export const BOTH_SPENDS: LabelSpends = { send: true, exit: true }
+export const NO_SPENDS: LabelSpends = { send: false, exit: false }
 
 /**
- * Which of the spends a label's allow-list state opens the build offers, Send, Unshield and the private withdrawal
- * (`labelSpendsOf`).
- */
-export type LabelSpends = { readonly send: boolean; readonly unshield: boolean; readonly exit: boolean }
-
-export const BOTH_SPENDS: LabelSpends = { send: true, unshield: true, exit: true }
-export const NO_SPENDS: LabelSpends = { send: false, unshield: false, exit: false }
-
-/**
- * The offered spends as a sentence's subject, with the verb `plural` or, for one spend, `single`; `null` for none. The
- * withdrawal is named only where Unshield is not offered, which otherwise stands for both. A reason on a closed button
- * names Send and Unshield where none is offered, since the build's own refusal goes before it.
+ * The offered spends as a sentence's subject, with the verb `plural` or, for one spend, `single`; `null` for none. A
+ * reason on a closed button names both where neither is offered, since the build's own refusal goes before it.
  */
 function spendsDo(s: LabelSpends, plural: string, single: string): string | null {
-	const names = [...(s.send ? ["Send"] : []), ...(s.unshield ? ["Unshield"] : s.exit ? ["Withdraw to Ethereum"] : [])]
+	const names = [...(s.send ? ["Send"] : []), ...(s.exit ? ["Withdraw to Ethereum"] : [])]
 	return names.length === 0 ? null : `${names.join(" and ")} ${names.length === 1 ? single : plural}`
 }
 
 const reasonOf = (s: LabelSpends, plural: string, single: string, rest: string): string =>
-	`${spendsDo(s, plural, single) ?? `Send and Unshield ${plural}`} ${rest}`
+	`${spendsDo(s, plural, single) ?? `Send and Withdraw to Ethereum ${plural}`} ${rest}`
 
 /**
  * `state` as a label shows it. `spends`: the spends the state opens that the build offers; no meaning promises one it
@@ -67,7 +62,7 @@ export function labelView(state: LabelState, spends: LabelSpends = BOTH_SPENDS):
 			text: "Enabled",
 			tone: "ok",
 			meaning: work ? `In the posted allow list: ${work}.` : "In the posted allow list.",
-			can: { send: true, unshield: true, ragequit: true },
+			can: { send: true, exit: true, ragequit: true },
 			reason: "",
 			checkAgain: false,
 			retrying: false,
@@ -123,7 +118,7 @@ const RETRIED: ReadonlySet<AllowListCode> = new Set(["LIST_TIMEOUT", "LIST_MISMA
  */
 export function listFailureView(code: AllowListCode, spends: LabelSpends = BOTH_SPENDS): LabelView {
 	const waiting = NO_LIST_CODES.has(code)
-	const any = spends.send || spends.unshield || spends.exit
+	const any = spends.send || spends.exit
 	const loading = code === "LIST_LOADING"
 	return {
 		text: FAILURE_TEXT[code],

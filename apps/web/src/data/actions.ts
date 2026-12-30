@@ -10,7 +10,6 @@ import {
 	inStage,
 	isBuildRefusal,
 	registeredBy,
-	requiredEvents,
 	requiredScopes,
 } from "./capabilities"
 import { BridgeFailure } from "./errors"
@@ -32,7 +31,6 @@ export class NotGrantedError extends Error {
 export function canDispatch(grant: Grant | null, action: AztecAction, stage: Stage, t: CapabilityTargets): boolean {
 	if (grant === null || !inStage(action, stage) || buildRefusal(action, t) !== undefined) return false
 	if (!registeredBy(action).every((c) => grant.contracts.includes(t[c]))) return false
-	if (!requiredEvents(action, t).every((c) => grant.privateEvents.includes(c))) return false
 	return requiredScopes(action, t).every((k) => grant.scopes.has(k))
 }
 
@@ -58,24 +56,12 @@ export function dispatchRefusal(grant: Grant | null, action: AztecAction, stage:
 const PORT_ACTIONS: Record<keyof AztecPort, readonly AztecAction[]> = {
 	balancesByLabel: ["balances"],
 	notesByLabel: ["notes"],
-	publicBalance: ["publicBalance"],
 	transferPrivate: ["transferPrivate", "notes"],
 	// A batch sends through its single or its pair function, by the parts and their notes at the send.
 	transferBatch: ["transferLabels", "transferPair", "notes"],
-	unshield: ["unshield", "notes"],
-	unshieldBatch: ["unshield", "unshieldPair", "notes"],
-	shield: ["shield", "publicBalance"],
 	ragequit: ["ragequit", "notes"],
-	exitPublic: ["exitPublic", "publicBalance"],
 	exitPrivate: ["exitPrivate", "notes"],
 	exitPrivateBatch: ["exitPrivate", "exitPrivatePair", "notes"],
-	// Its code comes back only as a private event, so without that read the page could never show it.
-	openRequest: ["openRequest", "requestCodes"],
-	payRequest: ["payRequest", "publicBalance"],
-	requestCodes: ["requestCodes"],
-	publicNotesByLabel: ["publicNotes"],
-	publicNoteValues: ["publicNoteValues"],
-	unshieldPublicNotes: ["unshieldPublicNotes", "publicNoteValues"],
 }
 
 /**
@@ -103,21 +89,10 @@ export function guardAztec(port: AztecPort, refusal: (action: AztecAction) => Re
 	return {
 		balancesByLabel: guard("balancesByLabel"),
 		notesByLabel: guard("notesByLabel"),
-		publicBalance: guard("publicBalance"),
 		transferPrivate: guard("transferPrivate"),
 		transferBatch: guard("transferBatch"),
-		unshield: guard("unshield"),
-		unshieldBatch: guard("unshieldBatch"),
-		shield: guard("shield"),
 		ragequit: guard("ragequit"),
-		exitPublic: guard("exitPublic"),
 		exitPrivate: guard("exitPrivate"),
 		exitPrivateBatch: guard("exitPrivateBatch"),
-		openRequest: guard("openRequest"),
-		payRequest: guard("payRequest"),
-		requestCodes: guard("requestCodes"),
-		publicNotesByLabel: guard("publicNotesByLabel"),
-		publicNoteValues: guard("publicNoteValues"),
-		unshieldPublicNotes: guard("unshieldPublicNotes"),
 	}
 }
