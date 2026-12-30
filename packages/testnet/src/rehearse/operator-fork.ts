@@ -104,7 +104,6 @@ function botDeployment(d: TestnetDeployment, aspApiUrl: string): Parameters<type
 		entrypoint: pool.entrypoint,
 		chainId: d.network.l1ChainId,
 		registry: zeroAddress,
-		tokens: [],
 	}
 }
 

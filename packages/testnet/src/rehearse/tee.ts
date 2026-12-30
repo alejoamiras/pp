@@ -606,7 +606,7 @@ const registerArgv = (c: Ctx, file: string) => [file, "--attestation", attestati
 async function listKeyCase(c: Ctx, d: Full): Promise<string[]> {
 	const key = readListKey(d, forkMode(c), { env: c.env })
 	if (key === undefined) throw new Error("the bound file's registry pins no ASP key")
-	const run = standaloneBotRun(d, { poster: generateKey("l2"), intake: generateKey("l2"), aspSigner: key }, process.pid)
+	const run = standaloneBotRun(d, { poster: generateKey("l2"), aspSigner: key }, process.pid)
 	const config = signerConfigOf(run.config, run.secrets)
 	if (!config) throw new Error("the bot's config carries no ASP signer")
 	const head = await c.l1.getBlock()

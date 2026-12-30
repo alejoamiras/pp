@@ -7,7 +7,7 @@ describe("the Aztec log level", () => {
 			expect(() => assertQuietAztecLogs(spec)).not.toThrow()
 	})
 
-	it("refuses verbose, debug or trace anywhere, since the PXE logs decrypted births there", () => {
+	it("refuses verbose, debug or trace anywhere, since the PXE logs decrypted events and notes there", () => {
 		for (const spec of ["verbose", "debug", "info;verbose:pxe:data", "warn;trace:simulator", "info;verbose:debug_log"]) {
 			expect(() => assertQuietAztecLogs(spec)).toThrow(`LOG_LEVEL is "${spec}"`)
 		}

@@ -139,18 +139,6 @@ describe.skipIf(!RUN)("asp-bot against the local stack", () => {
 			expect(await fatalOf(configOf("no-registry", { registry: missing as Hex }))).toBe(`node: no registry at ${missing}`)
 		})
 
-		it("exits on a token address with no instance on the node", async () => {
-			const missing = Fr.random().toString()
-			expect(await fatalOf(configOf("no-token", { tokens: [missing as Hex] }))).toBe(`node: no token at ${missing}`)
-		})
-
-		it("exits on a token whose instance runs another class", async () => {
-			const id = "0x[0-9a-f]{64}"
-			expect(await fatalOf(configOf("other-class", { tokens: [registry] }))).toMatch(
-				new RegExp(`^token ${registry} runs class ${id} \\(deployed as ${id}\\), not the labelled token's ${id}$`),
-			)
-		})
-
 		it("exits on a registry whose instance runs another class, before registering it", async () => {
 			// The stack's bridge hub: published on the node, and of another class.
 			const other = (manifest as unknown as { bridge: { hub: Hex } }).bridge.hub

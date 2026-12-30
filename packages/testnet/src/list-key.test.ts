@@ -6,13 +6,13 @@ import { LOCAL_ASP, LOCAL_ASP_KEY } from "@pp/bridge-core/sandbox"
 import { type Address, type Hex, keccak256, stringToHex } from "viem"
 import { privateKeyToAddress } from "viem/accounts"
 import { describe, expect, it } from "vitest"
-import { standaloneBotRun } from "./bot-run"
+import { assertBotGeneration, standaloneBotRun } from "./bot-run"
 import { assertDeployable, type Mode, readListKey } from "./guards"
 import { createListKey, generateKey, listKeyPath } from "./keyfile"
 import { redact } from "./redact"
 import { parseDeployment } from "./schema"
 import type { Full } from "./tee-targets"
-import { scratchHome } from "./test-support"
+import { scratchHome, treeGeneration } from "./test-support"
 
 const LIVE: Mode = { kind: "live" }
 const FORK: Mode = { kind: "rehearse-fork", url: "http://127.0.0.1:1" }
@@ -126,7 +126,18 @@ describe("the bot's list key", () => {
 
 describe("the bot's run", () => {
 	const ownG7 = parseDeployment(JSON.parse(readFileSync(new URL("../deployments/testnet-own-g7.json", import.meta.url), "utf8"))) as Full
-	const secrets = { poster: generateKey("l2"), intake: generateKey("l2") }
+	const secrets = { poster: generateKey("l2") }
+
+	it("runs for a file of this tree's classes, and refuses another generation's before any key is read", async () => {
+		await expect(assertBotGeneration((await treeGeneration()) as never)).resolves.toBeUndefined()
+		await expect(assertBotGeneration(ownG7)).rejects.toMatchObject({
+			guard: "generation",
+			message: expect.stringMatching(/^generation: the bot posts for this tree's generation only: expected\.tokenClassId /),
+		})
+		expect(readFileSync(new URL("./cli/bot.ts", import.meta.url), "utf8")).toMatch(
+			/await assertBotGeneration\(d\)\n\tconst keys = readKeys\(/,
+		)
+	})
 
 	it("passes the ASP key, its window and the rollup version exactly when the registry pins a key, as the bot's own check takes them", () => {
 		const aspKey = generateKey("l1")

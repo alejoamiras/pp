@@ -26,7 +26,6 @@ type Manifest = {
 	aztecNode: string
 	chainId: number
 	pool: { aspRegistry: Hex; entrypoint: Hex; aspApiUrl: string }
-	bridge?: { token: Hex }
 }
 type Ready = { url: string; post: { sequence: string; txHash: Hex; l2Block: number } }
 
@@ -69,7 +68,7 @@ function readyOf(child: ReturnType<typeof spawn>, lines: Interface, stderr: stri
 	})
 }
 
-const configOf = (m: Manifest, registry: Hex, runId: string, port: number, tokens: Hex[] = []): StandaloneBotConfig => ({
+const configOf = (m: Manifest, registry: Hex, runId: string, port: number): StandaloneBotConfig => ({
 	deployment: {
 		l1Rpc: m.l1Rpc,
 		aztecNode: m.aztecNode,
@@ -78,7 +77,6 @@ const configOf = (m: Manifest, registry: Hex, runId: string, port: number, token
 		entrypoint: m.pool.entrypoint,
 		chainId: m.chainId,
 		registry,
-		tokens,
 	},
 	runId,
 	port,
@@ -87,7 +85,7 @@ const configOf = (m: Manifest, registry: Hex, runId: string, port: number, token
 })
 
 /** Runs the driver to its exit, sending SIGTERM past `ms`; resolves with its exit code and stderr. */
-function exitOf(config: StandaloneBotConfig, secrets: { poster: Hex; intake?: Hex }, ms = 300_000) {
+function exitOf(config: StandaloneBotConfig, secrets: { poster: Hex }, ms = 300_000) {
 	const stderr: string[] = []
 	const child = spawn(process.execPath, [DRIVER], {
 		stdio: ["ignore", "ignore", "pipe"],
@@ -286,16 +284,6 @@ describe.skipIf(!RUN)("the standalone bot's start-up refusals against the local 
 		const poster = botSecret("poster", other)
 		const { code, stderr } = await exitOf(configOf(m, registry, `${stackRunId}-poster`, reservedPort()), { poster })
 		expect(stderr).toContain(`the registry's poster is not 0x${BigInt(await actorAddressOf(poster)).toString(16)}`)
-		expect(code).toBe(1)
-	})
-
-	it("exits on a registry whose birth intake is not the intake secret's account", async () => {
-		const token = m.bridge?.token
-		if (!token) throw new Error("the stack's manifest names no labelled token")
-		const intake = botSecret("intake", other)
-		const config = configOf(m, registry, `${stackRunId}-intake`, reservedPort(), [token])
-		const { code, stderr } = await exitOf(config, { poster: botSecret("poster", stackRunId), intake })
-		expect(stderr).toContain(`the registry's birth intake is not ${await actorAddressOf(intake)}`)
 		expect(code).toBe(1)
 	})
 })

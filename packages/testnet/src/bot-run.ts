@@ -2,9 +2,20 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { BotSecrets, StandaloneBotConfig } from "@pp/asp-bot/standalone"
 import type { Hex } from "viem"
 import { BOT_SCHEDULE } from "./bot-schedule"
+import { classPinsProblem } from "./class-pins"
 import { GuardError } from "./errors"
 import { generationName } from "./schema"
 import type { Full } from "./tee-targets"
+
+/**
+ * Refuses a file this tree did not make, by class, as the page does: the bot names the empty birth list in every
+ * post, and an older generation's registry may name another.
+ * @throws GuardError `generation` naming the class that differs
+ */
+export async function assertBotGeneration(d: Pick<Full, "bridge" | "expected">): Promise<void> {
+	const problem = await classPinsProblem(d)
+	if (problem) throw new GuardError("generation", `the bot posts for this tree's generation only: ${problem}`)
+}
 
 /**
  * The standalone bot's config and secrets for a generation file. The registry's ASP key, its window and the
@@ -14,7 +25,7 @@ import type { Full } from "./tee-targets"
  */
 export function standaloneBotRun(
 	d: Full,
-	keys: { poster: Hex; intake: Hex; aspSigner?: Hex | undefined },
+	keys: { poster: Hex; aspSigner?: Hex | undefined },
 	pid: number,
 ): { config: StandaloneBotConfig; secrets: BotSecrets } {
 	const args = d.bridge.registryArgs
@@ -34,7 +45,6 @@ export function standaloneBotRun(
 				entrypoint: d.pool.entrypoint,
 				chainId: d.network.l1ChainId,
 				registry: d.bridge.registry,
-				tokens: [d.bridge.token],
 				...(pinned && { aspSigner: args.aspSigner, aspWindowSec: args.aspWindowSec, rollupVersion: d.network.rollupVersion }),
 			},
 			runId: `pp-testnet-bot-${generationName(d)}-${pid}`,
@@ -45,7 +55,6 @@ export function standaloneBotRun(
 		},
 		secrets: {
 			poster: Fr.fromHexString(keys.poster),
-			intake: Fr.fromHexString(keys.intake),
 			...(keys.aspSigner !== undefined && { aspSigner: keys.aspSigner }),
 		},
 	}

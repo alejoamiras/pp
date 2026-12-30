@@ -12,7 +12,6 @@ import { claimRows, PortClaimConflict, releaseNamed } from "@pp/run-isolation/po
 import { privateKeyToAddress } from "viem/accounts"
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 import { DEFAULT_USER_AGENT, fetchLeaves } from "./asp"
-import { NO_BIRTHS } from "./births/reader"
 import { fixed } from "./error-text"
 import { type Ports, Poster } from "./loop"
 import { SnapshotBook } from "./server"
@@ -75,7 +74,6 @@ const config = (o: Partial<StandaloneBotConfig["deployment"]> & { port?: number;
 		entrypoint: ENTRYPOINT,
 		chainId: 11155111,
 		registry: `0x${"01".repeat(32)}`,
-		tokens: [],
 		...o,
 	},
 	runId: o.runId ?? `standalone-test-${process.pid}`,
@@ -99,7 +97,6 @@ describe("the standalone bot", () => {
 				aspRootAt: async () => buildLeanImt(LEAVES).root,
 				aspRoot: scopedRoot(config({ aspApiUrl: asp.url }).deployment),
 				aspLeaves: scopedLeaves(config({ aspApiUrl: asp.url }).deployment),
-				birthLeaves: async () => ({ leaves: [], counts: NO_BIRTHS }),
 				post: async (a, sent) => {
 					sent()
 					record = recordAfter(record, a)
@@ -287,9 +284,7 @@ describe("the standalone bot", () => {
 			["postTimeoutSec", [1], [0, -1, 1.5]],
 			["port", [1, 65_535], [0, 65_536, 1.5]],
 			["listCadenceSec", [0, 900], [-1, 901, 1.5]],
-			["readConcurrency", [1, 32], [0, 33, 1.5]],
 			["tickWarnSec", [1, 1_799], [0, 1_800, 1.5]],
-			["pendingStallTicks", [1, 1_000], [0, 1_001, 1.5]],
 		] as const)("refuses a %s out of range, and takes each bound", (key, taken, refused) => {
 			for (const v of taken) expect(check({ [key]: v })).not.toThrow()
 			for (const v of refused) expect(check({ [key]: v }), String(v)).toThrow(`${key} must be`)
@@ -392,16 +387,6 @@ describe("the standalone bot", () => {
 			).resolves.toBeUndefined()
 			expect(thrown).toEqual([])
 			expect(readFileSync(join(dir, "ports.md"), "utf8")).not.toContain(`| ${port.full} |`)
-		})
-
-		it.each([
-			["an intake secret without tokens", {}, { intake: Fr.random() }],
-			["tokens without an intake secret", { tokens: [`0x${"02".repeat(32)}` as const] }, {}],
-		])("refuses %s", async (_, deployment, secrets) => {
-			const signal = new AbortController().signal
-			await expect(runStandaloneBot(config(deployment), { poster: Fr.random(), ...secrets }, { signal })).rejects.toBeInstanceOf(
-				RangeError,
-			)
 		})
 
 		it("names the bot and the pool in every ASP request, or refuses the config before any", () => {

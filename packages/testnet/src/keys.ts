@@ -12,7 +12,7 @@ export const RUN_KEYS = {
 	deploy: spec("L1_DEPLOYER_KEY", "L2_DEPLOYER_SECRET"),
 	open: spec("GUARDIAN_KEY"),
 	pause: spec("GUARDIAN_KEY"),
-	bot: spec("BOT_POSTER_SECRET", "BOT_INTAKE_SECRET"),
+	bot: spec("BOT_POSTER_SECRET"),
 	seed: spec("CANARY_OWNER_KEY"),
 	"seed-demo": spec("CANARY_OWNER_KEY", "DEMO_OWNER_KEY"),
 	canary: spec("CANARY_OWNER_KEY", "CANARY_SENDER_KEY"),
