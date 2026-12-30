@@ -471,7 +471,13 @@ async function assertUnclaimed(c: Ctx, chunk: readonly { id: string; receipt: Br
 		throw new BridgeFailure("NOT_CLAIMABLE", { claimed })
 }
 
-async function claimBatch(c: Ctx, ids: readonly string[], on: ClaimHooks, { from, amounts, receipts: shown }: ClaimChecked): Promise<Sent> {
+async function claimBatch(
+	c: Ctx,
+	ids: readonly string[],
+	on: ClaimHooks,
+	{ from, amounts, receipts: shown }: ClaimChecked,
+	live: () => void,
+): Promise<Sent> {
 	if (ids.length === 0 || ids.length > CLAIMS_PER_TX || new Set(ids).size !== ids.length)
 		throw new RangeError(`a claim batch carries 1 to ${CLAIMS_PER_TX} distinct records`)
 	const known = await Promise.all(ids.map((id, i) => knownOrRead(c, id, shown[i])))
@@ -492,6 +498,8 @@ async function claimBatch(c: Ctx, ids: readonly string[], on: ClaimHooks, { from
 	// output seed; the transaction carries one.
 	const batch = await sponsoredBatch(appAddress((await sponsoredFpcAddress()).toString()), parts)
 	const receipts = known.map((k) => k.receipt)
+	// A session closed while the claim was prepared, as Forget this device closes it, asks the enclave nothing.
+	live()
 	const payload = c.sealer
 		? await c.sealer.seal({ client: c.client, session: c.s, receipts, recipient: from, claims: batch })
 		: withOneOutputSeed(batch, SdkAddress.fromStringUnsafe(c.deps.aztec.deployment.token))
@@ -528,7 +536,7 @@ function batchPort(c: Ctx, live: () => void): BatchPort {
 		},
 		async claim(ids, on, checked) {
 			live()
-			return claimBatch(c, ids, on, checked)
+			return claimBatch(c, ids, on, checked, live)
 		},
 	}
 }
@@ -584,6 +592,8 @@ function stackSession(c: Ctx): Session {
 			await c.client.checkSponsor(0n)
 			const claims = await c.client.claimPayload(s, receipt)
 			const receipts = [receipt]
+			// As in a batch: a session closed meanwhile asks the enclave nothing.
+			live()
 			const payload = c.sealer ? await c.sealer.seal({ client: c.client, session: s, receipts, recipient, claims }) : claims
 			return sendClaims(c, on, recipient, receipts, payload)
 		},
@@ -652,8 +662,12 @@ export function stackSessions(deps: SessionDeps): SessionPort {
 				sealer,
 			})
 		},
-		// A mined bridge stays recoverable from the signature and the chain; an unmined record goes with the journal.
-		forget: async () => forgetJournal(deps.storage),
+		// A mined bridge stays recoverable from the signature and the chain; an unmined record goes with the journal, and
+		// every kept seed and anchor with them.
+		forget: async () => {
+			sealer?.forget()
+			return forgetJournal(deps.storage)
+		},
 	}
 }
 

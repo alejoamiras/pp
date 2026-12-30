@@ -118,9 +118,9 @@ export interface SessionPort {
 	/** Asks `sign` for the secret-derivation signature, which stays inside the session. */
 	open(a: { owner: Address; sign(td: TypedDataDefinition): Promise<Hex> }): Promise<Session>
 	/**
-	 * Deletes every bridge record this device keeps. A bridge already mined stays recoverable from the
-	 * signature and the chain (`recover`); an unmined one is forgotten, so its note bridges again with no
-	 * override.
+	 * Deletes every bridge record this device keeps, and the seed and anchor kept for each claim that did not land. A
+	 * bridge already mined stays recoverable from the signature and the chain (`recover`); an unmined one is forgotten,
+	 * so its note bridges again with no override.
 	 */
 	forget(): Promise<void>
 }
@@ -558,9 +558,10 @@ export interface ExitPort {
 	/**
 	 * Every exit paying `payee`, oldest first; one transaction that cannot be read leaves only its own rows without a
 	 * ticket. `onRows` hears each transaction's rows once, as they are read, before the listing ends, and never an
-	 * empty list: a caller that joins a running listing first hears the rows read so far.
+	 * empty list: a caller that joins a running listing first hears the rows read so far. `kept` marks a final
+	 * transaction's rows that an earlier listing of this session read, which it does not read again.
 	 */
-	tickets(payee: Address, onRows?: (rows: readonly ExitRow[]) => void): Promise<ExitRow[]>
+	tickets(payee: Address, onRows?: (rows: readonly ExitRow[], kept: boolean) => void): Promise<ExitRow[]>
 	/** One ticket's status: larger amounts start sooner, every read in time, and status reads take turns with a listing's. */
 	status(t: ExitTicket): Promise<ExitStatus>
 	/**
@@ -744,6 +745,11 @@ export interface ReceiptPort {
 	 * @throws on a failed read, an inconclusive one, or a commitment no listing holds
 	 */
 	requestStatus(commitment: bigint): Promise<RequestStatus>
+	/**
+	 * Drops every listing and scan `requestStatus` keeps, as Forget this device does. A listing or scan under way, or
+	 * asked for before and started after, keeps nothing; a status asked for afterwards needs a listing again.
+	 */
+	forgetRequestStatuses(): void
 }
 
 /** Waits that are not chain time (the prove deadline, the preflight's age), injected so tests run them virtually. */

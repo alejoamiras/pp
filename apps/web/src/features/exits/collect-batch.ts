@@ -133,6 +133,7 @@ export async function runCollectAll(
 	onPlan?: (plan: readonly SettlePlan[]) => void,
 ): Promise<BatchEnd> {
 	if (!views.every((v) => collectable(d.collecting, v))) return { results: views.map(() => ({ kind: "busy" })) }
+	const era = d.leftOut.era()
 	const guard = collectHandoff(
 		d.live,
 		from,
@@ -152,7 +153,10 @@ export async function runCollectAll(
 	const { results } = await batch
 	const keysOf = (want: (r: TicketResult) => boolean) => views.filter((_, i) => want(results[i] as TicketResult)).map(exitKey)
 	d.leftOut.clear(keysOf(paidOut))
-	d.leftOut.mark(keysOf((r) => r.kind === "refused"))
+	d.leftOut.mark(
+		keysOf((r) => r.kind === "refused"),
+		era,
+	)
 	d.refresh()
 	return batch
 }

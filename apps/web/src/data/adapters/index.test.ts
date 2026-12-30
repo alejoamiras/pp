@@ -66,6 +66,8 @@ let exitDeps: Record<string, unknown> | null = null
 let feedDeps: Record<string, unknown> | null = null
 /** Each record feed built, as the calls made of it, in order. */
 const feeds: string[][] = []
+/** What the loaded requests were asked, in order. */
+const requestCalls: string[] = []
 /** The session chunk's claims sealer, which the sealed send must be handed. */
 const claimsSealer = { watch: { subscribe: () => () => {} }, enclave: { link: async () => ({}) } }
 /** The allow list's own progress callback, and its answer to a Check again. */
@@ -109,7 +111,13 @@ const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> 
 	},
 	requests: {
 		path: "./requests",
-		module: { stackRequests: () => ({ requestCodes: async () => [], requestStatus: async () => ({ status: "waiting" }) }) },
+		module: {
+			stackRequests: () => ({
+				requestCodes: async () => requestCalls.push("codes") && [],
+				requestStatus: async () => requestCalls.push("status") && { status: "waiting" },
+				forgetRequestStatuses: () => requestCalls.push("forget"),
+			}),
+		},
 	},
 	session: {
 		path: "./session",
@@ -202,6 +210,7 @@ beforeEach(() => {
 	allowProgress = null
 	allowCalls.length = 0
 	exitCalls.length = 0
+	requestCalls.length = 0
 	sendCalls.length = 0
 	sealedDeps = null
 	ragequitDeps = null
@@ -466,6 +475,17 @@ test("an exits read asked for before a forget that comes while the exits load is
 	await source.exits.status({} as never)
 	source.exits.forget()
 	expect(exitCalls).toEqual(["tickets", "forget", "status", "forget"])
+})
+
+test("a request read asked for before a forget that comes while the requests load is forgotten once it starts", async () => {
+	const source = await (await import("./index")).loadSource()
+	const read = source.aztec.requestCodes(OWNER)
+	source.receipts.forgetRequestStatuses()
+	await expect(read).resolves.toEqual([])
+	expect(requestCalls).toEqual(["codes", "forget"])
+	await source.receipts.requestStatus(1n)
+	source.receipts.forgetRequestStatuses()
+	expect(requestCalls).toEqual(["codes", "forget", "status", "forget"])
 })
 
 test("the adapters see the connection's wallet only once the connector holds one", async () => {

@@ -224,7 +224,7 @@ describe("the page's claims S1", () => {
 
 	// Fails if a repeat of a claim the enclave already signed, or may have, asks it for another body: each claim has few
 	// signing attempts, and only the same request at the same anchor and seed is answered from memory without counting.
-	test("keeps one seed and anchor for a claim until it lands, and a seed is the transaction's output seed", async () => {
+	test("keeps one seed and anchor for a claim until it lands or the sealer forgets them, and a seed is the transaction's output seed", async () => {
 		const r = sealerRig({ answers: [new PolicySignerRefused("BUSY")] })
 		expect(await codeOf(r.sealer.seal(r.claim([R1, R2])))).toBe("SIGNER_BUSY")
 		await r.sealer.seal(r.claim([R1, R2]))
@@ -239,6 +239,9 @@ describe("the page's claims S1", () => {
 		r.sealer.landed(RECIPIENT, [R1, R2])
 		await r.sealer.seal(r.claim([R1, R2]))
 		expect([r.anchor.mock.calls.length, r.seedOf(3) === r.seedOf(0)]).toEqual([3, false])
+		r.sealer.forget()
+		await r.sealer.seal(r.claim([R2, R1]))
+		expect([r.anchor.mock.calls.length, r.seedOf(4) === r.seedOf(2)]).toEqual([4, false])
 	})
 
 	// Fails if a seal that starts while another of the same claim is still preparing draws a seed of its own, which the

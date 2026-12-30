@@ -87,6 +87,7 @@ const receiptsOf = (aztec: ReceiptPort["aztec"], view?: ReceiptPort["aztecRevert
 	aztec,
 	aztecRevertView: view ?? (() => Promise.reject(new Error("the node's socket closed"))),
 	requestStatus: async () => ({ status: "waiting" as const }),
+	forgetRequestStatuses: () => {},
 })
 
 const included = (): ReceiptPort => receiptsOf(vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ status: "success" }))
