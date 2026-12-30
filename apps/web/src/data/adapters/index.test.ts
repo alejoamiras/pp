@@ -100,6 +100,7 @@ const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> 
 				}),
 				transferBatch: async (_from: unknown, a: unknown) => {
 					batchSeen = structuredClone(a)
+					sendCalls.push("token batch")
 					return { status: "success" }
 				},
 				transferPrivate: async () => sendCalls.push("token sends") && { status: "success" },
@@ -141,6 +142,7 @@ const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> 
 				sealedDeps = d
 				return {
 					transferPrivate: async () => sendCalls.push("sealed") && { status: "success" },
+					transferBatch: async () => sendCalls.push("sealed batch") && { status: "success" },
 					forget: () => sendCalls.push("forget"),
 				}
 			},
@@ -385,15 +387,20 @@ test.each(["ragequitSeed", "sendSeed"] as const)(
 // without it reads the ASP's record, or one with it has no background read for its send to take, reads another bot, or
 // hands its send anything but the last record its one feed read, as a send that reads the bot itself.
 test.each([
-	{ s1: true, sent: ["sealed", "forget"] },
-	{ s1: false, sent: ["token sends"] },
-])("a build whose claims publish an S1: $s1; its private send and drops reach $sent", async ({ s1, sent }) => {
+	{ s1: true, sent: ["sealed", "sealed batch", "forget"] },
+	{ s1: false, sent: ["token sends", "token batch"] },
+])("a build whose claims publish an S1: $s1; its private sends and drops reach $sent", async ({ s1, sent }) => {
 	mocked.claimsPublishS1 = s1
 	const source = await (await import("./index")).loadSource()
 	const on = { epoch: 1, handoff: () => {}, live: () => true }
 	await expect(source.aztec.transferPrivate(OWNER, { to: OWNER, amount: 1n, label: 1n }, on)).resolves.toMatchObject({
 		status: "success",
 	})
+	const sends = [
+		{ label: 1n, amount: 1n },
+		{ label: 2n, amount: 1n },
+	]
+	await expect(source.aztec.transferBatch(OWNER, { to: OWNER, sends }, on)).resolves.toMatchObject({ status: "success" })
 	source.sendSeed?.forget()
 	expect(sendCalls).toEqual(sent)
 	if (s1) {

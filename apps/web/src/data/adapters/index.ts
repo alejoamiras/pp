@@ -284,7 +284,9 @@ const aztec: AztecPort = {
 	// Copied before the chunk loads, so a caller's change to its rows meanwhile reaches neither the checks nor the payload.
 	transferBatch: async (from, { to, sends }, on) => {
 		const rows = checkedBatch(sends)
-		return (await loadSends()).transferBatch(from, { to, sends: rows }, on)
+		return claimsPublishS1
+			? (await loadSealedSend()).transferBatch(from, { to, sends: rows }, on)
+			: (await loadSends()).transferBatch(from, { to, sends: rows }, on)
 	},
 	unshield: async (from, a, on) => (await loadSends()).unshield(from, a, on),
 	// As `transferBatch`: copied before the chunk loads.

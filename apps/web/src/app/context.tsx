@@ -13,7 +13,7 @@ import {
 } from "react"
 import type { Address, Hash } from "viem"
 import { dispatchRefusal, guardAztec, type Refusal } from "../data/actions"
-import { type AztecAction, pageOffers } from "../data/capabilities"
+import { type AztecAction, pageOffers, sendNeedsSpendWallet } from "../data/capabilities"
 import { type PageOffers, pageMessageOf, type UiCode } from "../data/errors"
 import { bridgeFinished } from "../data/model"
 import { holdsOf } from "../data/reconcile"
@@ -141,7 +141,12 @@ function useAztecSide(source: DataSource, live: LiveStore) {
 		[connection, stage, source],
 	)
 	const aztec = useMemo(
-		() => guardAztec(source.aztec, (a) => dispatchRefusal(grant.current, a, stage, source.deployment)),
+		() =>
+			guardAztec(
+				source.aztec,
+				(a) => dispatchRefusal(grant.current, a, stage, source.deployment),
+				sendNeedsSpendWallet(source.deployment),
+			),
 		[source, stage],
 	)
 	const { ragequitSeed, sendSeed } = source

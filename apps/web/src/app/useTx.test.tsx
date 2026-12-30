@@ -909,6 +909,29 @@ test.each(["transferPrivate", "ragequit"] as const)(
 	},
 )
 
+// Fails if an expiry notice reaches past its own transaction: a series' step that landed beside it, from the same
+// notes' account, would read as undone, and the user would pay it again.
+test("Refresh ends an expired send's hold beside one that landed, and names only the expired transaction", async () => {
+	const LANDED: Hex = `0x${"12".repeat(32)}`
+	const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ status: "dropped" })
+	const read = vi.fn<ReceiptPort["aztecRevertView"]>().mockResolvedValue(view({ status: "dropped" }, PAST, null))
+	const { result } = tx({ receipts: receiptsOf(aztec, read) })
+	await act(async () => {
+		await result.current.run("transferPrivate", FROM, async (on) => ({ ...(await landing(on)), txHash: LANDED }), OPTS)
+	})
+	await act(async () => {
+		await result.current.run("transferPrivate", FROM, unansweredBy(EXPIRES), OPTS)
+	})
+	await act(async () => {
+		await result.current.check()
+	})
+	expect([result.current.blocked("transferPrivate", FROM), result.current.expired]).toEqual([
+		null,
+		[{ txHash: TX_HASH, from: FROM, action: "transferPrivate", amount: 5n }],
+	])
+	expect(read.mock.calls.flat()).not.toContain(LANDED)
+})
+
 test("Refresh asks the second view only once the first has returned", async () => {
 	const aztec = vi.fn<ReceiptPort["aztec"]>().mockResolvedValue({ status: "dropped" })
 	let answer = (_: RevertView) => {}

@@ -52,10 +52,15 @@ const GRANTED: readonly AztecAction[] = [
 	"payRequest",
 ]
 
-/** The names of every action the build refuses, read from its refusals, each name once. */
-const refusedNames = (d: Parameters<typeof buildRefusal>[1]): string[] => [
-	...new Set((Object.keys(NAMES) as AztecAction[]).filter((a) => buildRefusal(a, d) !== undefined).map((a) => NAMES[a])),
-]
+/**
+ * The names the build refuses, read from its refusals, each once: a name whose actions are only partly refused stays
+ * off, since its button still sends through the others.
+ */
+function refusedNames(d: Parameters<typeof buildRefusal>[1]): string[] {
+	const actions = Object.keys(NAMES) as AztecAction[]
+	const open = new Set(actions.filter((a) => buildRefusal(a, d) === undefined).map((a) => NAMES[a]))
+	return [...new Set(actions.map((a) => NAMES[a]).filter((name) => !open.has(name)))]
+}
 
 const H3 = "text-cap font-bold tracking-[0.06em] text-ink-3 uppercase"
 

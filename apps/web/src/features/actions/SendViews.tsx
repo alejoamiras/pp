@@ -12,7 +12,7 @@ import type { LeftOut, SendFunds } from "./send-funds"
 
 type SendRoom = ReturnType<typeof sendMax<LeftOut>>
 import { type SeriesEnd, type SeriesStep, type StepResult, sendMinutes } from "./series"
-import { COUNT_SEEN, FailedCallout, FIRST_SEND, RevertLine, UNREAD } from "./shared"
+import { COUNT_SEEN, FailedCallout, FIRST_SEND, LINKED_LABELS, RevertLine, SpendWindowNote, UNREAD } from "./shared"
 import type { SeriesState } from "./useSendSeries"
 
 function useUnits() {
@@ -108,7 +108,7 @@ export function RoomNote({
 	)
 }
 
-/** Before the confirm: approvals and time first, then which labels pay, then what the recipient learns. */
+/** Before the confirm: approvals and time first, then which labels pay, then what the recipient learns and, where the wallet seals, the window. */
 export function SendPreview({ plan, from, recipient }: { plan: SendPlan<LeftOut>; from: AztecAddress; recipient: AztecAddress | null }) {
 	const { tx } = useApp()
 	return (
@@ -126,6 +126,8 @@ export function SendPreview({ plan, from, recipient }: { plan: SendPlan<LeftOut>
 					))}
 				</ol>
 				<p className="text-xs text-ink-3">{COUNT_SEEN}</p>
+				{plan.txs.some((sends) => sends.length > 1) ? <p className="text-xs text-ink-3">{LINKED_LABELS}</p> : null}
+				<SpendWindowNote />
 			</section>
 			{recipient && tx.isNewRecipient(from, recipient) ? (
 				<Callout tone="attn" title="First send to this recipient">

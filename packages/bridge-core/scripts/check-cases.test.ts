@@ -34,29 +34,40 @@ test("the experimental stack's group needs each of its cases, TP1's three by nam
 	}
 })
 
-test("a report fails on any test skipped or left to do, but a case the other job runs whole, skipped in its file", () => {
+test("a report fails on any test skipped or left to do, but a case another job runs whole, skipped in its own file", () => {
 	const elsewhere = SKIPS_RUN_IN.bridge
 	const file = (name: string, ...a: [string, string][]) => ({
 		name,
 		status: "passed",
 		assertionResults: a.map(([title, status]) => ({ title, status })),
 	})
-	const stack = `/w/packages/bridge-core/${elsewhere?.file}`
+	const [stack, labels] = (elsewhere ?? []).map((e) => `/w/packages/bridge-core/${e.file}`)
+	expect((elsewhere ?? []).map((e) => e.group)).toEqual(["stack-x", "stack-x-labels"])
 	const r = {
 		success: true,
 		testResults: [
-			file(stack, ["TP7 sent after expiry", "skipped"], ["TP1 pair: two labels", "skipped"]),
+			file(stack!, ["TP7 sent after expiry", "skipped"], ["TP1 pair: two labels", "skipped"]),
+			file(labels!, ["TP1 labels: eight", "skipped"]),
 			file("/w/a.test.ts", ["OL1 opens", "passed"]),
 		],
 	}
 	expect(unrunTests([r], elsewhere)).toEqual([])
-	expect(unrunTests([r])).toEqual(["TP7 sent after expiry: skipped", "TP1 pair: two labels: skipped"])
-	// The same skips in another file, or a test of no stack-x case in that file, are not allowed.
+	expect(unrunTests([r])).toEqual(["TP7 sent after expiry: skipped", "TP1 pair: two labels: skipped", "TP1 labels: eight: skipped"])
+	// The same skips in another file, or in the other job's file, or a test of no case in that file, are not allowed.
 	const other = {
 		success: true,
-		testResults: [file("/w/other.stack.test.ts", ["TP7 again", "skipped"]), file(stack, ["OL2 refuses", "skipped"])],
+		testResults: [
+			file("/w/other.stack.test.ts", ["TP7 again", "skipped"]),
+			file(stack!, ["OL2 refuses", "skipped"], ["TP1 labels: eight", "skipped"]),
+			file(labels!, ["TP7 again", "skipped"]),
+		],
 	}
-	expect(unrunTests([other], elsewhere)).toEqual(["TP7 again: skipped", "OL2 refuses: skipped"])
+	expect(unrunTests([other], elsewhere)).toEqual([
+		"TP7 again: skipped",
+		"OL2 refuses: skipped",
+		"TP1 labels: eight: skipped",
+		"TP7 again: skipped",
+	])
 	// A file that failed to load has no tests to read; the report and the file still say so.
 	const unloaded = { success: false, testResults: [{ name: "/w/b.test.ts", status: "failed", assertionResults: [] }] }
 	expect(unrunTests([unloaded], elsewhere)).toEqual(["report 1: success false", "/w/b.test.ts: failed"])
