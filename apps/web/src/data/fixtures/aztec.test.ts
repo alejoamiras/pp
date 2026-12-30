@@ -56,7 +56,7 @@ describe("the fixture Aztec port", () => {
 		const handoff = vi.fn()
 		const part = (label: bigint, amount = 1n) => ({ label, amount })
 		const batch = (to: AztecAddress, sends: ReturnType<typeof part>[]) =>
-			aztec.transferBatch(ACCOUNTS.aztec, { to, sends }, { epoch: 0, handoff })
+			aztec.transferBatch(ACCOUNTS.aztec, { to, sends }, { epoch: 0, handoff, live: () => true })
 		await expect(batch(ACCOUNTS.aztec2, [part(LABELS.active), part(LABELS.revoked)])).rejects.toMatchObject({ code: "LABEL_ABSENT" })
 		await expect(batch(ACCOUNTS.aztec2, [part(LABELS.active, 41_000_000n)])).rejects.toMatchObject({ code: "OVER_NOTE_CAP" })
 		await expect(batch(`0x${"0".repeat(63)}3` as AztecAddress, [part(LABELS.active)])).rejects.toMatchObject({
@@ -77,7 +77,7 @@ describe("the fixture Aztec port", () => {
 		})
 		const handoff = vi.fn()
 		const batch = (sends: { label: bigint; amount: bigint }[]) =>
-			aztec.transferBatch(ACCOUNTS.aztec, { to: ACCOUNTS.aztec2, sends }, { epoch: 0, handoff })
+			aztec.transferBatch(ACCOUNTS.aztec, { to: ACCOUNTS.aztec2, sends }, { epoch: 0, handoff, live: () => true })
 		// A 75 spends 8 notes and a 65 spends 7, each returning change: six 75s count 63, five and a 65 count 62.
 		const changed = (n: number) => labels.slice(0, n).map((label) => ({ label, amount: 75n }))
 		await expect(batch(changed(6))).rejects.toMatchObject({ code: "OVER_TX_LIMIT" })
@@ -139,7 +139,7 @@ describe("the fixture Aztec port", () => {
 		]
 		const before = structuredClone(w.s.aztecNotes)
 		w.update((s) => void s.faults.fail.push({ op: "transferPrivate", code: "REVERTED" }))
-		await expect(aztec.transferBatch(from, { to, sends }, { epoch: 0, handoff: () => {} })).resolves.toMatchObject({
+		await expect(aztec.transferBatch(from, { to, sends }, { epoch: 0, handoff: () => {}, live: () => true })).resolves.toMatchObject({
 			status: "reverted",
 		})
 		// The later label leaves the list after the handoff, before the wallet proves: its check fails, so no part applies.
@@ -147,10 +147,12 @@ describe("the fixture Aztec port", () => {
 			w.update((s) => {
 				s.allowList.pool = s.allowList.pool.filter((l) => l !== second)
 			})
-		await expect(aztec.transferBatch(from, { to, sends }, { epoch: 0, handoff: revoke })).resolves.toMatchObject({ status: "reverted" })
+		await expect(aztec.transferBatch(from, { to, sends }, { epoch: 0, handoff: revoke, live: () => true })).resolves.toMatchObject({
+			status: "reverted",
+		})
 		expect(w.s.aztecNotes).toEqual(before)
 		w.update((s) => void s.allowList.pool.push(second))
-		await expect(aztec.transferBatch(from, { to, sends }, { epoch: 0, handoff: () => {} })).resolves.toMatchObject({
+		await expect(aztec.transferBatch(from, { to, sends }, { epoch: 0, handoff: () => {}, live: () => true })).resolves.toMatchObject({
 			status: "success",
 		})
 		const held = (owner: typeof from) => w.s.aztecNotes.filter((n) => n.owner === owner).map((n) => [n.label, n.value])

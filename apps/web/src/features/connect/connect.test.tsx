@@ -413,6 +413,12 @@ describe("the shell", () => {
 			b: { pin: PIN_POLICY },
 			refused: ["Send privately", "Send from several labels", "Unshield", "Withdraw to Ethereum", "Request a payment"],
 		},
+		// A send from several labels goes out sealed here, though the pair it never uses stays refused.
+		{
+			build: "a pin, with claims that publish an S1",
+			b: { pin: PIN_POLICY, claimS1: true as const },
+			refused: ["Unshield", "Withdraw to Ethereum", "Request a payment"],
+		},
 	])("Details on a page with $build lists the build's refusals apart from what the wallet allows", async ({ b, refused }) => {
 		const app = renderApp({ build: b })
 		await connectAztec(app.user)
@@ -436,6 +442,8 @@ describe("the shell", () => {
 						.getAllByRole("listitem")
 						.map((li) => li.textContent),
 		).toEqual(refused)
+		// A build whose wallet seals its ragequit has its own sentence, which the next test reads.
+		if ("claimS1" in b) return
 		const recovery = dialog.getByTestId("recovery-precise").textContent
 		const leaves = !refused.includes("Leave to Ethereum (ragequit)")
 		expect(recovery).toBe((leaves ? RECOVERY_PRECISE : RECOVERY_PRECISE_NO_EXITS).replaceAll("`", ""))

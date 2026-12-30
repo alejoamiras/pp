@@ -187,7 +187,6 @@ window.__ppTestWallet = {
 		;(await boot()).denyNextConsent = true
 	},
 	consents: async () => (await boot()).consents.map((c) => ({ ...c, accounts: [...c.accounts] })),
-	completeAddress: async (address) => (await boot()).completeAddressOf(address),
 	sealSpendRequest,
 	sendAgain: async () => {
 		if (!lastSend) throw new Error("test wallet: no sendTx to send again")

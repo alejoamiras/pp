@@ -295,7 +295,7 @@ export async function harness(tee: string, world: SpendWorld<RagequitWorld | Scr
 	const { w, spend, link, held } = world
 	const calls: string[] = []
 	const consents: ConsentRequest[] = []
-	const sealed: { x: Hex; plaintext: string }[] = []
+	const sealed: { x: Hex; y: Hex; plaintext: string }[] = []
 	const pins: TeePinResult[] = []
 	const clock = { now: 0 }
 	/** The chain's latest block as the node reports it; a test moves its time. */
@@ -361,7 +361,7 @@ export async function harness(tee: string, world: SpendWorld<RagequitWorld | Scr
 		node: node as unknown as SealSpendDeps["node"],
 		seal: async (recipient, plaintext) => {
 			calls.push("seal")
-			sealed.push({ x: bytesToHex(recipient.x), plaintext: new TextDecoder().decode(plaintext) })
+			sealed.push({ x: bytesToHex(recipient.x), y: bytesToHex(recipient.y), plaintext: new TextDecoder().decode(plaintext) })
 			return { payload: Uint8Array.of(0xab, sealed.length), responseKey: new Uint8Array(16).fill(0xef) }
 		},
 		now: () => clock.now,

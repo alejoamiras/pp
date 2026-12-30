@@ -32,8 +32,6 @@ export interface TestWalletControl {
 	denyNextConsent: () => Promise<void>
 	/** Every consent the wallet was asked for since it booted, in order. */
 	consents: () => Promise<ConsentRequest[]>
-	/** The complete address (`CompleteAddress.toString()`) of an account the wallet holds. */
-	completeAddress: (address: string) => Promise<string>
 	/** The wallet method an app's `sealSpendRequest` reaches, through the getWallet the SDK's handler holds. */
 	sealSpendRequest: (intent: string, tee: string) => Promise<SealSpendResult>
 	/**
