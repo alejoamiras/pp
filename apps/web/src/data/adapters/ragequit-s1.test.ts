@@ -436,17 +436,31 @@ describe("the page's ragequit through the wallet's seal", () => {
 	})
 
 	// Fails if a refusal the front gives in the clear keeps the seed when its code ends the spend, so the retry is an intent
-	// the wallet answers from a spend this enclave refused, or drops it when the code is transient or the transport failed,
-	// so the wallet seals again and the enclave counts another of these notes' signatures.
+	// the wallet answers from a spend this enclave refused, or drops it when the code is transient, the answer was no
+	// front's code (malformed: the same sealed request asked again costs no new digest) or the transport failed, so the
+	// wallet seals again and the enclave counts another of these notes' signatures.
 	test.each<[string, string, boolean, () => Promise<string>]>([
 		["policy code", "SIGNER_REFUSED", false, async () => clear("S1_UNBALANCED")],
-		["malformed answer", "SIGNER_REFUSED", false, async () => "{"],
+		["malformed answer", "SIGNER_REFUSED", true, async () => "{"],
 		["BUSY", "SIGNER_BUSY", true, async () => clear("BUSY")],
 		["UNAVAILABLE", "SIGNER_BUSY", true, async () => clear("UNAVAILABLE")],
 		["failed transport", "NOT_SENT", true, () => Promise.reject(new Error("socket hang up"))],
 	])("the front's %s before the handoff reads as %s, and keeps the seed: %s", async (_, read, kept, sealedAnswer) => {
 		const r = rig({ sealedAnswer })
 		expect(await outcome(r.run())).toBe(read)
+		await outcome(r.run())
+		const [first, retry] = r.seeds()
+		expect(retry === first).toBe(kept)
+	})
+
+	// Fails if a seal refused because the spend its seed was kept for ended keeps that seed, so the retry asks for the ended
+	// spend again; or if another seal refusal drops it, so a retry asks for another spend.
+	test.each([
+		["SPEND_ENDED", false],
+		["SPEND_BUSY", true],
+	] as const)("a seal refused with %s keeps the seed: %s", async (refusal, kept) => {
+		const r = rig({ seal: async () => ({ ok: false, refusal }) })
+		expect(await outcome(r.run())).toBe(refusal)
 		await outcome(r.run())
 		const [first, retry] = r.seeds()
 		expect(retry === first).toBe(kept)

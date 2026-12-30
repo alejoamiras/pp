@@ -56,8 +56,8 @@ export const SPEND_WALLET_REFUSALS = [
 	/** One build is running and two are waiting. */
 	"SPEND_BUSY",
 	/**
-	 * A replay's kept spend was sent, or ran past the time its consent showed, while that consent was open; this call
-	 * built and sent nothing.
+	 * A replay's kept spend ended while its consent was open: it was sent or is being sent, it was refused or replaced, or
+	 * it ran past the time that consent showed. This call built and sent nothing.
 	 */
 	"SPEND_ENDED",
 	// A screened transfer's record: checked before consent, at the tip, and again at the simulation's anchor.
@@ -145,7 +145,9 @@ export type SealedSendRefusal = (typeof SEALED_SEND_REFUSALS)[number]
 /**
  * The refusals after which the same handle may be sent again, with a new answer to the same sealed request: the
  * enclave was full or failed, or the wallet could not read L1. Every other refusal ends the spend: the wallet drops its
- * entry and answers that handle with the same refusal from then on, and a new attempt is a new seal.
+ * entry and answers that handle with the same refusal from then on, and a new attempt is a new seal, which costs one of
+ * the notes' four digests. That includes `RESPONSE_MALFORMED`: the front's transport already protects the answer, so a
+ * garbled ciphertext inside a well-formed answer is too rare to keep the spend for.
  */
 export const TRANSIENT_SEALED_SEND_REFUSALS = ["UNAVAILABLE", "BUSY", "L1_UNAVAILABLE"] as const satisfies readonly SealedSendRefusal[]
 

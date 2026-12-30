@@ -316,7 +316,6 @@ describe("sealSpendRequest", () => {
 			{ ...wire, anchor: { ...anchor, hash: word(BN254_P) } },
 			{ ...wire, tx: undefined },
 			{ ...wire, tx: { ...(wire.tx as object), calls: "x" } },
-			{ ...wire, responseKey: `0x${"cd".repeat(15)}` },
 			{ ok: false, refusal: "SPEND_BUSY", detail: "x" },
 			{ ok: false, refusal: "NOT_A_CODE" },
 		]

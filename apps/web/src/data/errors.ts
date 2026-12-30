@@ -258,7 +258,7 @@ export const SPEND_REFUSAL_MESSAGES: Record<SpendWalletRefusal, string> = {
 	SIMULATION_FAILED: "Your wallet found that this transaction would fail, so nothing was sent. Refresh your balances, then try again.",
 	SPEND_BUSY: "Your wallet is still building other requests for the enclave, so nothing was sent. Try again in a moment.",
 	SPEND_ENDED:
-		"While you were approving this again, your wallet's earlier approval of it ended: it was sent, or its time ran out. This approval sent nothing. Check your recent activity before you try again.",
+		"While you were approving this again, your wallet's earlier approval of it ended: it was sent or is being sent, it was refused or replaced, or its time ran out. This approval sent nothing. Check your Aztec wallet's activity before you try again.",
 	ASP_RECORD_STALE: ASP_RECORD_SENTENCES.ASP_RECORD_STALE({}),
 	ASP_RECORD_UNFIT: ASP_RECORD_SENTENCES.ASP_RECORD_UNFIT({}),
 	ASP_RECORD_UNTRUSTED: ASP_RECORD_SENTENCES.ASP_RECORD_UNTRUSTED({}),

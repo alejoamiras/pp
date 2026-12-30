@@ -40,8 +40,8 @@ page lists where it departs from what a real wallet does.
 8. Ask consent on every call, a replay included, before any lookup that depends on your accounts. Show the account,
    the network, the token, the recipient or payee, each label and its amount, the enclave, who pays the fee, and that
    approving sends the transaction once, within a stated time of the approval. A replay shows the time left; it
-   never extends it. If that spend is sent, or runs out, while the consent is open, refuse (`SPEND_ENDED`) and build
-   nothing.
+   never extends it. If that spend ends while the consent is open (it is sent or being sent, refused or replaced, or
+   runs out), refuse (`SPEND_ENDED`) and build nothing.
 9. Seal only for an account you hold that was imported for the bridge. Keep its nullifier key in memory; it leaves
    only inside sealed plaintext.
 10. Build the payload yourself from the intent; never take a payload, request, link or notes from the page. Put the

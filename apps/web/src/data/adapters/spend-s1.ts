@@ -212,10 +212,11 @@ async function relayed(
 		return { answer: await (o.relay ?? relaySealed)(step.signer, ready.sealed.payload as Hex), failed: step.failed }
 	} catch (err) {
 		step.failed(err)
-		// A refusal in the clear ends the attempt as a sealed one does: only a transient code keeps the seed for a retry,
-		// which the wallet's kept spend then answers. The spend a refusal leaves kept can send only with an S1 for its own
-		// request, which this enclave refused, and ends at its deadline.
-		if (err instanceof PolicySignerRefused && !TRANSIENT.has(err.code as SealedSendRefusal)) attempt.drop()
+		// A code the front named in the clear ends the attempt as a sealed one does, unless it is transient. The page's own
+		// `RESPONSE_MALFORMED` keeps the seed: the retry asks the same sealed request again, which costs the enclave no new
+		// digest. The spend a refusal leaves kept can send only with an S1 for its own request, which this enclave
+		// refused, and ends at its deadline.
+		if (err instanceof PolicySignerRefused && !keepsSeed(err.code)) attempt.drop()
 		// A drop while the enclave was asked outranks its answer, which would explain a send already dropped.
 		attempt.check()
 		throw err
@@ -264,6 +265,8 @@ const S1_CHECKS: ReadonlySet<string> = new Set<SealedSendRefusal>([
 	"NODE_INCONSISTENT",
 ])
 const TRANSIENT: ReadonlySet<SealedSendRefusal> = new Set(TRANSIENT_SEALED_SEND_REFUSALS)
+/** Whether a clear `PolicySignerRefused` of `code` leaves the seed for a retry: a transient code, or no front's at all. */
+const keepsSeed = (code: string): boolean => code === "RESPONSE_MALFORMED" || TRANSIENT.has(code as SealedSendRefusal)
 
 /**
  * The wallet's refusal of a sealed send as the failure the page met before the wallet opened the enclave's answer: the
@@ -338,7 +341,7 @@ export async function sealedSpend(
 	epoch: number,
 	intent: string,
 	tee: Address,
-	attempt: Pick<SpendAttempt, "check">,
+	attempt: Pick<SpendAttempt, "check" | "drop">,
 ): Promise<SealedSpend> {
 	const wallet = boundTo(d, epoch).wallet as unknown as SpendSealing
 	let answer: SealSpendResult | BridgeFailure
@@ -348,6 +351,8 @@ export async function sealedSpend(
 		// A throw before the call returns a promise included, as a wallet without the method makes.
 		answer = sealCallFailure(err)
 	}
+	// The spend the seed was kept for ended in the wallet, so a retry is a new spend with a new seed.
+	if (!(answer instanceof BridgeFailure) && !answer.ok && answer.refusal === "SPEND_ENDED") attempt.drop()
 	// The seal can wait on the wallet's user; a drop of the intent meanwhile ends the attempt here, whatever it answered.
 	attempt.check()
 	if (answer instanceof BridgeFailure) throw answer
