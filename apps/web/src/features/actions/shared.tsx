@@ -439,8 +439,12 @@ export const UNREAD = "It is in an Aztec block. Your balances here update once y
 /** A first send makes a handshake per label paid, each announced under a tag from the recipient's address alone. */
 export const FIRST_SEND = "A first send to someone new is visible to anyone who knows their address."
 
-/** A transaction's effect counts (note hashes, logs) grow with each label it pays; an exact spend writes no change note, so the count is close, not exact. */
-export const COUNT_SEEN = "Anyone can see roughly how many labels each transaction uses; the recipient sees which."
+/**
+ * A transaction's effects grow with each label it pays, and each label pushes one delivery nullifier beside the notes
+ * its S1 lists in clear: on a repeat send the nullifiers less that list, less the protocol's one, count its labels
+ * exactly.
+ */
+export const COUNT_SEEN = "A transaction can reveal exactly how many labels it uses; the recipient sees which."
 
 /** Parts paid in one transaction share its hash, so the recipient learns that its labels came from one sender. */
 export const LINKED_LABELS = "Combining labels links these payments in one transaction."
@@ -462,10 +466,23 @@ export const SPEND_WINDOW_LINE = windowLine("sends")
 /** The window line of a sealed withdrawal. */
 export const EXIT_WINDOW_LINE = windowLine("withdraws")
 
-/** The window line, on a build whose private send the wallet seals; nothing elsewhere. */
+/**
+ * The page keeps no record of a send past a reload, and a repeat may pick other notes than the first, as a note that
+ * arrived since: both can land. No wait is named, since none shows the first can no longer land.
+ */
+export const REPEAT_SEND_LINE =
+	"Check any earlier send in your wallet before you send again: another send from other notes can pay the recipient twice."
+
+/** The window line and the repeat line, on a build whose private send the wallet seals; nothing elsewhere. */
 export function SpendWindowNote() {
 	const { source } = useApp()
-	return sendNeedsSpendWallet(source.deployment) ? <p className="text-xs text-ink-3">{SPEND_WINDOW_LINE}</p> : null
+	if (!sendNeedsSpendWallet(source.deployment)) return null
+	return (
+		<>
+			<p className="text-xs text-ink-3">{SPEND_WINDOW_LINE}</p>
+			<p className="text-xs text-ink-3">{REPEAT_SEND_LINE}</p>
+		</>
+	)
 }
 
 /** What a failed send says, with its hash when it has one and its revert reason when listed. */

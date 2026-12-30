@@ -8,7 +8,7 @@ import type { AztecPort } from "../../data/ports"
 import { PIN_POLICY } from "../../data/adapters/discovery-pin"
 import { connectAztec, FIXTURE_PAGE, labelRow, receiptsReading, renderApp, signIn } from "../../test-utils/app"
 import { REPEAT_EXIT_LINE } from "./ExitDialogs"
-import { EXIT_WINDOW_LINE } from "./shared"
+import { EXIT_WINDOW_LINE, REPEAT_SEND_LINE } from "./shared"
 
 afterEach(cleanup)
 
@@ -79,6 +79,8 @@ describe("the label's withdrawal where the wallet seals it", () => {
 			REPEAT_EXIT_LINE,
 			"Once it is on Aztec, collect its ticket on Ethereum from Exits after its epoch is proven and Ethereum has finalized that proof.",
 		])
+		// The send's repeat line is the send's: the withdrawal says its own.
+		expect(dialog.queryByText(REPEAT_SEND_LINE)).toBeNull()
 		await app.user.click(confirm.getByRole("button", { name: WITHDRAW }))
 		await waitFor(() => expect(live?.()).toBe(true))
 		expect(exitSeed.attempt).toHaveBeenCalledTimes(1)
