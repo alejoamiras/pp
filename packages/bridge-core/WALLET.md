@@ -52,7 +52,11 @@ page lists where it departs from what a real wallet does.
     bucket, then seal it.
 14. Keep each sealed spend in memory, bounded, until a fixed time after the approval: its payload, anchor header,
     request, link, digest and the key that opens the enclave's answer. That key never leaves the wallet. Allow one
-    build at a time, with two waiting; past that, `SPEND_BUSY`.
+    build at a time, with two waiting; past that, `SPEND_BUSY`. The time is at most 10 minutes (the test wallet's
+    `KEPT_SPEND_MS`), an upper bound a wallet may shorten once it has measured its own prover: it must cover the
+    approval to a proven transaction, since a spend that expires after its proof needs a new seal. In the test
+    wallet every step of that but the proof took under 10 s; a browser prover's time was not measured. A screened
+    spend's transaction also expires on chain 600 s after its anchor (`SPEND_WINDOW`).
 15. Answer the strict result, with a fresh random `handle` for the kept spend, or one code from the closed list; no
     free text.
 
