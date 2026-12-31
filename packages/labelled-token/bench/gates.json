@@ -1,11 +1,11 @@
 {
-	"burn_checked_for_exit": 48912,
-	"burn_checked_pair": 89386,
+	"burn_checked_for_exit": 48886,
+	"burn_checked_pair": 89359,
 	"burn_for_exit": 36884,
 	"emit_validity": 24229,
 	"mint_from_bridge": 7895,
-	"pay_label": 70324,
-	"transfer_private": 71236,
+	"pay_label": 70297,
+	"transfer_private": 71209,
 	"transfer_private_labels": 10820,
-	"transfer_private_pair": 131302
+	"transfer_private_pair": 131275
 }

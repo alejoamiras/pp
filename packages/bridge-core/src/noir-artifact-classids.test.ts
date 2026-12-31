@@ -21,24 +21,24 @@ const PINS = [
 		// `contracts/bridge/aztec/scripts/compile.sh --check` (a rebuild must derive this id).
 		name: "TokenBridgeHub",
 		path: join(CONTRACTS, "token_bridge_hub", "target", "token_bridge_hub_contract-TokenBridgeHub.json"),
-		classId: "0x2f4765f645a4fe765a58cacc5fc4866e1e56adef2c3af54e38d9c10012c1a491",
+		classId: "0x1675683c8bbdb45958e44ce5c993a98a19a50d88e7a625a434768a51fdf44c84",
 	},
 	{
 		// The token class every hub derives; the hub's keystone vectors and the manifest pin it too.
 		name: "LabelledToken",
 		path: join(CONTRACTS, "labelled_token", "target", "labelled_token-LabelledToken.json"),
-		classId: "0x05ef48038211e1fb600d4bc48520f959c085bb735da43a8d3b2d1eda2a09891a",
+		classId: "0x03584de71fd5c465aa4c4695917e26ef7cdbc0b691356f7681170edbddb56882",
 	},
 	{
 		name: "AspRootRegistry",
 		path: join(CONTRACTS, "asp_registry", "target", "asp_registry-AspRootRegistry.json"),
-		classId: "0x0199a182f6f4e5d6ecd0392232d73d762397114eb0f1771cdb434ece06f10c8b",
+		classId: "0x0ab2ff081dfedda4d84bea73c436180db96f15e69546babfb1b07aaf40d83a71",
 	},
 	{
 		// Test-only consumer of the registry's library; committed for the network suite, never exported.
 		name: "AspRegistryProbe",
 		path: join(CONTRACTS, "asp_registry_probe", "target", "asp_registry_probe-AspRegistryProbe.json"),
-		classId: "0x0cc65394d462ceb12b6d8cc073a852ae73371bab73732ecce4de23a7794df628",
+		classId: "0x0c7310187943df645b509102307f1b65dcdb7274ea53c54a45b4891c8f00cfdd",
 	},
 ] as const
 

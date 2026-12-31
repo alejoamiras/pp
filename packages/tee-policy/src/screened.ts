@@ -20,7 +20,7 @@ const ascending = (a: bigint, b: bigint) => (a < b ? -1 : a > b ? 1 : 0)
  * (`labelled_token/src/validity.nr`), the latest a later spend of its outputs accepts it as landed. The policy signs
  * screened for no other class; a test pins each to its compiled artifact, so a token change fails until it is listed.
  */
-export const SCREENED_TOKEN_CLASSES: readonly Hex[] = ["0x05ef48038211e1fb600d4bc48520f959c085bb735da43a8d3b2d1eda2a09891a"]
+export const SCREENED_TOKEN_CLASSES: readonly Hex[] = ["0x03584de71fd5c465aa4c4695917e26ef7cdbc0b691356f7681170edbddb56882"]
 
 /**
  * Refuses a screened request whose hub names a token class `SCREENED_TOKEN_CLASSES` does not list. It reads the hub
