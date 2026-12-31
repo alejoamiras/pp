@@ -198,10 +198,9 @@ entries differ:
   the selected block, a minute or two old, already holds the root the API serves, so while the
   operator updates its root faster than that, the post can wait until the updates pause.
 - pool1's bot also aims to post list changes at most once every 10 minutes (`botListCadenceSec: 600`
-  in its deployment file), each post carrying every change it can match by then. A label approved or
-  shielded just after a change post waits up to about 10 minutes for the next, usually overlapping the
-  wait for the ask; a shield's label, which needs no ask, takes up to about 10 minutes instead of about
-  30 seconds. A change that drops a label posts at once when the bot knows the lists behind the
+  in its deployment file), each post carrying every change it can match by then. A label approved just
+  after a change post waits up to about 10 minutes for the next, usually overlapping the wait for the
+  ask. A change that drops a label posts at once when the bot knows the lists behind the
   current record. **Known limit:** over lists it does not know, such as those of a send that landed
   after the bot stopped tracking it, or of a record an Aztec rewind brought back, a removal waits for
   the cadence like an addition, up to about 10 minutes. No list ages out, so the bot sends no
@@ -209,9 +208,9 @@ entries differ:
   than the bot can match, a due change goes out with the last root it matched, which can leave a newer
   approval for a later post. Until that post, a deposit approved since the last one shows as "Not found in the latest list".
 - The own pool's bot batches the same way, at most once every 2 minutes of Aztec chain time
-  (`botListCadenceSec: 120` in `testnet-own-g7.json`): a label approved or shielded within 2 minutes of
-  its last change post waits for the next. Chain time moves in 72-second slots, so a shield's label
-  takes up to about 3 minutes instead of about 30 seconds. A change that drops a label posts at once
+  (`botListCadenceSec: 120` in `testnet-own-g7.json`): a label approved within 2 minutes of its last
+  change post waits for the next. Chain time moves in 72-second slots, so that wait can reach about 2.5
+  minutes. A change that drops a label posts at once
   when the bot knows the lists behind the current record; otherwise it waits for the 2-minute cadence,
   the same known limit as pool1's.
 
@@ -313,7 +312,7 @@ at start included, stays as `failed`, with the reason at the end of its log. Run
 `systemctl --user reset-failed pp-pool1-bot` (or `pp-pool1-app`) before starting it again.
 
 A restart costs this:
-- **The bot** keeps nothing but its log. It rebuilds its births and its record from the chain, and serves
+- **The bot** keeps nothing but its log. It rebuilds its record from the chain, and serves
   the registry's current snapshot once it has, before its first post; earlier sequences' snapshots
   answer `404`. It posts once Sepolia has a block newer than the record's, a few minutes after the
   start. That first post asks the operator's API for the root and the leaves, however recently
@@ -334,16 +333,18 @@ from three sources:
   (`packages/testnet/reports/testnet-own-canary-2026-11-28.json`,
   `testnet-own-canary-2026-11-29.json`, `testnet-pool1-canary-2026-11-28.json` and
   `testnet-pool1-canary-2026-11-29.json`); only the 2026-11-29 runs also withdrew to Ethereum, once
-  from the public balance and once from a label;
+  from the public balance those runs had and once from a label;
 - each registry's posts on Aztec over 2026-11-28, and for pool1 the operator's root updates on
   Sepolia over the same day;
 - for the wait after an exit, the rollup's epoch length as the public Aztec node gives it, and for
   each canary run the slots its exits went into and when the root covering them landed on Sepolia.
 
 A canary row gives each run's time, 2026-11-28's first. Two runs give no worst case; the one
-exception is pool1's shield, whose first run waited through a burst of root updates. The canary
+exception is pool1's shield step, whose first run waited through a burst of root updates. The canary
 collects its exits one after another, 2 in the first run and 4 in the second, so a collect's time is
-the run's total divided by that count. The canary runs in Node and makes every proof itself.
+the run's total divided by that count. The canary runs in Node and makes every proof itself. Those
+runs also shielded into a public balance; today's canary has no shield step, and the token no longer
+has a public balance.
 
 One wait is the allow list on Aztec. Until the bot posts a root that holds a newly approved label,
 it reads "Not found in the latest list". The allow-list rows below were measured while the bot waited for Sepolia finality:
@@ -351,7 +352,7 @@ about 18 minutes after an approval, longer on pool1 while the operator's root ke
 no longer waits, and should post within about 10 minutes of the operator's last root update (an
 estimate; no canary run has timed it yet); while updates come faster than the selected block's lag
 of a minute or two, it can wait until they pause. Since 2026-12-01 pool1's bot also posts list changes
-at most once every 10 minutes, so a label approved or shielded just after a change post waits up to
+at most once every 10 minutes, so a label approved just after a change post waits up to
 10 minutes for the next one; the own pool's bot does the same at most once every 2 minutes, a wait of up to about 2.5 minutes. No approval came on the own pool on 2026-11-28, so its figure is what that day's posts give for
 one, not a timed approval.
 
@@ -382,13 +383,13 @@ How soon the page shows a deposit as approved is in "Get a test balance" and in 
 | Claim on Aztec, until the claim is checkpointed | 1.7 min, then 1.4 min | — |
 | A newly approved label becomes usable on Aztec | about 18 min (15 to 21 min) | 90 min, around a 76-minute gap in posts |
 | A usable label reads "List out of date" | not while the bot posts | 65 min once, in that gap |
-| After a shield, until the new label reads "Enabled" | 32 s, then 16 s (it waits for the bot's next post) | — |
-| Withdraw to Ethereum, until the exit is checkpointed | 1.2 min, from the public balance or a label (second run only) | — |
+| After a shield, a step of those runs only, until the new label reads "Enabled" | 32 s, then 16 s (it waits for the bot's next post) | — |
+| Withdraw to Ethereum, until the exit is checkpointed | 1.2 min, from the public balance those runs had or a label (second run only) | — |
 | After an exit, until "Ready to collect" (the epoch proof) | 8.6 min, then 34.3 min; 5 to 44 min by where the exit falls in its epoch | — |
 | Collect on Ethereum | 12 s, then 23 s | — |
 
-These own-pool rows predate its bot's 2-minute cadence for list changes: a new label, approved or
-shielded, can now wait up to about 2.5 minutes more for its post. They also predate the two live
+These own-pool rows predate its bot's 2-minute cadence for list changes: a newly approved label can
+now wait up to about 2.5 minutes more for its post. They also predate the two live
 roots, so the "List out of date" row, which followed the gap in posts, would not recur.
 
 ### pool1
@@ -400,13 +401,13 @@ roots, so the "List out of date" row, which followed the gap in posts, would not
 | Claim on Aztec, until the claim is checkpointed | 2.0 min, then 1.3 min | — |
 | A newly approved label becomes usable on Aztec | about 18 min while the operator's root is quiet; 25 min (median) after 12 root updates measured on 2026-11-28, all in bursts | 41 min, in a burst of 9 root updates |
 | A usable label reads "List out of date" | not while the operator's root is quiet | 22 min, during a 26-minute burst of root updates |
-| After a shield, until the new label reads "Enabled" | 33 s (second run) | 24.5 min, during a burst (first run) |
-| Withdraw to Ethereum, until the exit is checkpointed | 1.2 min, from the public balance or a label (second run only) | — |
+| After a shield, a step of those runs only, until the new label reads "Enabled" | 33 s (second run) | 24.5 min, during a burst (first run) |
+| Withdraw to Ethereum, until the exit is checkpointed | 1.2 min, from the public balance those runs had or a label (second run only) | — |
 | After an exit, until "Ready to collect" (the epoch proof) | 10.0 min, then 36.9 min; 5 to 44 min by where the exit falls in its epoch | — |
 | Collect on Ethereum | 16 s, both runs | — |
 
-These pool1 rows predate its bot's 10-minute cadence for list changes: a new label, approved or
-shielded, can now wait up to about 10 minutes more for its post. They also predate the two live
+These pool1 rows predate its bot's 10-minute cadence for list changes: a newly approved label can
+now wait up to about 10 minutes more for its post. They also predate the two live
 roots: the bot no longer posts on a heartbeat, and the "List out of date" row, which followed the
 burst of root updates, would not recur.
 
