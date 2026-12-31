@@ -1955,6 +1955,18 @@ describe("record signing (D7 timed)", () => {
 		expect([t.signed.at(-1)!.lists.birth, t.posts()]).toEqual([[], 1])
 	})
 
+	// Fails if a tick signs only once its send lands, or if a send that fails takes back the signature it made first.
+	it("keeps serving a tick's signature when its send then fails, and posts nothing", async () => {
+		const t = signing()
+		const served = () => parseSignedAspLists(JSON.parse(t.route("/v1/records/latest").body))
+		t.ports.post = async () => Promise.reject(new Error("down"))
+		expect(await t.bot.tick()).toEqual({ post: false, reason: "error" })
+		expect(t.lines.filter((l) => l.event === "tick_failed").map((l) => l.step)).toEqual(["post"])
+		expect([t.s.record, t.s.logs.includes("posted"), t.route("/v1/snapshots/latest").status]).toEqual([EMPTY_RECORD, false, 404])
+		expect(t.signed.map((r) => r.lists)).toEqual([{ pool: set1, birth: [] }])
+		expect(served()).toEqual(t.signed[0])
+	})
+
 	it("signs nothing once teardown has begun", async () => {
 		let stop = false
 		const t = signing(0n, () => stop)
