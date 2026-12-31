@@ -85,7 +85,7 @@ page lists where it departs from what a real wallet does.
     with no live spend and no outcome is `SPEND_UNKNOWN` and takes no place in this memory. Only
     `TRANSIENT_SEALED_SEND_REFUSALS` keep the spend for a new answer; every other refusal drops it, and a new attempt
     is a new seal. A reload loses this memory, as it loses the kept spends: after one, `SPEND_UNKNOWN` says only that
-    this call sent nothing, so a page sends each handle once.
+    this call sent nothing, so a page sends a handle again only after a transient refusal, which sent nothing.
 20. Answer only the strict result (`SendSealedSpendResultSchema`): the hash or one code, `SPEND_SEND_UNCERTAIN` once the
     node was called. No SDK or PXE error text and no offchain output.
 
@@ -93,12 +93,14 @@ page lists where it departs from what a real wallet does.
 
 21. On a deployment with a policy signer, refuse every spend the page sends through `sendTx`: a ragequit, a screened
     transfer or exit, and every other top-level token call but `emit_validity`.
-22. Run every send, a sealed one included, under one send slot with a deadline (`SEND_DEADLINE_MS`, 10 minutes; past
-    it, every send is `SPEND_WALLET_STUCK` until the outstanding send settles or the wallet reloads). Before a proven
-    spend reaches the node, check its enqueued calls and the S1 it logs, rebuild the request from the proof's effects
-    and require it to equal the kept one.
-23. Refuse a send with `SPEND_SEND_REFUSED` or `SPEND_WALLET_STUCK` only. An ordinary send
-    that fails fails with its own error, prefixed when its text is one of those codes.
+22. Run every send, a sealed one included, under one send slot with a deadline (`SEND_DEADLINE_MS`, 10 minutes). Past
+    it, the overdue send is refused (`SPEND_SEND_REFUSED`) at its next check, and every other send is
+    `SPEND_WALLET_STUCK` until the overdue one settles or the wallet reloads. Before a proven spend reaches the node,
+    check its enqueued calls and the S1 it logs, rebuild the request from the proof's effects and require it to equal
+    the kept one.
+23. Refuse a send with `SPEND_SEND_REFUSED` or `SPEND_WALLET_STUCK` only. An ordinary send that fails fails with its
+    own error, prefixed `wallet: ` when its text is one of the send codes (`SPEND_SEND_MESSAGES`, `SPEND_SEND_UNCERTAIN`
+    included).
 
 ## Refusals, and what survives them
 
@@ -109,11 +111,11 @@ rows to those lists. The seed is the page's output seed for the spend; the kept 
 |---|---|---|---|---|---|
 | seal | `SPEND_BUSY` | One build runs and two wait | unchanged | kept | asks the user to try again in a moment |
 | seal | `SPEND_ENDED` | A replay's kept spend ended while its consent was open | ended | dropped | asks the user to check the wallet's activity first |
-| seal | every other code | Nothing was sealed | unchanged | kept | shows the code's message; the next try costs no digest |
-| send | `UNAVAILABLE`, `BUSY`, `L1_UNAVAILABLE` | The enclave's front or the wallet's L1 read failed for now | kept | kept | lets the user try again: after a new consent the wallet answers the same sealed spend, at no new digest |
+| seal | every other code | Nothing was sealed | unchanged | kept | shows the code's message; nothing reached the enclave, so no signature was spent |
+| send | `UNAVAILABLE`, `BUSY`, `L1_UNAVAILABLE` | The enclave's sealed answer said busy or unavailable, or the wallet's own L1 read failed | kept | kept | lets the user try again: after a new consent the wallet answers the same sealed spend, so the enclave signs this request at most once |
 | send | `SPEND_SEND_UNCERTAIN` | The node was called; the spend may be out | taken | dropped | reads the send as unconfirmed and asks the user to check the wallet's activity |
 | send | `SPEND_UNKNOWN` | No live kept spend for the handle: it expired or ended, or the wallet stopped | none | dropped | says nothing was sent; the next try asks for approval again |
-| send | every other code | The wallet or the enclave refused; nothing was sent | ended | dropped | shows the code's message; the next try is a new seal, at one of the note's four digests |
+| send | every other code | The wallet or the enclave refused; nothing was sent | ended | dropped | shows the code's message; the next try is a new seal, one of the enclave's four new signatures an hour for each spent note (`MAX_DIGESTS_PER_NULLIFIER`) |
 
 ## When the wallet stops
 
@@ -124,8 +126,9 @@ A kept spend holds the request's secrets and the key that opens the enclave's an
 
 ## Where the test wallet departs from a real one
 
-It approves every consent and discovery itself, and grants exactly the scopes a page asks for, with every account it
-holds. It checks no grant on later calls, the `transaction` scope its two methods' spends need included: what it
-enforces of item 2 is its own rules here, a page's simulation only for the preflight from an account it holds, no
-profile, no spend through `sendTx`, and its two methods for accounts it holds. It reads notes through the PXE's debug
+It approves every consent and discovery itself, proves nothing (`proverEnabled: false`), and grants exactly the scopes a
+page asks for, with every account it holds. It checks no grant on later calls, the `transaction` scope its two
+methods' spends need included. What it enforces of item 2 is its own rules: on its `full` profile, a page's simulation
+only for the preflight from an account it holds and no profile; on a deployment with a policy signer, no spend through
+`sendTx`; and its two methods for accounts it holds. It reads notes through the PXE's debug
 API and exposes fault hooks on `window.__ppTestWallet`. None of these belong in a real wallet.
