@@ -472,6 +472,7 @@ jobs:
             {
               "test/integration/bot.integration.test.ts": [
                 "serves the posted snapshot, whose pool root is the L1 root at the posted block",
+                "after the bot posts a revocation, a transfer under the revoked label fails check_label and one under a live label lands",
                 "stop leaves no group member, port row or run directory",
                 "exits on a registry address with no instance on the node",
                 "exits on a registry whose instance runs another class, before registering it",
