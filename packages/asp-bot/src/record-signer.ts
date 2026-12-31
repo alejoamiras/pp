@@ -1,10 +1,10 @@
-import { buildLeanImt, combineRoots } from "@pp/bridge-spec"
+import { registryRoot } from "@pp/bridge-spec"
 import {
-	type AspRecordBindingV1,
-	type AspRecordV1,
-	aspRecordDigestV1,
+	type AspRecordBindingV2,
+	type AspRecordV2,
+	aspRecordDigestV2,
 	MAX_OBSERVATION_LAG,
-	type SignedAspRecordV1,
+	type SignedAspRecordV2,
 } from "@pp/bridge-spec/aztec/asp-record"
 import type { Hex } from "viem"
 import { privateKeyToAddress, sign } from "viem/accounts"
@@ -20,7 +20,7 @@ const SECP256K1_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0
  */
 export type SignerConfig = {
 	privateKey: Hex
-	binding: AspRecordBindingV1
+	binding: AspRecordBindingV2
 	cadenceSec: bigint
 	windowSec: bigint
 	inclusionMarginSec: bigint
@@ -49,7 +49,7 @@ export function signerConfig(s: SignerSettings): SignerConfig {
 	}
 }
 
-/** What a tick saw, every list matched at `e` itself: never a set matched on an earlier tick. */
+/** What a tick saw, the pool list matched at `e` itself: never a set matched on an earlier tick. */
 export type Observation = {
 	/** The pinned Aztec block's time, which the record is signed at. */
 	aztecTime: bigint
@@ -58,12 +58,10 @@ export type Observation = {
 	e: L1Block
 	pool: readonly bigint[]
 	poolRoot: bigint
-	/** The birth list the registry's record names at the tip, sorted. */
-	birth: readonly bigint[]
 }
 
-/** A signed record and the lists behind its root, from which a client builds its label paths. */
-export type SignedRecord = { signed: SignedAspRecordV1; lists: { pool: readonly bigint[]; birth: readonly bigint[] } }
+/** A signed record and the list behind its root, from which a client builds its label paths. */
+export type SignedRecord = { signed: SignedAspRecordV2; lists: { pool: readonly bigint[] } }
 
 export type SignOutcome = { signed: SignedRecord } | { skipped: "not_due" | "regressed" | "lag" | "late" }
 
@@ -100,16 +98,14 @@ const superset = (before: readonly bigint[], after: readonly bigint[]): boolean 
 
 const detached = (s: SignedRecord): SignedRecord => ({
 	signed: { ...s.signed, record: { ...s.signed.record } },
-	lists: { pool: [...s.lists.pool], birth: [...s.lists.birth] },
+	lists: { pool: [...s.lists.pool] },
 })
 
-const rootOf = (sorted: readonly bigint[]): bigint => (sorted.length === 0 ? 0n : buildLeanImt(sorted).root)
-
 /**
- * Signs the bot's own observations on a cadence of Aztec tip time: the caller hands it the tip's sequence and the
- * birth list the registry's record names, and the registry's prior never feeds a signature. The prior a record names is
- * this process's last signed root, kept only while both new lists hold every leaf of that root's; 0 otherwise, and 0
- * after a restart. A re-signed unchanged root keeps the prior its last signature named.
+ * Signs the bot's own observations on a cadence of Aztec tip time: the caller hands it the tip's sequence, and the
+ * registry's prior never feeds a signature. The prior a record names is this process's last signed root, kept only
+ * while the new list holds every leaf of that root's; 0 otherwise, and 0 after a restart. A re-signed unchanged root
+ * keeps the prior its last signature named.
  */
 export class RecordSigner {
 	readonly address: Hex
@@ -124,36 +120,33 @@ export class RecordSigner {
 	}
 
 	/**
-	 * Signs `o` when it is due: no signature yet, other roots than the last, or a cadence since it. A tick that took
+	 * Signs `o` when it is due: no signature yet, another root than the last, or a cadence since it. A tick that took
 	 * `elapsedSec` so far, plus the inclusion margin and the checkpoint lag, must leave the window some time.
 	 */
 	async observe(o: Observation, elapsedSec: bigint): Promise<SignOutcome> {
-		const birth = o.birth
 		if (this.regresses(o)) return { skipped: "regressed" }
 		const rootTime = o.e.timestamp
 		if (rootTime > o.aztecTime || o.aztecTime - rootTime > MAX_OBSERVATION_LAG) return { skipped: "lag" }
 		if (elapsedSec + this.c.inclusionMarginSec + this.c.checkpointLagSec >= this.c.windowSec) return { skipped: "late" }
-		const birthRoot = rootOf(birth)
-		const root = combineRoots(o.poolRoot, birthRoot)
+		const root = registryRoot(o.poolRoot)
 		const last = this.last?.signed
 		if (last && last.record.root === root && o.aztecTime - last.signedAt < this.c.cadenceSec) return { skipped: "not_due" }
-		const record: AspRecordV1 = {
+		const record: AspRecordV2 = {
 			sequence: o.sequence,
 			poolRoot: o.poolRoot,
-			birthRoot,
 			l1Block: o.e.number,
 			rootTime,
 			root,
-			priorRoot: this.priorFor(root, o.pool, birth),
+			priorRoot: this.priorFor(root, o.pool),
 		}
 		const signature = await sign({
-			hash: aspRecordDigestV1(this.c.binding, record, o.aztecTime),
+			hash: aspRecordDigestV2(this.c.binding, record, o.aztecTime),
 			privateKey: this.c.privateKey,
 			to: "hex",
 		})
 		const signed: SignedRecord = {
 			signed: { record, signedAt: o.aztecTime, signature },
-			lists: { pool: [...o.pool], birth: [...birth] },
+			lists: { pool: [...o.pool] },
 		}
 		this.last = signed
 		// The priors this process signs next read `last`, and its caller logs what it returns: each holds its own copy.
@@ -174,9 +167,9 @@ export class RecordSigner {
 		)
 	}
 
-	private priorFor(root: bigint, pool: readonly bigint[], birth: readonly bigint[]): bigint {
+	private priorFor(root: bigint, pool: readonly bigint[]): bigint {
 		const last = this.last
-		if (!last || !superset(last.lists.pool, pool) || !superset(last.lists.birth, birth)) return 0n
+		if (!last || !superset(last.lists.pool, pool)) return 0n
 		return last.signed.record.root === root ? last.signed.record.priorRoot : last.signed.record.root
 	}
 }

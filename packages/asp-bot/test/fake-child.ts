@@ -6,7 +6,7 @@
 import { spawn } from "node:child_process"
 import { createInterface } from "node:readline"
 import { registerHostPorts } from "@pp/bridge-core/sandbox"
-import { aspLeaf, buildLeanImt, combineRoots } from "@pp/bridge-spec"
+import { aspLeaf, buildLeanImt, registryRoot } from "@pp/bridge-spec"
 import { line, signedEvent } from "../src/protocol"
 import { RecordSigner, type SignedRecord, signerConfig } from "../src/record-signer"
 
@@ -22,9 +22,7 @@ const config = JSON.parse(process.env.PP_BOT_CONFIG ?? "{}")
 const port = mode === "claims" ? Number(process.argv[3]) : 1
 if (mode === "claims") await registerHostPorts(config.runId, "asp-bot", { http: port }, process.pid)
 process.stdout.write("a stray dependency print\n")
-process.stdout.write(
-	line({ event: "ready", url: `http://127.0.0.1:${port}`, port, poster: "0x0b", birthIntake: "0x0c", runId: config.runId }),
-)
+process.stdout.write(line({ event: "ready", url: `http://127.0.0.1:${port}`, port, poster: "0x0b", runId: config.runId }))
 const signs = (r: SignedRecord) => process.stdout.write(line(signedEvent(r)))
 const settings = { ...config.asp, registry: config.registry, inclusionMarginSec: config.inclusionMarginSec }
 const signer = mode === "signs" ? new RecordSigner(signerConfig(settings), signs) : undefined
@@ -32,7 +30,7 @@ const T0 = 1_800_000_000n
 const sign = (labels: bigint[], at: bigint, sequence: bigint) => {
 	const pool = labels.map(aspLeaf)
 	const e = { number: at, hash: `0x${"11".repeat(32)}` as const, timestamp: at - 24n }
-	return signer?.observe({ aztecTime: at, sequence, e, pool, poolRoot: buildLeanImt(pool).root, birth: [] }, 0n)
+	return signer?.observe({ aztecTime: at, sequence, e, pool, poolRoot: buildLeanImt(pool).root }, 0n)
 }
 if (signer) {
 	process.stdout.write(line({ event: "signed", record: { version: 1 } }))
@@ -53,14 +51,12 @@ stdin.on("line", (text) => {
 					ok: true,
 					record: {
 						sequence: "5",
-						root: combineRoots(11n, 0n).toString(),
+						root: registryRoot(11n).toString(),
 						poolRoot: "11",
-						birthRoot: "0",
 						l1Block: "30",
 						rootTime: "1150",
-						priorRoot: combineRoots(10n, 0n).toString(),
+						priorRoot: registryRoot(10n).toString(),
 						poolSize: "2",
-						birthSize: "0",
 					},
 				}
 			: { ok: false, reason: "no_newer_block" }

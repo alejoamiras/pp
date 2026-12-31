@@ -12,29 +12,30 @@ build a label path. Demo grade: snapshots live in memory, and a restart serves o
 2. Reads `latestASPRoot()` at that block and, for a root it has not matched yet, the ASP API's root
    and then its leaves (see The ASP API). It refuses leaves that do not hash to the block's root. For
    the root it matched last, it asks the API's root alone, on the same floor (see Trusted inputs).
-3. Halts with `size_mismatch` when the record holds one of these roots with a list of another length.
-   One root has one honest list, so one of the two lists is collapsed, and the feed must not replace
-   the length on chain. It drops the list it fetched and downloads the feed again on a later tick, no
+3. Halts with `size_mismatch` when the record holds this root with a list of another length. One
+   root has one honest list, so one of the two lists is collapsed, and the feed must not replace the
+   length on chain. It drops the list it fetched and downloads the feed again on a later tick, no
    sooner than its request floor (see The ASP API), and the halt clears once the lengths agree. The
-   log line names the list, both lengths and what to do: compare both lists with the ASP's published
+   log line names the root, both lengths and what to do: compare both lists with the ASP's published
    list; if the feed is wrong, fix it; if the posted length is wrong, fix the feed first, then the
    admin calls `set_poster`, which clears the record at the next sequence. A post the bot prepared
    before the reset then fails instead of putting the old list back, and the bot fetches the feed
    again before it posts. Fix the feed first: a collapsed list still hashes to the Ethereum root, so
    the bot would post it again. Two resets in flight land in either order; each advances the
    sequence, and the one that executes last sets the poster.
-4. Posts when the pool root or the birth root changed, with the length of each list, naming the
-   record's root as the prior to keep when it knows the record's lists and neither list dropped a leaf
-   of them, and 0 otherwise, which retires every earlier root. The birth list is always empty (see
-   Births). Unchanged roots post only when `postNow` asks, at a newer Ethereum block: no record ages
-   out, so nothing needs a heartbeat.
-   Before sending, it checks the registry's `post_root` assertions itself (sequence, non-zero root,
-   monotonic block and time, observation lag ≤ 1800 s, lengths) and the bound on the block number (see Trusted inputs), so a refused post is a logged
-   skip, not a failed transaction. The lag counts the tick's own time since it read the tip, and is
-   checked again once the snapshot body is built, just before the send; a late post is skipped with
-   `lag` and changes nothing the bot serves.
+4. Posts when the pool root changed, with the list's length, naming the record's root as the prior
+   to keep when it knows the record's list and the new list drops no leaf of it, and 0 otherwise,
+   which retires every earlier root. `post_root` keeps a prior on length alone, so a list of the
+   same length that swaps a leaf retires the prior only because the bot names 0. An unchanged root
+   posts only when `postNow` asks, at a newer Ethereum block: no record ages out, so nothing needs a
+   heartbeat. Before sending, it checks the registry's `post_root` assertions itself (sequence,
+   non-zero root, monotonic block and time, observation lag ≤ 1800 s, length) and the bound on the
+   block number (see Trusted inputs), so a refused post is a logged skip, not a failed transaction.
+   The lag counts the tick's own time since it read the tip, and is checked again once the snapshot
+   body is built, just before the send; a late post is skipped with `lag` and changes nothing the
+   bot serves.
 
-Each length is the one the bot built its root from, so the record commits the list the bot saw: a
+The length is the one the bot built the root from, so the record commits the list the bot saw: a
 feed that lied when the bot posted is not caught by any client (see `@pp/label-paths`).
 
 Every line the tick writes carries `tickMs`, the tick's time so far. A tick that takes more than
@@ -68,34 +69,34 @@ standalone's `listCadenceSec` (0 by default, and always 0 under `startBot`) spac
 
 - A change waits until that much Aztec chain time has passed since the read of this process's last
   list-changing post, then posts with every change the bot can match by then. A post whose send
-  failed but which landed counts, once the record shows its roots at its sequence. After `set_poster` clears the record, the
-  first post goes at once. The bot remembers such sends once per pair of lists at a sequence, with the latest read of the
-  pair, at most 4 pairs, as the snapshot book does, and 8 in all. A fifth drops the oldest and keeps only its
-  sequence and read: the cadence moves for it only when a record at that sequence holds roots no remembered
-  send has, and starts then from the latest read dropped there. A `postNow` re-post of the bot's that lands
-  there counts too, which holds the next change longer, never sooner. Outstanding sends survive a feed size
-  mismatch and are forgotten at a reset or once the record passes their sequence, so a prune that later
-  replaces a landed send with another one at that sequence is not seen, and the cadence counts from the
-  first.
+  failed but which landed counts, once the record shows its root at its sequence. After `set_poster`
+  clears the record, the first post goes at once. The bot remembers such sends once per list at a
+  sequence, with the latest read of the list, at most 4 lists, as the snapshot book does, and 8 in
+  all. A fifth drops the oldest and keeps only its sequence and read: the cadence moves for it only
+  when a record at that sequence holds a root no remembered send has, and starts then from the
+  latest read dropped there. A `postNow` re-post of the bot's that lands there counts too, which
+  holds the next change longer, never sooner. Outstanding sends survive a feed size mismatch and are
+  forgotten at a reset or once the record passes their sequence, so a prune that later replaces a
+  landed send with another one at that sequence is not seen, and the cadence counts from the first.
 - `postNow` posts a waiting change at once.
 - When an attempt at the ASP API finds no set matching the selected block, as while the operator's
-  root moves faster than that block's lag, the bot posts the last set it matched, at the newest block
-  where it matched: a due change, or a `postNow` re-post of the posted lists. It first reads that block's root
-  again with `requireCanonical` and posts nothing until that read succeeds (`matched_block_unconfirmed`):
-  a reorged block stays unposted, a dropped request is retried on a later tick. An approval newer than
-  that block waits for a later post. A deferred attempt waits for its floor
-  instead, since the next attempt may match a newer set to batch.
-- A change that drops a label from a list the record holds does not wait for the cadence: it
-  posts on the first tick that matches it and passes the posting checks, with every change matched by
-  then. A removal is a revocation, and holding it would leave the label spendable for up to the cadence
-  longer. When a later attempt at the ASP API waits for its floor, a pool removal already matched goes
-  out at the block it matched, once that block's root reads again. The bot knows the record's lists
-  from its own post, from a send that failed but landed, or from the lists it builds when their roots
-  and lengths are the record's, and a zero birth root is a known empty birth list. **Known limit:**
-  over a record whose lists it does not know, as a send dropped at its bound that landed, or an older
-  record an Aztec rewind brought back, a removal reads as an addition and waits for the cadence, at
-  most that long from the latest read the cadence counts from; its post keeps no prior, so it retires
-  the record's root as a removal does.
+  root moves faster than that block's lag, the bot posts the last set it matched, at the newest
+  block where it matched: a due change, or a `postNow` re-post of the posted list. It first reads
+  that block's root again with `requireCanonical` and posts nothing until that read succeeds
+  (`matched_block_unconfirmed`): a reorged block stays unposted, a dropped request is retried on a
+  later tick. An approval newer than that block waits for a later post. A deferred attempt waits for
+  its floor instead, since the next attempt may match a newer set to batch.
+- A change that drops a label from the list the record holds does not wait for the cadence: it posts
+  on the first tick that matches it and passes the posting checks, with every change matched by
+  then. A list of the same length that swaps a leaf drops one. A removal is a revocation, and
+  holding it would leave the label spendable for up to the cadence longer. When a later attempt at
+  the ASP API waits for its floor, a removal already matched goes out at the block it matched, once
+  that block's root reads again. The bot knows the record's list from its own post, from a send that
+  failed but landed, or from the list it builds when its root and length are the record's. **Known
+  limit:** over a record whose list it does not know, as a send dropped at its bound that landed, or
+  an older record an Aztec rewind brought back, a removal reads as an addition and waits for the
+  cadence, at most that long from the latest read the cadence counts from; its post keeps no prior,
+  so it retires the record's root as a removal does.
 - The hold lives in memory, so after a restart the first change posts at once.
 
 Holding a change therefore delays only additions: a removal posts at once, and no record needs a post
@@ -116,36 +117,25 @@ the same rule before every post.
 
 ### Signing its observations
 
-With `secrets.aspSigner`, a 32-byte secp256k1 key whose address is `deployment.aspSigner`, the bot signs
-an ASP record v1 (`@pp/bridge-spec/aztec/asp-record`) on its ticks and hands it, with the two lists behind
-its root, to `onSigned`, and serves the latest at `GET /v1/records/latest` (see [Snapshots](#snapshots)).
-Every screened request the enclave's policy accepts has passed its record check (`checkAspLiveness`,
-`@pp/tee-policy/asp`): a record signed by that key no longer than the registry's window
-(`deployment.aspWindowSec`) before the request's anchor.
+With `secrets.aspSigner`, a 32-byte secp256k1 key whose address is `deployment.aspSigner`, the bot
+signs an ASP record v2 (`@pp/bridge-spec/aztec/asp-record`) on its ticks and hands it, with the list
+behind its root, to `onSigned`, and serves the latest at `GET /v1/records/latest` (see
+[Snapshots](#snapshots)). Every screened request the enclave's policy accepts has passed its record
+check (`checkAspLiveness`, `@pp/tee-policy/asp`): a record signed by that key no longer than the
+registry's window (`deployment.aspWindowSec`) before the request's anchor.
 
 - It signs the pool set the tick itself matched at the selected Ethereum block, at the pinned Aztec
-  block's time, never the last set an earlier tick matched. It signs it with the birth list the registry's
-  record names at that tip, which it holds only under a zero birth root: the empty list.
-- It signs nothing while the registry's birth root is not zero, as another poster can leave it, and logs
-  `record_unsigned {reason: "births_unheld", birthRoot, l1Block}`. As the poster, its next post names the
-  empty list, and the tick that reads that record signs again.
-  It also signs nothing over a pool list that builds to the registry's pool root at another length
-  (`size_mismatch`, as for a post). Besides those roots and lengths, the registry's stored record feeds it
-  only the sequence; it signs whether or not this account is the poster.
-- A record names as its prior this process's last signed root, while both new lists keep every leaf of
-  that root's lists; otherwise, and after a restart, it names none.
-- It signs a new root at once, and unchanged roots again once `signCadenceSec` (300 by default) of Aztec
-  chain time has passed. It never moves back in Ethereum block, block time or Aztec time.
+  block's time, never the last set an earlier tick matched.
+- It signs nothing over a pool list that builds to the registry's pool root at another length
+  (`size_mismatch`, as for a post). Besides that root and length, the registry's stored record feeds
+  it only the sequence; it signs whether or not this account is the poster.
+- A record names as its prior this process's last signed root, while the new list keeps every leaf
+  of that root's list; otherwise, as for a list of the same length that swaps a leaf, and after a
+  restart, it names none.
+- It signs a new root at once, and an unchanged root again once `signCadenceSec` (300 by default) of
+  Aztec chain time has passed. It never moves back in Ethereum block, block time or Aztec time.
 - It refuses to start unless `signCadenceSec + inclusionMarginSec + checkpointLagSec` (lag 60 by default)
   is below the window, and skips a signature that the tick's own run time would leave too late.
-
-## Births
-
-The bot approves no births: every post names the empty birth list, birth root 0 and length 0. The
-registry's record still carries a birth root and its length, and another poster can leave a non-zero
-one. The bot's next post replaces it with the empty list and keeps no prior, since it does not know the
-record's lists, so that record's root is retired; until then the bot signs no record (see Signing its
-observations).
 
 ## Snapshots
 
@@ -153,63 +143,61 @@ observations).
 |---|---|
 | `GET /v1/snapshots/latest` | The snapshot of the record the registry holds. |
 | `GET /v1/snapshots/<sequence>` | That sequence, while held; else 404. |
-| `GET /v1/records/latest` | The record this bot instance signed last, with the lists behind its root; 404 before its first signature or without a key. |
+| `GET /v1/records/latest` | The record this bot instance signed last, with the list behind its root; 404 before its first signature or without a key. |
 
-Snapshot bodies are the `@pp/label-paths` wire format. Every answer is `cache-control: no-store` with no ETag,
-because a sequence the bot no longer holds must never be served from a cache. Any method but `GET`
-gets 405. The handler ignores the query string, so a label a caller puts there reaches nothing. `@pp/label-paths`
-checks each list's length and root against the registry's record, so the server can neither forge a path nor
-leave a label out.
+Snapshot bodies are the `@pp/label-paths` wire format. Every answer is `cache-control: no-store`
+with no ETag, because a sequence the bot no longer holds must never be served from a cache. Any
+method but `GET` gets 405. The handler ignores the query string, so a label a caller puts there
+reaches nothing. `@pp/label-paths` checks the list's length and root against the registry's record,
+so the server can neither forge a path nor leave a label out.
 
 The record route serves the record this bot instance signed last, in `@pp/bridge-core/asp-record`'s
 signed-lists wire form. A client parses it with `parseSignedAspLists` and must check it with
-`verifiedAspRecord`, under the binding it pins from its own deployment. `version` is the number 1; every
-other number is a decimal string, and the leaves are those of the pool and birth lists:
+`verifiedAspRecord`, under the binding it pins from its own deployment. `version` is the number 2;
+every other number is a decimal string, and the leaves are the pool list's:
 
 ```json
-{ "version": 1,
-  "signed": { "record": { "sequence": "…", "poolRoot": "…", "birthRoot": "…", "l1Block": "…",
-                          "rootTime": "…", "root": "…", "priorRoot": "…" },
+{ "version": 2,
+  "signed": { "record": { "sequence": "…", "poolRoot": "…", "l1Block": "…", "rootTime": "…",
+                          "root": "…", "priorRoot": "…" },
               "signedAt": "…", "signature": "0x…" },
-  "lists": { "pool": ["…"], "birth": ["…"] } }
+  "lists": { "pool": ["…"] } }
 ```
 
 - It is serialized when signed and replaced by each later signature. A restart, or another bot instance
   started in the same process, serves nothing until its own first one.
-- Its pool list does not wait for a post: a bot that holds an addition for `listCadenceSec`, or that is
-  not the poster, serves what it signed. So it can show a pool removal before the post of that removal
-  lands. That removal is already public, in the ASP's root on Ethereum and in a set its API served for
-  that root. Its birth list is the empty one the registry's record named at the tip the bot observed.
-- `sequence` is the registry's at the tip the bot observed, which `set_poster` can move before any post. It
-  names no snapshot, and the lists need none: `verifiedAspRecord` rebuilds both roots from them and checks
-  each list's bounds. The signed record carries no list length.
+- Its list does not wait for a post: a bot that holds an addition for `listCadenceSec`, or that is
+  not the poster, serves what it signed. So it can show a removal before the post of that removal
+  lands. That removal is already public, in the ASP's root on Ethereum and in a set its API served
+  for that root.
+- `sequence` is the registry's at the tip the bot observed, which `set_poster` can move before any
+  post. It names no snapshot, and the list needs none: `verifiedAspRecord` rebuilds the pool root
+  from it and checks its bounds. The signed record carries no list length.
 - A 200 can already be too old for the client's anchor. The enclave takes a record signed at most
-  `deployment.aspWindowSec` before it, and the client may want a margin on top. `verifiedAspRecord` refuses
-  such a record with `code: "POLICY_REFUSED"` and `refusal: "S1_ASP_STALE"`, or with
-  `code: "ASP_RECORD_MARGIN"` for the margin. A new record comes only with a later signature, and none has a
-  deadline: a bot that cannot sign (a failed read, lag, or no list for the registry's birth root) serves the
-  same 200. A record signed after the client's anchor (`S1_ASP_STALE` too) needs a newer anchor, not
-  another read.
+  `deployment.aspWindowSec` before it, and the client may want a margin on top. `verifiedAspRecord`
+  refuses such a record with `code: "POLICY_REFUSED"` and `refusal: "S1_ASP_STALE"`, or with
+  `code: "ASP_RECORD_MARGIN"` for the margin. A new record comes only with a later signature, and
+  none has a deadline: a bot that cannot sign (a failed read or lag) serves the same 200. A record
+  signed after the client's anchor (`S1_ASP_STALE` too) needs a newer anchor, not another read.
 
 A post's sequence is served from the moment the node acknowledges its transaction, when the wallet
-returns the hash it computed, because the record names it as soon as the post is in a proposed block.
-A send that fails before then holds nothing, even one the node took whose acknowledgement was lost: if
-it lands, its sequence has no body here until a tick finds the same lists or the next post lands. Each
-tick that finds the record naming lists this process holds no body for, as the poster, logs
-`record_unheld {sequence, poolRoot, birthRoot}`. After a start, the first tick logs it too, then holds
-the record's body if its own lists are the record's. `/latest` moves at the checkpoint. A 404 means
-this process does not hold that sequence, or holds more than one send there not yet resolved.
+returns the hash it computed, because the record names it as soon as the post is in a proposed
+block. A send that fails before then holds nothing, even one the node took whose acknowledgement was
+lost: if it lands, its sequence has no body here until a tick finds the same list or the next post
+lands. Each tick that finds the record naming a list this process holds no body for, as the poster,
+logs `record_unheld {sequence, poolRoot}`. After a start, the first tick logs it too, then holds the
+record's body if its own list is the record's. `/latest` moves at the checkpoint. A 404 means this
+process does not hold that sequence, or holds more than one send there not yet resolved.
 
-The bot keeps the body of each outstanding post until its sequence resolves. A send whose wait timed out
-may still land after a later post at the same sequence with other lists, so each keeps its body, and
-whichever lands is served once the bot reads the record. While two or more are outstanding at one
-sequence, that sequence answers 404 until a record read resolves it: the first tick after one of them
-is checkpointed. If the record moves past that sequence before such a read, as when `set_poster` clears
-it at the next one, all of them are dropped, the one that landed included, and that sequence answers
-404. At
-most 4 distinct pairs of lists are kept per sequence; a fifth drops the oldest and logs `body_dropped
-{sequence, poolRoot, birthRoot}`, and if that send lands after all its record has no body here until
-the next post.
+The bot keeps the body of each outstanding post until its sequence resolves. A send whose wait timed
+out may still land after a later post at the same sequence with another list, so each keeps its
+body, and whichever lands is served once the bot reads the record. While two or more are outstanding
+at one sequence, that sequence answers 404 until a record read resolves it: the first tick after one
+of them is checkpointed. If the record moves past that sequence before such a read, as when
+`set_poster` clears it at the next one, all of them are dropped, the one that landed included, and
+that sequence answers 404. At most 4 distinct lists are kept per sequence; a fifth drops the oldest
+and logs `body_dropped {sequence, poolRoot}`, and if that send lands after all its record has no
+body here until the next post.
 
 A sequence is held while a spend can still prove against it, at any age: each tick, and each send
 once it reads the landed record, keeps below the record one body per live root (the record's root or
@@ -222,15 +210,15 @@ outstanding.
 ## Running it
 
 `startBot(config)` starts the bot in its own process group and resolves once `/latest` serves. The
-handle's `postNow()` asks for a post at once, and `stop()` closes the bot's stdin and sends SIGTERM to
-the bot alone, then to the rest of its group (the PXE's bb helpers) once it has gone, SIGKILL past
-`killAfterMs`. The bot exits once the tick in flight ends; a record read in it that retries a dropped
-connection can hold that up to about 64 s longer (three requests in turn, each up to 1.25 s of waits
-and two more 10 s attempts), so a stop can reach SIGKILL at the default `killAfterMs` of 30 s. The ASP
-API's root, asked after a matched tick decides, can add up to its 10 s timeout. It then
-releases the bot's port row and, with `removeDataOnStop`, deletes its wallet
-store. On the local network, the poster and
-intake accounts derive from the stack's run id (`localBotAccounts`), so no key is configured.
+handle's `postNow()` asks for a post at once, and `stop()` closes the bot's stdin and sends SIGTERM
+to the bot alone, then to the rest of its group (the PXE's bb helpers) once it has gone, SIGKILL
+past `killAfterMs`. The bot exits once the tick in flight ends; a record read in it that retries a
+dropped connection can hold that up to about 64 s longer (three requests in turn, each up to 1.25 s
+of waits and two more 10 s attempts), so a stop can reach SIGKILL at the default `killAfterMs` of
+30 s. The ASP API's root, asked after a matched tick decides, can add up to its 10 s timeout. It
+then releases the bot's port row and, with `removeDataOnStop`, deletes its wallet store. On the
+local network, the poster account derives from the stack's run id (`localBotAccounts`), so no key is
+configured.
 
 The bot needs its Aztec node to serve a checkpoint with its Ethereum publish data (`getCheckpoint`
 with `includeL1PublishInfo`): against a node that does not, every tick fails at step `l1Ceiling` and
@@ -241,12 +229,15 @@ Ethereum block.
 Either runner refuses to start while the Aztec logger (`LOG_LEVEL`) is below info for any module: the
 SDK logs the PXE's decrypted events and notes at verbose and debug.
 
-Either runner also refuses to start when the configured registry is not a whole Aztec address (`registry:
-not an Aztec address`, without echoing it), when the node answers another address for it, or when the
-registry's instance does not run the class of the artifact the bot was built with (`registry <address>
-runs class …`). The PXE registers a mismatched artifact without complaint, and the bot then fails every tick:
-a bot built from another tree must not get that far. The registry has no upgrade path, so its current
-class is the one it was deployed with.
+Either runner also refuses to start when the configured registry is not a whole Aztec address
+(`registry: not an Aztec address`, without echoing it), when the node answers another address for
+it, or when the registry's instance does not run the class of the artifact the bot was built with
+(`registry <address> runs class …`). The PXE registers a mismatched artifact without complaint, and
+the bot then fails every tick: a bot built from another tree must not get that far. The registry has
+no upgrade path, so its current class is the one it was deployed with. Each tick's record read
+checks the class again at the pinned block before it reads a slot (`readRootRecord`): an address
+that holds no contract, or one of another class, fails the tick at step `record` with the reader's
+words, which name the class found and the one expected, and nothing is posted.
 
 ## The ASP API
 

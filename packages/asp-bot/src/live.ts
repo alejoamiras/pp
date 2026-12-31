@@ -11,7 +11,7 @@ import { aspRootRegistryArtifact } from "@pp/bridge-core/asp-registry-artifact"
 import { actorAccount, createActor, FEE_CEILING } from "@pp/bridge-core/sandbox"
 import type { Hex } from "@pp/label-paths"
 import { BaseError, ContractFunctionRevertedError, parseAbi } from "viem"
-import { botSecret, localBotAccounts } from "./accounts"
+import { localBotAccounts, posterSecret } from "./accounts"
 import { fetchLeaves, fetchRoot } from "./asp"
 import type { L1Block, PostArgs } from "./decide"
 import type { BotConfig } from "./handle"
@@ -161,11 +161,9 @@ export async function liveFrom(s: LiveSpec, log: Ports["log"]): Promise<Live> {
 				const call = registry.methods.post_root(
 					a.sequence,
 					new Fr(a.poolRoot),
-					new Fr(a.birthRoot),
 					a.l1Block,
 					a.rootTime,
 					a.poolSize,
-					a.birthSize,
 					new Fr(a.keepPrior),
 				)
 				// The wallet's send-then-wait, split at the hash: the same wait options, and the first poll one interval
@@ -194,7 +192,7 @@ export async function liveFrom(s: LiveSpec, log: Ports["log"]): Promise<Live> {
 }
 
 /** The child's adapters: secrets bound to the stack, a store under `dataDir`, proving off, the sandbox fee ceiling. */
-export async function livePorts(c: BotConfig, log: Ports["log"]): Promise<Live & { birthIntake: Hex }> {
+export async function livePorts(c: BotConfig, log: Ports["log"]): Promise<Live> {
 	const expected = await localBotAccounts(c.stackRunId)
 	const live = await liveFrom(
 		{
@@ -207,12 +205,12 @@ export async function livePorts(c: BotConfig, log: Ports["log"]): Promise<Live &
 			proverEnabled: false,
 			gas: "ceiling",
 			postTimeoutSec: 120,
-			secrets: { poster: botSecret("poster", c.stackRunId) },
+			secrets: { poster: posterSecret(c.stackRunId) },
 			aspRoot: () => fetchRoot(c.manifest.pool.aspApiUrl),
 			aspLeaves: () => fetchLeaves(c.manifest.pool.aspApiUrl),
 		},
 		log,
 	)
 	if (live.poster !== expected.poster) throw fixed(new Error(`poster derivation mismatch: ${live.poster} != ${expected.poster}`))
-	return { ...live, birthIntake: expected.birthIntake }
+	return live
 }

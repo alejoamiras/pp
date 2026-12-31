@@ -89,7 +89,7 @@ describe.skipIf(!RUN)("asp-bot against the local stack", () => {
 		expect(res.headers.get("cache-control")).toBe("no-store")
 		const snap = parseAspSnapshot(await res.json())
 		const record = await readRootRecord({ aztecNode: manifest.aztecNode, registry })
-		expect([snap.sequence, snap.poolRoot, snap.birthRoot]).toEqual([record.sequence, record.poolRoot, record.birthRoot])
+		expect([snap.sequence, snap.poolRoot]).toEqual([record.sequence, record.poolRoot])
 		expect(record.sequence).toBe(1n)
 
 		const l1 = createPublicClient({ transport: http(manifest.l1Rpc) })

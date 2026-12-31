@@ -1,5 +1,5 @@
-import { aspLeaf, buildLeanImt, combineRoots } from "@pp/bridge-spec"
-import { type AspRecordBindingV1, aspRecordDigestV1, MAX_OBSERVATION_LAG } from "@pp/bridge-spec/aztec/asp-record"
+import { aspLeaf, buildLeanImt, registryRoot } from "@pp/bridge-spec"
+import { type AspRecordBindingV2, aspRecordDigestV2, MAX_OBSERVATION_LAG } from "@pp/bridge-spec/aztec/asp-record"
 import { type Hex, recoverAddress } from "viem"
 import { privateKeyToAddress } from "viem/accounts"
 import { describe, expect, it } from "vitest"
@@ -8,7 +8,7 @@ import { scheduleSec, signingSchedule } from "./schedule"
 
 // A throwaway key from a public seed, for this test only.
 const KEY: Hex = "0x5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed0001"
-const BINDING: AspRecordBindingV1 = { chainId: 31337n, rollupVersion: 1n, registry: `0x${"0a".repeat(31)}01` }
+const BINDING: AspRecordBindingV2 = { chainId: 31337n, rollupVersion: 1n, registry: `0x${"0a".repeat(31)}01` }
 const CONFIG: SignerConfig = {
 	privateKey: KEY,
 	binding: BINDING,
@@ -20,17 +20,15 @@ const CONFIG: SignerConfig = {
 const T0 = 1_800_000_000n
 
 const leaves = (labels: bigint[]) => labels.map(aspLeaf)
-const rootOf = (pool: bigint[], birth: bigint[]) =>
-	combineRoots(buildLeanImt(leaves(pool)).root, birth.length ? buildLeanImt([...leaves(birth)].sort()).root : 0n)
+const rootOf = (pool: bigint[]) => registryRoot(buildLeanImt(leaves(pool)).root)
 
-function observed(pool: bigint[], birth: bigint[], at: bigint, l1Block = at): Observation {
+function observed(pool: bigint[], at: bigint, l1Block = at): Observation {
 	return {
 		aztecTime: at,
 		sequence: 4n,
 		e: { number: l1Block, hash: `0x${"11".repeat(32)}`, timestamp: at - 24n },
 		pool: leaves(pool),
 		poolRoot: buildLeanImt(leaves(pool)).root,
-		birth: [...leaves(birth)].sort((a, b) => (a < b ? -1 : 1)),
 	}
 }
 
@@ -42,51 +40,51 @@ function signer() {
 describe("RecordSigner", () => {
 	it("signs a fresh observation at its tip time, bound to the deployment, recoverable to its key", async () => {
 		const t = signer()
-		const o = observed([1n, 2n], [7n], T0)
+		const o = observed([1n, 2n], T0)
 		expect(await t.s.observe(o, 0n)).toHaveProperty("signed")
-		// The lists it keeps are its own: the caller's arrays may change after the call.
+		// The list it keeps is its own: the caller's array may change after the call.
 		;(o.pool as bigint[]).push(9n)
-		;(o.birth as bigint[]).push(9n)
-		expect(t.out[0]!.lists).toEqual({ pool: leaves([1n, 2n]), birth: leaves([7n]) })
+		expect(t.out[0]!.lists).toEqual({ pool: leaves([1n, 2n]) })
 		const s = t.last()!
-		expect(s.record).toMatchObject({ sequence: 4n, root: rootOf([1n, 2n], [7n]), priorRoot: 0n, rootTime: T0 - 24n })
+		expect(s.record).toMatchObject({ sequence: 4n, root: rootOf([1n, 2n]), priorRoot: 0n, rootTime: T0 - 24n })
 		expect(s.signedAt).toBe(T0)
-		const digest = aspRecordDigestV1(BINDING, s.record, s.signedAt)
+		const digest = aspRecordDigestV2(BINDING, s.record, s.signedAt)
 		expect(await recoverAddress({ hash: digest, signature: s.signature })).toBe(privateKeyToAddress(KEY))
 		expect(t.s.address).toBe(privateKeyToAddress(KEY))
 	})
 
-	it("re-signs unchanged lists once a cadence of tip time has passed, and a change at once", async () => {
+	it("re-signs an unchanged list once a cadence of tip time has passed, and a change at once", async () => {
 		const t = signer()
-		await t.s.observe(observed([1n], [], T0), 0n)
-		expect(await t.s.observe(observed([1n], [], T0 + 299n), 0n)).toEqual({ skipped: "not_due" })
-		expect(await t.s.observe(observed([1n], [], T0 + 300n), 0n)).toHaveProperty("signed")
-		expect(await t.s.observe(observed([1n, 2n], [], T0 + 301n), 0n)).toHaveProperty("signed")
-		expect(await t.s.observe(observed([2n], [], T0 + 302n), 0n)).toHaveProperty("signed")
+		await t.s.observe(observed([1n], T0), 0n)
+		expect(await t.s.observe(observed([1n], T0 + 299n), 0n)).toEqual({ skipped: "not_due" })
+		expect(await t.s.observe(observed([1n], T0 + 300n), 0n)).toHaveProperty("signed")
+		expect(await t.s.observe(observed([1n, 2n], T0 + 301n), 0n)).toHaveProperty("signed")
+		expect(await t.s.observe(observed([2n], T0 + 302n), 0n)).toHaveProperty("signed")
 		expect(t.out.map((o) => o.signed.signedAt)).toEqual([T0, T0 + 300n, T0 + 301n, T0 + 302n])
 	})
 
-	describe("keep_prior: the signed prior is its own last signed root, over a superset of that root's lists", () => {
-		it("keeps the last root over an addition, keeps the live prior over a re-sign, and retires it over a removal", async () => {
+	describe("keep_prior: the signed prior is its own last signed root, over a superset of that root's list", () => {
+		// Fails if the prior goes by length: a leaf swapped at the same length must retire it.
+		it("keeps the last root over an addition and the live prior over a re-sign, and retires it over a shrink or a leaf swapped at the same length", async () => {
 			const t = signer()
-			await t.s.observe(observed([1n], [7n], T0), 0n)
-			await t.s.observe(observed([1n, 2n], [7n], T0 + 1n), 0n)
-			expect(t.last()!.record.priorRoot).toBe(rootOf([1n], [7n]))
-			await t.s.observe(observed([1n, 2n], [7n], T0 + 301n), 0n)
-			expect(t.last()!.record.priorRoot).toBe(rootOf([1n], [7n]))
-			await t.s.observe(observed([1n, 2n], [7n, 8n], T0 + 302n), 0n)
-			expect(t.last()!.record.priorRoot).toBe(rootOf([1n, 2n], [7n]))
-			await t.s.observe(observed([2n], [7n, 8n], T0 + 303n), 0n)
-			expect(t.last()!.record.priorRoot).toBe(0n)
-			await t.s.observe(observed([2n, 3n], [8n], T0 + 304n), 0n)
-			expect(t.last()!.record.priorRoot).toBe(0n)
+			const prior = async (pool: bigint[], at: bigint) => {
+				await t.s.observe(observed(pool, at), 0n)
+				return t.last()!.record.priorRoot
+			}
+			await prior([1n], T0)
+			expect(await prior([1n, 2n], T0 + 1n)).toBe(rootOf([1n]))
+			expect(await prior([1n, 2n], T0 + 301n)).toBe(rootOf([1n]))
+			expect(await prior([1n, 2n, 3n], T0 + 302n)).toBe(rootOf([1n, 2n]))
+			expect(await prior([1n, 2n], T0 + 303n)).toBe(0n)
+			expect(await prior([1n, 4n], T0 + 304n)).toBe(0n)
+			expect(await prior([1n, 4n, 5n], T0 + 305n)).toBe(rootOf([1n, 4n]))
 		})
 
 		it("signs 0 as the prior after a restart, whatever the registry's record holds", async () => {
 			const a = signer()
-			await a.s.observe(observed([1n], [], T0), 0n)
+			await a.s.observe(observed([1n], T0), 0n)
 			const b = signer()
-			await b.s.observe(observed([1n, 2n], [], T0 + 1n), 0n)
+			await b.s.observe(observed([1n, 2n], T0 + 1n), 0n)
 			expect(b.last()!.record.priorRoot).toBe(0n)
 		})
 	})
@@ -98,33 +96,32 @@ describe("RecordSigner", () => {
 		const s = new RecordSigner(CONFIG, (r) => {
 			out.push(r)
 			;(r.lists.pool as bigint[]).push(aspLeaf(9n))
-			;(r.lists.birth as bigint[]).push(aspLeaf(9n))
 			Object.assign(r.signed.record, { root: 1n, priorRoot: 1n })
 			r.signed.signedAt = T0 + 1_000n
 		})
-		const first = await s.observe(observed([1n, 2n], [7n], T0), 0n)
-		expect("signed" in first && [first.signed.signed.signedAt, first.signed.signed.record.root]).toEqual([T0, rootOf([1n, 2n], [7n])])
-		expect("signed" in first && first.signed.lists).toEqual({ pool: leaves([1n, 2n]), birth: leaves([7n]) })
+		const first = await s.observe(observed([1n, 2n], T0), 0n)
+		expect("signed" in first && [first.signed.signed.signedAt, first.signed.signed.record.root]).toEqual([T0, rootOf([1n, 2n])])
+		expect("signed" in first && first.signed.lists).toEqual({ pool: leaves([1n, 2n]) })
 		// An addition keeps the first root as its prior, at a time after the first, as had the callback changed nothing.
-		const next = await s.observe(observed([1n, 2n, 3n], [7n], T0 + 10n), 0n)
+		const next = await s.observe(observed([1n, 2n, 3n], T0 + 10n), 0n)
 		expect("signed" in next && [next.signed.signed.record.root, next.signed.signed.record.priorRoot]).toEqual([
-			rootOf([1n, 2n, 3n], [7n]),
-			rootOf([1n, 2n], [7n]),
+			rootOf([1n, 2n, 3n]),
+			rootOf([1n, 2n]),
 		])
 		expect(out).toHaveLength(2)
 	})
 
 	it("never moves back in (l1Block, rootTime), nor signs an observation past the lag or one too late to use", async () => {
 		const t = signer()
-		await t.s.observe(observed([1n], [], T0, 1000n), 0n)
-		expect(await t.s.observe(observed([1n, 2n], [], T0 + 400n, 999n), 0n)).toEqual({ skipped: "regressed" })
-		const sameBlockNewTime = { ...observed([1n, 2n], [], T0 + 400n, 1000n) }
+		await t.s.observe(observed([1n], T0, 1000n), 0n)
+		expect(await t.s.observe(observed([1n, 2n], T0 + 400n, 999n), 0n)).toEqual({ skipped: "regressed" })
+		const sameBlockNewTime = { ...observed([1n, 2n], T0 + 400n, 1000n) }
 		expect(await t.s.observe(sameBlockNewTime, 0n)).toEqual({ skipped: "regressed" })
-		const laterBlock = observed([1n, 2n], [], T0 + 400n, 1001n)
+		const laterBlock = observed([1n, 2n], T0 + 400n, 1001n)
 		expect(await t.s.observe({ ...laterBlock, e: { ...laterBlock.e, timestamp: T0 - 25n } }, 0n)).toEqual({ skipped: "regressed" })
-		const earlierTip = observed([1n, 2n], [], T0 - 1n, 1001n)
+		const earlierTip = observed([1n, 2n], T0 - 1n, 1001n)
 		expect(await t.s.observe({ ...earlierTip, e: { ...earlierTip.e, timestamp: T0 - 24n } }, 0n)).toEqual({ skipped: "regressed" })
-		const stale = observed([1n, 2n], [], T0 + 401n, 1001n)
+		const stale = observed([1n, 2n], T0 + 401n, 1001n)
 		const lagged = { ...stale, e: { ...stale.e, timestamp: stale.aztecTime - MAX_OBSERVATION_LAG - 1n } }
 		const ahead = { ...stale, e: { ...stale.e, timestamp: stale.aztecTime + 1n } }
 		// On a fresh signer, so no earlier signature makes them regress first.

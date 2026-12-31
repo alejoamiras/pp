@@ -63,7 +63,7 @@ export type StandaloneOptions = {
 	onReady?(r: { url: string; post: LivePost }): void
 	/** Default: JSON lines on stderr. Fields carry no secret. */
 	log?: Ports["log"]
-	/** Each record the ASP key signed, with the lists behind its root; never after the abort. */
+	/** Each record the ASP key signed, with the list behind its root; never after the abort. */
 	onSigned?(r: SignedRecord): void
 }
 
@@ -375,7 +375,7 @@ async function run(
 		// Until its own first post lands, every tick asks for one.
 		tick: (postNow) => poster.tick(postNow || own.none()),
 		blockNumber: live.blockNumber,
-		readiness: () => (served() ? { url: server.url, port: server.port, poster: live.poster, birthIntake: "" } : null),
+		readiness: () => (served() ? { url: server.url, port: server.port, poster: live.poster } : null),
 		emit: (e) => {
 			const post = served()
 			if (e.event === "ready" && post) o.onReady?.({ url: server.url, post })

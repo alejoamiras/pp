@@ -1,10 +1,11 @@
 import { parseSignedAspLists } from "@pp/bridge-core/asp-record"
-import { aspLeaf, buildLeanImt, combineRoots } from "@pp/bridge-spec"
-import { MAX_OBSERVATION_LAG, parseAspSnapshot, type RootRecord } from "@pp/label-paths"
+import { aspLeaf, buildLeanImt, registryRoot } from "@pp/bridge-spec"
+import { MAX_OBSERVATION_LAG, parseAspSnapshot, RegistryClassError, type RootRecord } from "@pp/label-paths"
 import { describe, expect, it } from "vitest"
 import type { L1Block, PostArgs } from "./decide"
 import { fixed } from "./error-text"
 import { type Ports, Poster } from "./loop"
+import { recordPort } from "./record-port"
 import { RecordSigner, type SignedRecord } from "./record-signer"
 import { LatestRecord, MAX_HELD_PER_SEQUENCE, respond, SnapshotBook } from "./server"
 import { EMPTY_RECORD, recordAfter } from "../test/fake-registry"
@@ -80,7 +81,7 @@ describe("a tick", () => {
 		expect(s.record).toMatchObject({ sequence: 1n, poolRoot: root(set1), l1Block: 10n, rootTime: 900n })
 		expect(parseAspSnapshot(JSON.parse(book.body("latest")!)).poolLeaves).toEqual(set1)
 
-		// No record ages out: unchanged lists post only when asked, at a newer block.
+		// No record ages out: an unchanged list posts only when asked, at a newer block.
 		expect(await bot.tick()).toEqual({ post: false, reason: "unchanged" })
 		s.aztecTime += 300n
 		s.l1 = { number: 30n, hash: "0x0b", timestamp: 1_150n }
@@ -127,7 +128,7 @@ describe("a tick", () => {
 		// An addition keeps the record's root as the prior: of the two sequences that posted it, the newer stays.
 		advance(root(set2), set2)
 		expect((await bot.tick()).post).toBe(true)
-		expect(s.record.priorRoot).toBe(combineRoots(root(set1), 0n))
+		expect(s.record.priorRoot).toBe(registryRoot(root(set1)))
 		await bot.tick()
 		expect(bodies()).toEqual([false, true, true])
 		// A removal retires it. Its send cannot read the landed record, so the next tick prunes, before its poster read fails.
@@ -149,7 +150,7 @@ describe("a tick", () => {
 	})
 
 	it("drops the bodies a removal retires as soon as its send reads the landed record", async () => {
-		const { s, ports, advance } = chain()
+		const { ports, advance } = chain()
 		const book = new SnapshotBook()
 		const bot = new Poster(ports, book, { self: SELF, inclusionMarginSec: 144n })
 		expect((await bot.tick()).post).toBe(true)
@@ -164,7 +165,7 @@ describe("a tick", () => {
 	it("halts, serving nothing, when a posted root comes with a list of another length, until the feed is fixed", async () => {
 		const { s, ports } = chain()
 		expect((await new Poster(ports, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n }).tick()).post).toBe(true)
-		expect(s.record).toMatchObject({ poolRoot: root(set1), poolSize: 2n, birthSize: 0n })
+		expect(s.record).toMatchObject({ poolRoot: root(set1), poolSize: 2n })
 		const fields: Record<string, unknown>[] = []
 		ports.log = (event, f) => {
 			s.logs.push(event)
@@ -179,7 +180,7 @@ describe("a tick", () => {
 		expect(await bot.tick(true)).toEqual({ post: false, reason: "size_mismatch" })
 		expect(s.record.sequence).toBe(1n)
 		expect(book.body("latest")).toBeUndefined()
-		expect(fields.at(-1)).toMatchObject({ list: "pool", root: root(set1), postedSize: 2n, size: 1 })
+		expect(fields.at(-1)).toMatchObject({ root: root(set1), postedSize: 2n, size: 1 })
 		expect(fields.at(-1)?.next).toContain("set_poster")
 		// The repaired feed is fetched again on the next tick, with no restart.
 		s.aspLeaves = set1
@@ -226,7 +227,7 @@ describe("a tick", () => {
 		s.l1 = { number: 30n, hash: "0x0b", timestamp: 1_150n }
 		expect((await bot.tick()).post).toBe(true)
 		expect([s.record.sequence, s.record.poolSize, s.fetches]).toEqual([3n, 2n, 2])
-		// `set_poster` cleared both roots, so no spend proves against that post's lists any more.
+		// `set_poster` cleared the root and its prior, so no spend proves against that post's list any more.
 		expect(book.body(1n)).toBeUndefined()
 	})
 
@@ -263,7 +264,7 @@ describe("a tick", () => {
 		// Inside the floor, so no recovery post hides what reading the clear leaves served.
 		t = 300_030
 		expect(await bot.tick()).toEqual({ post: false, reason: "asp_deferred" })
-		// The clear voided both roots, so the last post's body goes too.
+		// The clear voided the root and its prior, so the last post's body goes too.
 		expect(["latest", "2", "1"].map(status)).toEqual([404, 404, 404])
 		t = 600_000
 		expect((await bot.tick()).post).toBe(true)
@@ -679,8 +680,8 @@ describe("a tick, edges", () => {
 		expect([s.logs.includes("root_time_in_future"), s.logs.includes("unchanged")]).toEqual([true, false])
 	})
 
-	it("logs a thrown non-Error in fixed words, and never holds a list whose posted root is 0 to a length", async () => {
-		const { s, ports } = chain()
+	it("logs a thrown non-Error in fixed words", async () => {
+		const { ports } = chain()
 		const errors: unknown[] = []
 		const log: Ports["log"] = (event, f) => {
 			if (event === "tick_failed") errors.push(f?.error)
@@ -690,8 +691,22 @@ describe("a tick, edges", () => {
 		}
 		expect(await poster({ ...ports, log, selectL1: failing }).tick()).toEqual({ post: false, reason: "error" })
 		expect(errors).toEqual(["a rejection that is not an Error"])
-		s.record = { ...s.record, birthSize: 3n }
-		expect(await poster(ports).tick()).not.toMatchObject({ reason: "size_mismatch" })
+	})
+
+	// Fails if the record port logs the reader's class refusal by its class alone, which names
+	// neither class.
+	it("posts nothing over a registry of another class, and names both classes", async () => {
+		const { s, ports } = chain()
+		const lines: Record<string, unknown>[] = []
+		const refusal = new RegistryClassError(`0x${"ab".repeat(32)}`)
+		const registry = `0x${"1".padStart(64, "0")}` as const
+		const record = recordPort({ aztecNode: "http://node.invalid", registry }, (async () => {
+			throw refusal
+		}) as never)
+		const log: Ports["log"] = (event, f) => lines.push({ event, ...f })
+		expect(await poster({ ...ports, record, log }).tick()).toEqual({ post: false, reason: "error" })
+		expect(lines).toMatchObject([{ event: "tick_failed", step: "record", error: refusal.message }])
+		expect([s.record, s.fetches]).toEqual([EMPTY_RECORD, 0])
 	})
 
 	it("holds list changes for the cadence on chain time, logs the hold once, and posts them all in one post", async () => {
@@ -729,7 +744,7 @@ describe("a tick, edges", () => {
 		expect(await bot.tick()).toEqual({ post: false, reason: "list_held" })
 	})
 
-	it("with a cadence, reads a removal against the lists of a change post whose send failed but which landed", async () => {
+	it("with a cadence, reads a removal against the list of a change post whose send failed but which landed", async () => {
 		const { s, ports, advance } = chain()
 		const bot = new Poster(ports, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n, listCadenceSec: 600n })
 		expect((await bot.tick()).post).toBe(true)
@@ -744,7 +759,7 @@ describe("a tick, edges", () => {
 		expect(await bot.tick()).toEqual({ post: false, reason: "error" })
 		ports.post = post
 		expect(s.record.poolRoot).toBe(root(landed))
-		// Label 5 is only in the landed lists: dropping it is a removal only against them.
+		// Label 5 is only in the landed list: dropping it is a removal only against it.
 		const after = [1n].map(aspLeaf)
 		advance(root(after), after)
 		expect(await bot.tick()).toMatchObject({ post: true, args: { sequence: 3n, poolRoot: root(after) } })
@@ -806,7 +821,7 @@ describe("a tick, edges", () => {
 		expect(await bot.tick()).toMatchObject({ post: true, args: { sequence: 2n, poolRoot: root(revoked), l1Block: matched } })
 	})
 
-	it("with a cadence, reads the lists of a send that landed before falling back past a deferred attempt", async () => {
+	it("with a cadence, reads the list of a send that landed before falling back past a deferred attempt", async () => {
 		const { s, ports, advance } = chain()
 		const bot = new Poster(ports, new SnapshotBook(), {
 			self: SELF,
@@ -834,7 +849,7 @@ describe("a tick, edges", () => {
 		s.aztecTime = 1_600n
 		expect(await bot.tick()).toEqual({ post: false, reason: "list_held" })
 		const matched = s.l1.number
-		// The removal lands, and Ethereum moves on inside the floor: against the landed lists, set2 drops label 5.
+		// The removal lands, and Ethereum moves on inside the floor: against the landed list, set2 drops label 5.
 		const first = sent as PostArgs
 		s.record = recordAfter(s.record, first)
 		advance(root(set3), set3)
@@ -842,7 +857,7 @@ describe("a tick, edges", () => {
 		expect(await bot.tick()).toMatchObject({ post: true, args: { sequence: 3n, poolRoot: root(set2), l1Block: matched } })
 	})
 
-	it("with a cadence, reads removals over an older record brought back by a rewind only once it holds that record's lists", async () => {
+	it("with a cadence, reads removals over an older record brought back by a rewind only once it holds that record's list", async () => {
 		for (const relearn of [false, true]) {
 			const { s, ports, advance } = chain()
 			const bot = new Poster(ports, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n, listCadenceSec: 600n })
@@ -851,7 +866,7 @@ describe("a tick, edges", () => {
 			advance(root(set2), set2)
 			s.aztecTime = 1_600n
 			expect((await bot.tick()).post).toBe(true)
-			// A rewind brings back the first record, whose lists the bot last posted before set2.
+			// A rewind brings back the first record, whose list the bot last posted before set2.
 			s.record = first
 			if (relearn) {
 				advance(root(set1), set1)
@@ -859,7 +874,7 @@ describe("a tick, edges", () => {
 			}
 			const revoked = [1n].map(aspLeaf)
 			advance(root(revoked), revoked)
-			// Known limit: over lists it does not know, the removal keeps the cadence's rules.
+			// Known limit: over a list it does not know, the removal keeps the cadence's rules.
 			expect((await bot.tick()).post, relearn ? "known" : "unknown").toBe(relearn)
 		}
 	})
@@ -943,7 +958,7 @@ describe("a tick, edges", () => {
 		expect(await bot.tick()).toEqual({ post: false, reason: "list_held" })
 	})
 
-	it("credits a landed post by its sequence and roots, across a failed retry, and never one another process made", async () => {
+	it("credits a landed post by its sequence and root, across a failed retry, and never one another process made", async () => {
 		const set4 = [1n, 2n, 3n, 4n, 5n].map(aspLeaf)
 		for (const landedBy of ["us", "another"] as const) {
 			const { s, ports, advance } = chain()
@@ -962,7 +977,7 @@ describe("a tick, edges", () => {
 			advance(root(set3), set3)
 			expect(await bot.tick()).toEqual({ post: false, reason: "error" })
 			ports.post = post
-			// The first send lands at sequence 2, or another process lands the same roots at sequence 3.
+			// The first send lands at sequence 2, or another process lands the same root at sequence 3.
 			const first = sent[0] as PostArgs
 			const sequence = landedBy === "us" ? first.sequence : first.sequence + 1n
 			s.record = { ...recordAfter(s.record, first), sequence }
@@ -982,25 +997,23 @@ describe("a tick, edges", () => {
 		expect(s.record.sequence).toBe(3n)
 	})
 
-	it("after a restart, holds the chain's record when its roots and lengths are the lists it builds", async () => {
+	it("after a restart, holds the chain's record when its root and length are the list it builds", async () => {
 		const ours = chain()
 		ours.s.record = {
 			sequence: 1n,
 			poolRoot: root(set1),
-			birthRoot: root([]),
 			l1Block: 10n,
 			rootTime: 900n,
-			root: combineRoots(root(set1), root([])),
+			root: registryRoot(root(set1)),
 			priorRoot: 0n,
 			poolSize: 2n,
-			birthSize: 0n,
 		}
 		const kept = new SnapshotBook()
 		await poster(ours.ports, kept).tick()
 		expect(kept.has(1n)).toBe(true)
 	})
 
-	it("serves the body of a send that timed out and landed after a re-post at its sequence with other lists", async () => {
+	it("serves the body of a send that timed out and landed after a re-post at its sequence with another list", async () => {
 		const { s, ports, advance } = chain()
 		const book = new SnapshotBook()
 		let late: PostArgs | undefined
@@ -1130,7 +1143,7 @@ describe("a tick's own time", () => {
 })
 
 describe("Ethereum answers checked against the API and the record", () => {
-	/** A bot on a 300 s floor whose clock is Aztec's, and a matched tick 300 s on, asked to post unchanged lists. */
+	/** A bot on a 300 s floor whose clock is Aztec's, and a matched tick 300 s on, asked to post an unchanged list. */
 	function floored(p: Ports, s: ReturnType<typeof chain>["s"]) {
 		const bot = new Poster(p, new SnapshotBook(), {
 			self: SELF,
@@ -1226,7 +1239,7 @@ describe("Ethereum answers checked against the API and the record", () => {
 			aspFloorMs: 300_000,
 			now: () => Number(s.aztecTime) * 1000,
 		})
-		// A tick at a new head whose root is the matched set's: unchanged lists, so it posts nothing, and asks after deciding.
+		// A tick at a new head whose root is the matched set's: an unchanged list, so it posts nothing, and asks after deciding.
 		const matched = async () => {
 			s.aztecTime += 300n
 			s.l1 = { number: s.l1.number + 25n, hash: `0x${(s.l1.number + 25n).toString(16)}`, timestamp: s.aztecTime - 100n }
@@ -1497,7 +1510,7 @@ describe("outstanding sends at one sequence", () => {
 			expect(t.status("2")).toBe(404)
 			t.land(t.timedOut[winner] as PostArgs)
 			t.mode.now = "land"
-			// Other lists, so the winner's body can come only from the sends held at 2.
+			// Another list, so the winner's body can come only from the sends held at 2.
 			t.advance(root(setOf(5)), setOf(5))
 			await t.bot.tick()
 			expect(t.leavesAt(2n), `winner ${winner}`).toEqual([set2, set3][winner])
@@ -1543,13 +1556,11 @@ describe("outstanding sends at one sequence", () => {
 		t.advance(root(set2), set2)
 		expect(await t.bot.tick()).toEqual({ post: false, reason: "error" })
 		expect(t.lines.filter((l) => l.event === "record_unheld")).toEqual([])
-		// It landed; the lists move before the next tick, so this tick cannot hold its body again.
+		// It landed; the list moves before the next tick, so this tick cannot hold its body again.
 		t.mode.now = "timeout"
 		t.advance(root(set3), set3)
 		await t.bot.tick()
-		expect(t.lines.filter((l) => l.event === "record_unheld")).toMatchObject([
-			{ sequence: 2n, poolRoot: root(set2), birthRoot: root([]) },
-		])
+		expect(t.lines.filter((l) => l.event === "record_unheld")).toMatchObject([{ sequence: 2n, poolRoot: root(set2) }])
 		expect([t.status("2"), t.status("latest")]).toEqual([404, 404])
 	})
 
@@ -1562,27 +1573,27 @@ describe("outstanding sends at one sequence", () => {
 		expect([t.book.has(2n), t.status("2"), t.status("latest")]).toEqual([false, 404, 200])
 	})
 
-	it(`keeps one pending send per pair of lists at a sequence with its latest read, at most ${MAX_HELD_PER_SEQUENCE}, and leaves the cadence alone when one is dropped`, async () => {
+	it(`keeps one pending send per list at a sequence with its latest read, at most ${MAX_HELD_PER_SEQUENCE}, and leaves the cadence alone when one is dropped`, async () => {
 		const t = outstanding()
-		type State = { pending: { poolRoot: bigint; readTime: bigint }[]; evicted: Map<bigint, bigint>; lastChangeReadTime: bigint | null }
+		type State = { pending: { root: bigint; readTime: bigint }[]; evicted: Map<bigint, bigint>; lastChangeReadTime: bigint | null }
 		const state = t.bot as unknown as State
 		expect((await t.bot.tick()).post).toBe(true)
 		const posted = state.lastChangeReadTime
-		// The same lists fail before they have a hash on every tick: one entry, at the latest read, not one per tick.
+		// The same list fails before it has a hash on every tick: one entry, at the latest read, not one per tick.
 		t.mode.now = "unsent"
 		t.advance(root(setOf(3)), setOf(3))
 		for (let i = 0; i < 6; i++) {
 			t.s.aztecTime += 10n
 			await t.bot.tick()
 		}
-		expect(state.pending.map((p) => [p.poolRoot, p.readTime])).toEqual([[root(setOf(3)), t.s.aztecTime]])
+		expect(state.pending.map((p) => [p.root, p.readTime])).toEqual([[root(setOf(3)), t.s.aztecTime]])
 		t.mode.now = "timeout"
 		for (const n of [4, 5, 6, 7]) {
 			t.advance(root(setOf(n)), setOf(n))
 			await t.bot.tick()
 		}
-		// A fifth pair drops the oldest into `evicted`; the cadence's start stays the last landed change's.
-		expect(state.pending.map((p) => p.poolRoot)).toEqual([4, 5, 6, 7].map((n) => root(setOf(n))))
+		// A fifth list drops the oldest into `evicted`; the cadence's start stays the last landed change's.
+		expect(state.pending.map((p) => p.root)).toEqual([4, 5, 6, 7].map((n) => root(setOf(n))))
 		expect([...state.evicted.keys()]).toEqual([2n])
 		expect(state.lastChangeReadTime).toBe(posted)
 		// Neither grows past its bound however many lists fail, and a reset forgets both.
@@ -1705,9 +1716,11 @@ describe("keep_prior", () => {
 		const bot = new Poster(c.ports, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n, listCadenceSec })
 		return { ...c, sent, logs, bot, keep: () => sent.at(-1)?.keepPrior }
 	}
-	const combined = (pool: bigint[]) => combineRoots(root(pool), 0n)
+	const registryOf = (pool: bigint[]) => registryRoot(root(pool))
 
-	it("names the record's root for a known addition or a re-post, and 0 for a removal", async () => {
+	// Fails if the keep or the removal goes by length: post_root keeps an equal-length list on
+	// length alone.
+	it("names the record's root for a known addition or a re-post, and 0 for a shrink or a leaf swapped at the same length", async () => {
 		for (const cadence of [0n, 600n]) {
 			const t = keeping(cadence)
 			expect((await t.bot.tick()).post).toBe(true)
@@ -1715,30 +1728,35 @@ describe("keep_prior", () => {
 			t.s.aztecTime += 600n
 			t.advance(root(set2), set2)
 			expect((await t.bot.tick()).post).toBe(true)
-			expect([t.keep(), t.s.record.priorRoot]).toEqual([combined(set1), combined(set1)])
-			// A re-post of the same lists names its record, and the contract keeps the prior already live.
+			expect([t.keep(), t.s.record.priorRoot]).toEqual([registryOf(set1), registryOf(set1)])
+			// A re-post of the same list names its record, and the contract keeps the prior already live.
 			t.advance(t.s.chainRoot, t.s.aspLeaves)
 			expect((await t.bot.tick(true)).post).toBe(true)
-			expect([t.keep(), t.s.record.priorRoot]).toEqual([combined(set2), combined(set1)])
+			expect([t.keep(), t.s.record.priorRoot]).toEqual([registryOf(set2), registryOf(set1)])
 			t.s.aztecTime += 600n
 			t.advance(root(set3), set3)
 			expect((await t.bot.tick()).post).toBe(true)
-			expect([t.keep(), t.s.record.priorRoot]).toEqual([combined(set2), combined(set2)])
-			// A removal posts at once, cadence or not, and retires.
+			expect([t.keep(), t.s.record.priorRoot]).toEqual([registryOf(set2), registryOf(set2)])
+			// A removal posts at once, cadence or not, and retires: a shrink, then a swap at the
+			// same length.
 			t.advance(root(set1), set1)
 			expect((await t.bot.tick()).post).toBe(true)
 			expect([t.keep(), t.s.record.priorRoot, t.s.record.sequence]).toEqual([0n, 0n, 5n])
+			const swapped = [1n, 5n].map(aspLeaf)
+			t.advance(root(swapped), swapped)
+			expect((await t.bot.tick()).post).toBe(true)
+			expect([t.keep(), t.s.record.priorRoot, t.s.record.sequence]).toEqual([0n, 0n, 6n])
 		}
 	})
 
-	it("reads a send as landed only when the record at its sequence holds its roots and lengths", async () => {
+	it("reads a send as landed only when the record at its sequence holds its root and length", async () => {
 		const t = keeping()
 		expect((await t.bot.tick()).post).toBe(true)
 		const post = t.ports.post
 		t.ports.post = async (a, ack) => {
 			const sent = await post(a, ack)
-			// Another post with other lists took the same sequence, as after a rewind.
-			t.s.record = { ...t.s.record, poolRoot: root(set3), root: combined(set3) }
+			// Another post with another list took the same sequence, as after a rewind.
+			t.s.record = { ...t.s.record, poolRoot: root(set3), root: registryOf(set3) }
 			return sent
 		}
 		t.advance(root(set2), set2)
@@ -1746,11 +1764,11 @@ describe("keep_prior", () => {
 		expect(t.logs.findLast((l) => l.event === "posted")).not.toHaveProperty("priorRoot")
 	})
 
-	it("names 0 over a record whose lists it does not know, as after a restart", async () => {
+	it("names 0 over a record whose list it does not know, as after a restart", async () => {
 		for (const cadence of [0n, 600n]) {
 			const t = keeping(cadence)
 			expect((await t.bot.tick()).post).toBe(true)
-			// A fresh process whose feed already serves an addition never saw the record's lists.
+			// A fresh process whose feed already serves an addition never saw the record's list.
 			const fresh = new Poster(t.ports, new SnapshotBook(), { self: SELF, inclusionMarginSec: 144n, listCadenceSec: cadence })
 			t.advance(root(set2), set2)
 			expect((await fresh.tick()).post).toBe(true)
@@ -1758,7 +1776,7 @@ describe("keep_prior", () => {
 		}
 	})
 
-	it("holds a change over lists a rewind made unknown for at most the cadence from the tip, naming 0 when it drops a label, and a known addition naming the record", async () => {
+	it("holds a change over a list a rewind made unknown for at most the cadence from the tip, naming 0 when it drops a label, and a known addition naming the record", async () => {
 		const rewound = async () => {
 			const t = keeping(600n)
 			expect((await t.bot.tick()).post).toBe(true)
@@ -1785,7 +1803,7 @@ describe("keep_prior", () => {
 		expect((await unknown.t.bot.tick()).post).toBe(true)
 		expect([unknown.t.keep(), unknown.t.s.record.sequence, unknown.t.s.record.priorRoot]).toEqual([0n, 3n, 0n])
 
-		// Once it reads record 2's lists again, an addition waits the same cadence and keeps record 2's root.
+		// Once it reads record 2's list again, an addition waits the same cadence and keeps record 2's root.
 		const { t, r2 } = await rewound()
 		t.advance(root(set2), set2)
 		expect((await t.bot.tick()).post).toBe(false)
@@ -1823,13 +1841,6 @@ describe("record signing (D7 timed)", () => {
 		windowSec: 600n,
 		inclusionMarginSec: 144n,
 		checkpointLagSec: 60n,
-	}
-	/** Another account's post of these lists over the record as it stands, as `post_root` lands it. */
-	const theirs = (t: ReturnType<typeof chain>, pool: bigint[], birth: bigint[]) => {
-		const sizes = { poolSize: BigInt(pool.length), birthSize: BigInt(birth.length) }
-		const roots = { poolRoot: root(pool), birthRoot: birth.length === 0 ? 0n : root(birth) }
-		const at = { l1Block: t.s.l1.number, rootTime: t.s.l1.timestamp, keepPrior: 0n }
-		t.s.record = recordAfter(t.s.record, { sequence: t.s.record.sequence + 1n, ...roots, ...sizes, ...at })
 	}
 	/** Another process on the same chain and feed, as after a restart, with its own signer. */
 	const restarted = (ports: Ports) => {
@@ -1884,7 +1895,7 @@ describe("record signing (D7 timed)", () => {
 		const served = () => parseSignedAspLists(JSON.parse(t.route("/v1/records/latest").body))
 		expect((await t.bot.tick()).post).toBe(true)
 		expect(served()).toEqual(t.signed.at(-1))
-		// An addition signs at once and waits out the cadence; /v1/snapshots/latest still serves the posted lists.
+		// An addition signs at once and waits out the cadence; /v1/snapshots/latest still serves the posted list.
 		t.advance(root(set2), set2)
 		expect(await t.bot.tick()).toEqual({ post: false, reason: "list_held" })
 		expect(served().lists.pool).toEqual(set2)
@@ -1896,33 +1907,7 @@ describe("record signing (D7 timed)", () => {
 		expect(t.signed).toHaveLength(3)
 		expect(t.asks(), "one ask a tick: a post, a held addition and another account's poster").toBe(3)
 		expect(served()).toEqual(t.signed.at(-1))
-		expect(served().lists).toEqual({ pool: set3, birth: [] })
-	})
-
-	// Fails if a birth root another poster left holds the pool back, if the post keeps that root live (the fake
-	// registry's prior rule would hide a wrong keep), or if the signer signs a birth list it does not hold.
-	it("posts the pool over a birth root another account left, naming the empty birth list and keeping no prior, and signs nothing over that record", async () => {
-		const t = signing()
-		const sent: PostArgs[] = []
-		const post = t.ports.post
-		t.ports.post = (a, ack) => {
-			sent.push(a)
-			return post(a, ack)
-		}
-		theirs(t, set1, [aspLeaf(70n)])
-		const left = t.s.record
-		t.advance(root(set2), set2)
-		const at = { l1Block: t.s.l1.number, rootTime: t.s.l1.timestamp }
-		expect((await t.bot.tick()).post).toBe(true)
-		expect(sent).toEqual([
-			{ sequence: left.sequence + 1n, poolRoot: root(set2), birthRoot: 0n, ...at, poolSize: 3n, birthSize: 0n, keepPrior: 0n },
-		])
-		expect(t.signed).toEqual([])
-		expect(t.lines.filter((l) => l.event === "record_unsigned")).toMatchObject([{ reason: "births_unheld", birthRoot: left.birthRoot }])
-		// The record it posted names the empty birth list, which it holds and signs.
-		t.s.aztecTime += 30n
-		await t.bot.tick()
-		expect(t.signed.map((r) => r.lists)).toEqual([{ pool: set2, birth: [] }])
+		expect(served().lists).toEqual({ pool: set3 })
 	})
 
 	it("signs no pool list of another length under a posted root, poster or not, and downloads the feed again", async () => {
@@ -1946,7 +1931,7 @@ describe("record signing (D7 timed)", () => {
 	it("signs its own observation at the tip's time, as another account's poster too, and never the registry's prior", async () => {
 		const t = signing()
 		expect((await t.bot.tick()).post).toBe(true)
-		expect(t.last()).toMatchObject({ root: combineRoots(root(set1), 0n), priorRoot: 0n, l1Block: 10n, rootTime: 900n })
+		expect(t.last()).toMatchObject({ root: registryRoot(root(set1)), priorRoot: 0n, l1Block: 10n, rootTime: 900n })
 		expect(t.signed[0]!.signed.signedAt).toBe(1_000n)
 		// The registry's record now names a prior this process never signed, and another account posts.
 		t.s.record = { ...t.s.record, priorRoot: 0x77n }
@@ -1959,8 +1944,8 @@ describe("record signing (D7 timed)", () => {
 		// A pool change signs at once, and keeps the last signed root as its prior over an addition.
 		t.advance(root(set2), set2)
 		expect(await t.bot.tick()).toEqual({ post: false, reason: "not_poster" })
-		expect([t.last()!.root, t.last()!.priorRoot]).toEqual([combineRoots(root(set2), 0n), combineRoots(root(set1), 0n)])
-		expect([t.signed.at(-1)!.lists.birth, t.posts()]).toEqual([[], 1])
+		expect([t.last()!.root, t.last()!.priorRoot]).toEqual([registryRoot(root(set2)), registryRoot(root(set1))])
+		expect(t.posts()).toBe(1)
 	})
 
 	// Fails if a tick signs only once its send lands, or if a send that fails takes back the signature it made first.
@@ -1971,7 +1956,7 @@ describe("record signing (D7 timed)", () => {
 		expect(await t.bot.tick()).toEqual({ post: false, reason: "error" })
 		expect(t.lines.filter((l) => l.event === "tick_failed").map((l) => l.step)).toEqual(["post"])
 		expect([t.s.record, t.s.logs.includes("posted"), t.route("/v1/snapshots/latest").status]).toEqual([EMPTY_RECORD, false, 404])
-		expect(t.signed.map((r) => r.lists)).toEqual([{ pool: set1, birth: [] }])
+		expect(t.signed.map((r) => r.lists)).toEqual([{ pool: set1 }])
 		expect(served()).toEqual(t.signed[0])
 	})
 

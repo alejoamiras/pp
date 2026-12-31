@@ -14,7 +14,7 @@ describe("parseLine", () => {
 })
 
 describe("the signed event", () => {
-	it("carries a signed record and its lists in the version-1 wire form, which reads back equal, and never the key", async () => {
+	it("carries a signed record and its list in the version-2 wire form, which reads back equal, and never the key", async () => {
 		const out: SignedRecord[] = []
 		const settings = {
 			privateKey: KEY,
@@ -28,7 +28,7 @@ describe("the signed event", () => {
 		const pool = [1n, 2n].map(aspLeaf)
 		const at = 1_800_000_000n
 		const e = { number: 7n, hash: `0x${"11".repeat(32)}` as const, timestamp: at - 24n }
-		await signer.observe({ aztecTime: at, sequence: 4n, e, pool, poolRoot: buildLeanImt(pool).root, birth: [] }, 0n)
+		await signer.observe({ aztecTime: at, sequence: 4n, e, pool, poolRoot: buildLeanImt(pool).root }, 0n)
 		const text = line(signedEvent(out[0]!))
 		const event = parseLine(text)!
 		expect(decodeSigned(event)).toEqual(out[0])

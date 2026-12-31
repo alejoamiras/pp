@@ -47,7 +47,7 @@ describe("errorText", () => {
 	})
 
 	it("marks only the error itself: one wrapping a fixed error, or its cause, is a client's", () => {
-		const own = fixed(new Error("births: fixed words"))
+		const own = fixed(new Error("fixed words"))
 		expect(errorText(new Error(URL_TEXT, { cause: own }))).toBe("client Error")
 		expect(errorText(new AggregateError([own], URL_TEXT))).toBe("client AggregateError")
 	})

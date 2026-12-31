@@ -48,10 +48,7 @@ async function run(c: BotConfig): Promise<void> {
 	const runner = new Runner({
 		tick: (postNow) => poster.tick(postNow),
 		blockNumber: live.blockNumber,
-		readiness: () =>
-			book.body("latest") === undefined
-				? null
-				: { url: server.url, port: server.port, poster: live.poster, birthIntake: live.birthIntake },
+		readiness: () => (book.body("latest") === undefined ? null : { url: server.url, port: server.port, poster: live.poster }),
 		emit,
 		now: Date.now,
 		stopped: () => stopping,

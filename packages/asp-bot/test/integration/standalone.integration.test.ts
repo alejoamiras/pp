@@ -9,7 +9,7 @@ import { connectL2, LOCAL_ASP, LOCAL_ASP_KEY } from "@pp/bridge-core/sandbox"
 import { type Hex, parseAspSnapshot, pathFor, readRootRecord } from "@pp/label-paths"
 import { portOwner, registryPath, releaseRows } from "@pp/run-isolation/ports"
 import { beforeAll, describe, expect, it, onTestFinished } from "vitest"
-import { actorAddressOf, botSecret } from "../../src/accounts"
+import { actorAddressOf, posterSecret } from "../../src/accounts"
 import type { StandaloneBotConfig } from "../../src/standalone"
 import { approve, deployRegistry, recordRpc } from "./support"
 
@@ -171,7 +171,7 @@ async function expectOwnPostServed(
 	const res = await fetch(`${ready.url}/v1/snapshots/latest`)
 	expect(res.status).toBe(200)
 	const snap = parseAspSnapshot(await res.json())
-	expect([snap.sequence, snap.poolRoot, snap.birthRoot]).toEqual([record.sequence, record.poolRoot, record.birthRoot])
+	expect([snap.sequence, snap.poolRoot]).toEqual([record.sequence, record.poolRoot])
 	expect(pathFor(snap, label)).not.toBeNull()
 	return record
 }
@@ -201,7 +201,7 @@ describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
 		const base = configOf({ ...m, l1Rpc: l1.url }, registry, runId, reservedPort())
 		const asp = { aspSigner: LOCAL_ASP.aspSigner, aspWindowSec: LOCAL_ASP.aspWindowSec, rollupVersion }
 		const config = { ...base, deployment: { ...base.deployment, ...asp } }
-		const secrets = { poster: botSecret("poster", stackRunId), aspSigner: LOCAL_ASP_KEY }
+		const secrets = { poster: posterSecret(stackRunId), aspSigner: LOCAL_ASP_KEY }
 		const driver = startDriver(config, secrets)
 		const { child, lines, stderr, stop } = driver
 		try {
@@ -247,7 +247,7 @@ describe.skipIf(!RUN)("the standalone bot against the local stack", () => {
 		onTestFinished(() => stopWallet(l2))
 		const registry = await deployRegistry(l2, stackRunId)
 		const config = configOf(m, registry, runId, reservedPort())
-		const driver = startDriver(config, { poster: botSecret("poster", stackRunId) })
+		const driver = startDriver(config, { poster: posterSecret(stackRunId) })
 		const { child, lines, stderr, stop } = driver
 		try {
 			const ready = await readyOf(child, lines, stderr)
@@ -281,7 +281,7 @@ describe.skipIf(!RUN)("the standalone bot's start-up refusals against the local 
 	})
 
 	it("exits on a registry whose poster is not the poster secret's account", async () => {
-		const poster = botSecret("poster", other)
+		const poster = posterSecret(other)
 		const { code, stderr } = await exitOf(configOf(m, registry, `${stackRunId}-poster`, reservedPort()), { poster })
 		expect(stderr).toContain(`the registry's poster is not 0x${BigInt(await actorAddressOf(poster)).toString(16)}`)
 		expect(code).toBe(1)

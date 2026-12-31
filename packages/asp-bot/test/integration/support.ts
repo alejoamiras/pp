@@ -71,10 +71,10 @@ export const approve = (aspApiUrl: string, label: bigint) => labelAdmin(aspApiUr
 /** Publishes the shrunken root to L1 before it answers; a leaf must remain, since L1 refuses root 0. */
 export const revoke = (aspApiUrl: string, label: bigint) => labelAdmin(aspApiUrl, "revoke-label", label)
 
-/** A fresh registry whose poster and birth intake are the bot's accounts for `stackRunId`. */
+/** A fresh registry whose poster is the bot's account for `stackRunId`. */
 export async function deployRegistry(base: L2Base, stackRunId: string): Promise<Hex> {
-	const accounts = await localBotAccounts(stackRunId)
-	const roles = [base.relayer, AztecAddress.fromStringUnsafe(accounts.poster), AztecAddress.fromStringUnsafe(accounts.birthIntake)]
+	const { poster } = await localBotAccounts(stackRunId)
+	const roles = [base.relayer, AztecAddress.fromStringUnsafe(poster)]
 	const args = [...roles, ...localAspArgs()]
 	const salt = Fr.random()
 	const instance = await getContractInstanceFromInstantiationParams(aspRootRegistryArtifact, {
