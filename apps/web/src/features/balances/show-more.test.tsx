@@ -5,7 +5,8 @@ import { BridgeFailure } from "../../data/errors"
 import { ACCOUNTS } from "../../data/fixtures/seed"
 import type { PagesRead } from "../../data/paging"
 import type { AztecPort, LabelBalances } from "../../data/ports"
-import { connectAztec, labelRow, publicNoteRow, renderApp, seededStore } from "../../test-utils/app"
+import { connectAztec, labelRow, renderApp, seededStore } from "../../test-utils/app"
+import { plainAmount } from "../../ui"
 
 afterEach(cleanup)
 
@@ -30,51 +31,48 @@ describe("labels past the first batch", () => {
 		const reads: number[] = []
 		const app = renderApp({
 			store: seededStore((s) => {
-				s.publicNotes?.push({ owner: ACCOUNTS.aztec, label: PAST, value: 1_000_000n })
+				s.aztecNotes.push({ owner: ACCOUNTS.aztec, label: PAST, value: 1_000_000n })
+				s.allowList.pool.push(PAST)
 				s.shareSecond = true
 			}),
 			patch: (s) => {
-				const view = cutAfterOne(s.aztec.publicNotesByLabel)
-				return {
-					...s,
-					aztec: {
-						...s.aztec,
-						publicNotesByLabel: (o, r) => {
-							reads.push(batchesOf(r))
-							return view(o, r)
-						},
-					},
+				const view = cutAfterOne(s.aztec.balancesByLabel)
+				const balancesByLabel: AztecPort["balancesByLabel"] = (o, r) => {
+					reads.push(batchesOf(r))
+					return view(o, r)
 				}
+				return { ...s, aztec: { ...s.aztec, balancesByLabel } }
 			},
 		})
 		await app.user.click(screen.getByTestId("connect-button"))
 		await app.user.click(await screen.findByTestId("wallet-option"))
 		await app.user.click(await screen.findByTestId("emoji-confirm"))
 		await screen.findByText("Not every label is listed")
-		expect(rowsOf("public-note-row")).not.toContain(PAST)
+		expect(rowsOf("label-row")).not.toContain(PAST)
 
 		await app.user.click(showMore())
-		await waitFor(() => publicNoteRow(PAST))
+		await waitFor(() => labelRow(PAST))
 		expect(screen.queryByText("Not every label is listed")).toBeNull()
-		await app.user.click(publicNoteRow(PAST).getByRole("button", { name: "Unshield" }))
+		const send = () => labelRow(PAST).getByRole<HTMLButtonElement>("button", { name: "Send from this label" })
+		await waitFor(() => expect(send().disabled).toBe(false))
+		await app.user.click(send())
 		const dialog = within(await screen.findByTestId("action-dialog"))
-		await app.user.type(dialog.getByLabelText(/Amount/), "1")
-		await waitFor(() => expect(dialog.getByRole<HTMLButtonElement>("button", { name: "Unshield" }).disabled).toBe(false))
+		await dialog.findByText(`Up to ${plainAmount(1_000_000n, app.source.deployment.decimals)} USDC.`)
 		await app.user.click(dialog.getByRole("button", { name: "Cancel" }))
 
 		const before = reads.length
 		await app.user.click(refresh())
 		await waitFor(() => expect(reads.length).toBeGreaterThan(before))
 		expect(reads.at(-1)).toBe(2)
-		publicNoteRow(PAST)
+		labelRow(PAST)
 
 		const account = (a: string) => screen.getAllByTestId("aztec-account").find((b) => b.dataset.address === a) as HTMLElement
 		const switched = reads.length
 		await app.user.click(account(ACCOUNTS.aztec2))
 		await app.user.click(account(ACCOUNTS.aztec))
-		// The other account's first read, then this one's again, over the batches it holds.
-		await waitFor(() => expect(reads.slice(switched)).toEqual([1, 2]))
-		await waitFor(() => publicNoteRow(PAST))
+		// The other account's reads, each of its first batch alone, then this one's again, over the batches it holds.
+		await waitFor(() => expect(reads.slice(switched).join(" ")).toMatch(/^(1 )+2$/))
+		await waitFor(() => labelRow(PAST))
 	})
 
 	test("a failed Show more keeps the rows read and says so, reading the list again as shown; a later one lands", async () => {

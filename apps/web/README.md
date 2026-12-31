@@ -2,17 +2,14 @@
 
 The web app for the label bridge. It shows a pool balance by label, bridges part of a pool note to
 Aztec under the same label, connects an Aztec wallet through the wallet SDK, waits for the bridge and
-claims it, lists private balances by label with their allow-list state, sends privately, unshields
-and withdraws to Ethereum from one label or from as many as an amount takes (one wallet approval per
+claims it, lists private balances by label with their allow-list state, sends privately and
+withdraws to Ethereum from one label or from as many as an amount takes (one wallet approval per
 transaction; a send packs labels by their notes, and two of them whose notes allow it go in one pair
-call; an unshield or a withdrawal takes up to four, two to a pair call while their total fits the
-token's amounts, so a withdrawal leaves one ticket per call), shields to this account or another (saying first what a
-payment to another address links), leaves to Ethereum by label (ragequit), withdraws the public
-balance to Ethereum, and collects exits on Ethereum. A shield's note and a paid request's land among the
-account's public notes, apart from its private labels: no private send, withdrawal or ragequit can take
-them, and their one action is an unshield back to the public balance.
+call; a withdrawal takes up to four, two to a pair call while their total fits the token's amounts,
+so it leaves one ticket per call), leaves to Ethereum by label (ragequit), and collects exits on
+Ethereum.
 
-The private labels and the public notes are listed in the token's first-seen order, 1,024 labels at
+The private labels are listed in the token's first-seen order, 1,024 labels at
 first. An account that holds more sees a notice that the list and its total are cut, and Show more,
 which reads 1,024 more; a failed one leaves the list as read and says so. Every read of a list
 starts again from its first label and covers every batch shown, so its rows and total come from one
@@ -29,12 +26,10 @@ stack instead through `src/data/adapters/`: Ethereum reads through the stack's R
 and sends through the injected wallet, chain time from both chains, the asset's decimals and symbol
 as the manifest pins them and the factory's registration confirms them, the pool notes by label through pool-client with one worker prover
 per page, the bridge and its claim through bridge-core's client, the Aztec balances by label, the
-public balance and the public notes, the private send, both unshields, the shield, the ragequit and both
-withdrawals to Ethereum through the connected wallet, and the exit tickets, their status and their collection
+private send, the ragequit and the withdrawal from a label through the connected wallet, and the exit tickets, their status and their collection
 through bridge-core's client. The allow list is the registry's record and its time read at one Aztec
 block, with each label checked in one Web Worker against the bot's snapshot of the lists the page's
-background load last loaded (see below). A private send, an unshield or a withdrawal from a label
-checks its labels again from those lists right before it is built, a transaction's labels all
+background load last loaded (see below). A private send or a withdrawal from a label checks its labels again from those lists right before it is built, a transaction's labels all
 against one record, and sends nothing for a label the latest list does not hold. Its paths stand
 while the record read right before the handoff still holds their root, as its own or, after a post
 that only added, as its prior; past a removal or a second post it waits for the next load, then
@@ -44,7 +39,7 @@ public calls do not name the Aztec account. A ragequit shows its label, payee an
 soon as it lands and on Ethereum when it is collected, so whoever held a note of that label before, and
 the allow list's operator, can recognise it, and ragequits of one label can be told to belong together.
 Every withdrawal's payee starts empty: an address used
-before, such as the one that bridged in, would tie the exit to it. These spends, the shield and the public withdrawal are
+before, such as the one that bridged in, would tie the exit to it. These spends are
 paid by the SponsoredFPC. On the local stack
 (chain 31337 over a loopback RPC) the build can also send a bridge and collect an exit from anvil's
 dev account, so the demo needs no second wallet account. A build whose manifest names the experimental
@@ -112,12 +107,11 @@ refuses a hub whose pair is not the one the build expects, the manifest's `teeRe
 here and zero on every other build, as a deployment mismatch with nothing registered. A build without an exit
 co-signer sends nothing, so it takes a hub of either kind and shows what the wallet keeps under it. The token is registered at
 the bridge's preflight, after its own checks, and again at the spend, so a build facing a hub of the
-other kind spends nothing on Ethereum. A spend whose notes no S1 covers (an
-unshield) would leave notes the wallet never shows, so it is closed before any wallet
-request, with the reason in words, and so is the withdrawal from the public balance, which spends such notes too;
-the connect request leaves them out. A private send, from one label or from several in one transaction, and a
-withdrawal from a label, from one label or two in one transaction, publish an S1, and stay open (below). That leaves nothing on the page that funds a public balance, which is
-what pays a payment request, so Request a payment is closed the same way. Every other build bundles
+other kind spends nothing on Ethereum. A spend whose notes no S1 covers (the pair send
+`transfer_private_pair`, which the wallet's seal never builds) would leave notes the wallet never shows, so it
+is closed before any wallet request, with the reason in words, and the connect request leaves it out. A private
+send, from one label or from several in one transaction, and a withdrawal from a label, from one label or two in
+one transaction, publish an S1, and stay open (below). Every other build bundles
 `checked-hub.stub.ts`, which closes nothing: where it sends, its hub is unchecked, so the token stores every
 protected output as a standard note; a build that sends nothing takes a hub of either kind, as above.
 
@@ -222,7 +216,7 @@ so another tab can collect it at the same time. An Aztec send whose outcome the 
 one the node dropped, holds its account's sends until a Refresh reads that transaction included,
 reverted, or unknown to the node past its own deadline (see When a send is done); one whose wallet call
 failed after it was handed over holds until the page reloads. A send with no public step (a private
-send, opening a request) cannot revert, so a reverted answer for one holds the same way and only a read
+send) cannot revert, so a reverted answer for one holds the same way and only a read
 of it included, or unknown past its deadline, releases it. Such a send holds no other account: a second
 payment may be meant. Every dialog that pays someone says another account has one, by its name while
 the connection shares it, and the held texts say that switching accounts does not show that it failed.
@@ -258,25 +252,15 @@ is not included again, nothing was sent, though the page said done. What the use
 - A withdrawal to Ethereum never shows its ticket.
 - A claim is offered again on the next visit, once its account is connected.
 
-When a shield reverts, the page holds private sends, unshields, withdrawals from a label, shields,
-request openings and claims, for every account, until the node marks that revert final. When an
-unshield or a withdrawal from a label reverts, the page holds only unshields and withdrawals from a
-label, and after a withdrawal from a label also withdrawals from the public balance, for every
-account, until the node marks that revert final or the transaction's deadline has passed. A checked spend's proof expires 10 minutes after its anchor block, which is no later
+When a withdrawal from a label reverts, the page holds withdrawals from a label, for every account,
+until the node marks that revert final or the transaction's deadline has passed. A checked spend's proof expires 10 minutes after its anchor block, which is no later
 than the block it reverted in, so the deadline is that block's timestamp plus 10 minutes and one
 slot. It has passed once the node, asked in a single request, puts a checkpointed block past it and
 still reads the transaction reverted or unknown, and the node answers the next such request, asked
 after that one returned, the same way. When the node cannot answer that request, the page reads the
-transaction alone, as after a shield. When a withdrawal from the public balance reverts, the page
-holds withdrawals from that account's public balance until the node marks that revert final: the
-transaction sets no deadline of its own short of the network's 24-hour limit. Withdrawals from a
-label stay open meanwhile, and their dialog says that the earlier withdrawal may still land and that
-paying the same address again could pay it twice. A ragequit is never held, and its dialog says the
-same after a withdrawal from that account's public balance or from any label reverts. When a request
-payment reverts, the page holds request payments, for every account, until the node marks that revert
-final or reads it included: paying the same code again can never land beside it, but paying a new code
-can, and its call sets no deadline. Until then the page says it can still land and asks for no new
-code. Exits, sends and claims stay open. The page reads the transaction again before it
+transaction alone once the node's finalized block reaches the block it reverted in. A ragequit is
+never held, and its dialog says meanwhile that the withdrawal may still land and that leaving to the
+same address could pay it twice. Sends and claims stay open. The page reads the transaction again before it
 ends any hold. If it reads included, the page shows it as done by the same rule, in the dialog that sent it
 too, and ends the hold. A transaction the node still lists as pending keeps the hold, past the
 deadline too. Without the transaction's own deadline (below) and without the reverted block's
@@ -351,7 +335,7 @@ as far as a check needs:
   label's own check answers.
 - A record with no list, before the first post or once the registry's poster is replaced (which
   clears it until the next post), downloads nothing. Its labels read as not checkable; a private
-  send, an unshield and a withdrawal from a label are refused as on a stale list (a ragequit never
+  send and a withdrawal from a label are refused as on a stale list (a ragequit never
   reads the list); and the next post is read by the next load.
 
 A testnet build (`build --mode testnet` with `PP_DEPLOYMENT`, a testnet deployment file, into
@@ -407,4 +391,4 @@ Run from the repository root with `bun run --cwd apps/web <script>`.
 
 ## Recovery
 
-A holder can always leave from a device restored from the account's keys alone, with two exceptions: balance notes tagged under an interactive handshake that the holder's wallet signed for that note's (sender, holder) pair stay hidden until the wallet imports that handshake's ephemeral key (`eph_pk.x`); and change, a claim or a paid payment request whose log the device that built it withheld or wrote unusably, which only a device holding the account's keys can do (shared keys, delegated proving); such a note is lost unless that device still has it. A wallet that signs interactive handshakes must back up each key. A wallet that cannot sign one, such as the embedded test wallet, is not affected by the first unless the account signed one in another wallet. On a build whose manifest names the enclave signer, that leaving takes a wallet that builds and sends spend requests (`sealSpendRequest`, `sendSealedSpend`), with the account added to it for the bridge. Only the test wallet builds them, from the notes the PXE's debug API lists; no production wallet implements the method, so on such a build an account restored in a real wallet cannot leave through this page yet. `e2e/experimental/ragequit-s1.spec.ts` leaves from a second device whose wallet got the account from its secret alone.
+A holder can always leave from a device restored from the account's keys alone, with two exceptions: balance notes tagged under an interactive handshake that the holder's wallet signed for that note's (sender, holder) pair stay hidden until the wallet imports that handshake's ephemeral key (`eph_pk.x`); and change or a claim whose log the device that built it withheld or wrote unusably, which only a device holding the account's keys can do (shared keys, delegated proving); such a note is lost unless that device still has it. A wallet that signs interactive handshakes must back up each key. A wallet that cannot sign one, such as the embedded test wallet, is not affected by the first unless the account signed one in another wallet. On a build whose manifest names the enclave signer, that leaving takes a wallet that builds and sends spend requests (`sealSpendRequest`, `sendSealedSpend`), with the account added to it for the bridge. Only the test wallet builds them, from the notes the PXE's debug API lists; no production wallet implements the method, so on such a build an account restored in a real wallet cannot leave through this page yet. `e2e/experimental/ragequit-s1.spec.ts` leaves from a second device whose wallet got the account from its secret alone.

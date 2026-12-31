@@ -27,16 +27,12 @@ export async function checkpointedTip(node: Pick<AztecNode, "getChainTips" | "ge
 	if (!header || !(await header.hash()).equals(at) || header.getBlockNumber() !== Number(block.number)) {
 		throw fixed(new Error(`node: no block ${at} at ${block.number}`))
 	}
-	const tip: AztecTip = {
+	return {
 		number: Number(block.number),
 		hash: at.toString() as Hex,
 		time: header.globalVariables.timestamp,
 		checkpoint: { number: Number(checkpoint.number), hash: hashOf(checkpoint.hash, "checkpoint's") },
 	}
-	const proven = tips.proven.block
-	// Unverified here: the birth reader keeps it only once it is proven in the checkpointed block's archive.
-	if (Number(proven.number) > 0) tip.proven = { number: Number(proven.number), hash: hashOf(proven.hash, "proven block's") }
-	return tip
 }
 
 /**

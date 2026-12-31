@@ -10,10 +10,10 @@ import { bodies, compact, functions, literal, sources } from "./noir-source"
 // or closure of a function that writes is refused, since it may run after a write or not at all. Public
 // functions are left out: they run after every private write, and a private function's call of one is an
 // enqueue. The rule does not see a call through a selector (`pay-label.test.ts` bans those in the token),
-// a function passed by value, a writer named `new` other than `PartialLabelledNote::new`, or checked
-// arithmetic, whose one site that can overflow is pinned below. aztec-nr's own checks inside a delivery (a
-// reused handshake, the tag sequence's predecessor, the call's nullifier limit) run after its tag lookup,
-// out of the contract's reach; the pair's note count is checked before its first write for that limit.
+// a function passed by value, a writer named `new`, or checked arithmetic, whose one site that can overflow
+// is pinned below. aztec-nr's own checks inside a delivery (a reused handshake, the tag sequence's
+// predecessor, the call's nullifier limit) run after its tag lookup, out of the contract's reach; the pair's
+// note count is checked before its first write for that limit.
 // Macros, renaming imports and production code that reaches into a `test` module are refused outright.
 
 const TOKEN = "labelled_token/src/main.nr"
@@ -29,9 +29,8 @@ const WRITES = [
 	call(
 		"add|add_own|sub|insert|deliver|deliver_to|deliver_offchain_message|do_private_message_delivery|create_note|push_note_hash|emit_private_log_unsafe|emit_raw_note_log_unsafe|emit_event_in_private|emit_contract_class_log",
 	),
-	/\bPartialLabelledNote::new\(/g,
 ]
-// Constructors share one name; the one that delivers is matched by its path above.
+// Constructors share one name, and none of them writes.
 const NOT_WRITERS = new Set(["new"])
 // `transfer_private_labels` pays each slot in its own nested `pay_label` call, which checks before it
 // writes, but the calls run in a loop, so a later slot's checks follow the earlier slots' writes, as does
@@ -153,15 +152,10 @@ describe("every check comes before the first write", () => {
 			"burn_for_exit",
 			"emit_validity",
 			"mint_from_bridge",
-			"open_request",
 			"pay_label",
-			"shield",
 			"transfer_private",
 			"transfer_private_labels",
 			"transfer_private_pair",
-			"unshield",
-			"unshield_pair",
-			"unshield_public_notes",
 		])
 	})
 
@@ -186,27 +180,26 @@ describe("every check comes before the first write", () => {
 		)
 	})
 
-	// Checked arithmetic is no call, so the rule cannot see it: the two pair sums that can overflow are pinned
-	// here, each bound once, unconditionally, before the debit, and passed on as that binding.
-	test.each([
-		[TOKEN, "unshield_pair", "sum", "_checked_debit_pair(", "finish_unshield(owner,sum,anchored_root)"],
-		[HUB, "exit_private_pair", "amount", "burn_checked_pair(", "_exit_ticket(token,payee,amount)"],
-	])("and %s's %s sums its parts before its debit", (path, name, binding, debit, use) => {
-		const body = contract.find((f) => f.path === path && f.name === name)?.body ?? ""
-		const sum = body.indexOf(`let ${binding}=parts[0].amount+parts[1].amount;`)
-		expect(body.split(`let ${binding}`).length).toBe(2)
-		expect(sum).toBeGreaterThan(-1)
-		expect(topLevel(body, sum)).toBe(true)
-		expect(sum).toBeLessThan(body.indexOf(debit))
-		expect(body).toContain(use)
-	})
+	// Checked arithmetic is no call, so the rule cannot see it: the one pair sum that can overflow is pinned
+	// here, bound once, unconditionally, before the debit, and passed on as that binding.
+	test.each([[HUB, "exit_private_pair", "amount", "burn_checked_pair(", "_exit_ticket(token,payee,amount)"]])(
+		"and %s's %s sums its parts before its debit",
+		(path, name, binding, debit, use) => {
+			const body = contract.find((f) => f.path === path && f.name === name)?.body ?? ""
+			const sum = body.indexOf(`let ${binding}=parts[0].amount+parts[1].amount;`)
+			expect(body.split(`let ${binding}`).length).toBe(2)
+			expect(sum).toBeGreaterThan(-1)
+			expect(topLevel(body, sum)).toBe(true)
+			expect(sum).toBeLessThan(body.indexOf(debit))
+			expect(body).toContain(use)
+		},
+	)
 
-	// The send pair's two deliveries each push one nullifier in its call after the debit; the others push none.
+	// The send pair's two deliveries each push one nullifier in its call after the debit; the exit pair's burn pushes none.
 	test("and each pair reserves the nullifiers it pushes after its debit", () => {
 		const debit = (name: string) =>
 			contract.find((f) => f.path === TOKEN && f.name === name)?.body.match(/_checked_debit_pair\([^;]*\)/g)
 		expect(debit("transfer_private_pair")).toEqual(["_checked_debit_pair(self.msg_sender(),parts,2)"])
-		expect(debit("unshield_pair")).toEqual(["_checked_debit_pair(owner,parts,0)"])
 		expect(debit("burn_checked_pair")).toEqual(["_checked_debit_pair(from,parts,0)"])
 	})
 

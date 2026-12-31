@@ -4,14 +4,8 @@
 	"burn_for_exit": 36884,
 	"emit_validity": 24229,
 	"mint_from_bridge": 7895,
-	"open_request": 11415,
 	"pay_label": 70324,
-	"pay_request": 9660,
-	"shield": 53396,
 	"transfer_private": 71236,
 	"transfer_private_labels": 10820,
-	"transfer_private_pair": 131302,
-	"unshield": 47233,
-	"unshield_pair": 87740,
-	"unshield_public_notes": 35232
+	"transfer_private_pair": 131302
 }

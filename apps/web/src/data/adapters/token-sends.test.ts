@@ -4,7 +4,6 @@ import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { OUTPUT_SEED_SLOT } from "@pp/bridge-core"
 import { NO_HUB_TEE } from "@pp/bridge-spec/aztec/hub-address"
-import { BIRTH_INTAKE_SLOT } from "@pp/label-paths"
 import { describe, expect, test, vi } from "vitest"
 import { caughtUp } from "../../test-utils/caught-up"
 import { hubStorage } from "../../test-utils/hub-tee"
@@ -12,7 +11,7 @@ import { withRoot } from "../../test-utils/record"
 import { kitNotMember, NOT_MEMBER_MESSAGE } from "../../test-utils/wallet-errors"
 import { stageManifest } from "../capabilities"
 import { type AllowListCode, AllowListError, codeOf, NothingSent, ProviderError } from "../errors"
-import type { AllowListPort, AllowListView, AztecSendHooks, IntentHooks, Stage } from "../ports"
+import type { AllowListPort, AllowListView, IntentHooks, Stage } from "../ports"
 import type { AztecAddress, LabelCheck } from "../stack-types"
 import { beforeHandoffOutcome } from "../tx"
 import type { HeldWallet } from "../wallet/connector"
@@ -23,7 +22,7 @@ import { checkedPaths, stackTokenSends, type TokenSendDeps } from "./token-sends
 import { handled } from "../../test-utils/handled"
 
 const at = (n: string) => `0x${n.repeat(32)}` as AztecAddress
-const [HUB, TOKEN, FPC, ME, YOU, REGISTRY] = [at("08"), at("09"), at("0c"), at("1c"), at("2d"), at("0e")]
+const [HUB, TOKEN, FPC, ME, YOU] = [at("08"), at("09"), at("0c"), at("1c"), at("2d")]
 const T = { hub: HUB, token: TOKEN, sponsoredFpc: FPC }
 /** A label holding more than any test spends, in one note. */
 const ENOUGH = async () => [1000n]
@@ -34,13 +33,9 @@ function grantAt(stage: Stage) {
 		granted: manifest.capabilities.map((c) => (c.type === "accounts" ? { ...c, accounts: [{ item: ME }] } : c)),
 	})
 }
-/** The port over a registry whose birth intake is whatever the rig's node reads, and over enough public notes unless `d` says otherwise. */
-const sendsOf = (
-	d: Omit<TokenSendDeps, "registry" | "publicNotes" | "allowList"> &
-		Partial<Pick<TokenSendDeps, "publicNotes">> & { allowList: Pick<AllowListPort, "current" | "check"> },
-) => stackTokenSends({ publicNotes: ENOUGH, ...d, allowList: caughtUp(d.allowList), registry: REGISTRY })
-/** More public balance than any test shields. */
-const PUBLIC = async () => 1000n
+/** The port over `d`, its allow list caught up with every load. */
+const sendsOf = (d: Omit<TokenSendDeps, "allowList"> & { allowList: Pick<AllowListPort, "current" | "check"> }) =>
+	stackTokenSends({ ...d, allowList: caughtUp(d.allowList) })
 const ACTIVE: LabelCheck = { state: "ACTIVE", path: { index: 1, depth: 1, siblings: [7n, ...Array(18).fill(0n)] } }
 
 /** A connected wallet whose answers a test can change while the send waits on the allow list. */
@@ -63,13 +58,11 @@ function rig(stage: Stage = "2b", kind: WalletKind = "web") {
 			hasExecutionSucceeded: () => true,
 		})),
 		getNodeInfo: vi.fn(async () => ({ l1ChainId: 31337, rollupVersion: 5 })),
-		/** The registry's birth intake: set unless a test pauses it. */
-		getPublicStorageAt: vi.fn(async (_block: unknown, _contract: unknown, _slot: Fr) => new Fr(0x1eaen)),
 	}
 	const aztec: AztecDeps = {
 		deployment: { hub: HUB, token: TOKEN, chainId: 31337 },
-		// The hub's reads answer an unchecked hub, so `node.getPublicStorageAt` sees only the registry's.
-		node: { ...node, getPublicStorageAt: hubStorage(HUB, node.getPublicStorageAt) } as never,
+		// The node serves the storage of an unchecked hub and of no other contract.
+		node: { ...node, getPublicStorageAt: hubStorage(HUB) } as never,
 		current: () => live,
 		hubTee: NO_HUB_TEE,
 	}
@@ -84,7 +77,7 @@ function rig(stage: Stage = "2b", kind: WalletKind = "web") {
 		}),
 		check: () => checked,
 	}
-	const sends = sendsOf({ aztec, allowList, sponsoredFpc: FPC, notes: ENOUGH, publicBalance: PUBLIC })
+	const sends = sendsOf({ aztec, allowList, sponsoredFpc: FPC, notes: ENOUGH })
 	return {
 		wallet,
 		aztec,
@@ -99,7 +92,6 @@ function rig(stage: Stage = "2b", kind: WalletKind = "web") {
 
 const on = (handoff = () => {}): IntentHooks => ({ epoch: 3, handoff, live: () => true })
 const transfer = (r: ReturnType<typeof rig>, hooks = on()) => r.sends.transferPrivate(ME, { to: YOU, amount: 5n, label: 77n }, hooks)
-const unshield = (r: ReturnType<typeof rig>, hooks = on()) => r.sends.unshield(ME, { amount: 5n, label: 77n }, hooks)
 const settle = () => new Promise((r) => setTimeout(r, 0))
 
 describe("the token's checked spends", () => {
@@ -113,21 +105,20 @@ describe("the token's checked spends", () => {
 				"CONTEXT_CHANGED",
 			],
 		]
-		for (const send of [transfer, unshield])
-			for (const [what, change, code] of changes) {
-				const r = rig()
-				const sent = handled(send(r))
-				await settle()
-				change(r)
-				r.release()
-				await expect(sent, what).rejects.toMatchObject({ code })
-				expect(r.wallet.sendTx, what).not.toHaveBeenCalled()
-			}
+		for (const [what, change, code] of changes) {
+			const r = rig()
+			const sent = handled(transfer(r))
+			await settle()
+			change(r)
+			r.release()
+			await expect(sent, what).rejects.toMatchObject({ code })
+			expect(r.wallet.sendTx, what).not.toHaveBeenCalled()
+		}
 		const r = rig()
 		const handoff = vi.fn(() => {
 			throw new Error("the page's account changed")
 		})
-		const sent = unshield(r, on(handoff))
+		const sent = transfer(r, on(handoff))
 		r.release()
 		await expect(sent).rejects.toThrow("the page's account changed")
 		expect(handoff).toHaveBeenCalledOnce()
@@ -148,9 +139,8 @@ describe("the token's checked spends", () => {
 			allowList: { current, check },
 			sponsoredFpc: FPC,
 			notes: ENOUGH,
-			publicBalance: PUBLIC,
 		})
-		await expect(sends.unshield(ME, { amount: 5n, label: 77n }, on())).rejects.toMatchObject({ code: "LABEL_ABSENT" })
+		await expect(sends.transferPrivate(ME, { to: YOU, amount: 5n, label: 77n }, on())).rejects.toMatchObject({ code: "LABEL_ABSENT" })
 		expect(check.mock.calls.map(([view]) => view)).toEqual([first, later])
 		expect(r.wallet.sendTx).not.toHaveBeenCalled()
 	})
@@ -168,9 +158,8 @@ describe("the token's checked spends", () => {
 			allowList: { current: settled, check },
 			sponsoredFpc: FPC,
 			notes: ENOUGH,
-			publicBalance: PUBLIC,
 		})
-		await sends.unshield(ME, { amount: 5n, label: 77n }, on())
+		await sends.transferPrivate(ME, { to: YOU, amount: 5n, label: 77n }, on())
 		// The check's two reads, then the one right before the handoff.
 		expect([check.mock.calls.length, settled.mock.calls.length]).toEqual([1, 3])
 		/** A record whose root moves on at each of its first `moves` reads, then holds. */
@@ -179,9 +168,9 @@ describe("the token's checked spends", () => {
 			return vi.fn(async () => view(root, moves-- > 0 ? root++ : root))
 		}
 		const spend = (current: AllowListPort["current"], waiting = vi.fn()) =>
-			sendsOf({ aztec: r.aztec, allowList: { current, check }, sponsoredFpc: FPC, notes: ENOUGH, publicBalance: PUBLIC }).unshield(
+			sendsOf({ aztec: r.aztec, allowList: { current, check }, sponsoredFpc: FPC, notes: ENOUGH }).transferPrivate(
 				ME,
-				{ amount: 5n, label: 77n },
+				{ to: YOU, amount: 5n, label: 77n },
 				{ ...on(), waiting },
 			)
 		check.mockClear()
@@ -197,7 +186,7 @@ describe("the token's checked spends", () => {
 
 	const posted = withRoot({ sequence: 1n, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n })
 	const through = (r: ReturnType<typeof rig>, current: AllowListPort["current"], check: AllowListPort["check"]) =>
-		sendsOf({ aztec: r.aztec, allowList: { current, check }, sponsoredFpc: FPC, notes: ENOUGH, publicBalance: PUBLIC })
+		sendsOf({ aztec: r.aztec, allowList: { current, check }, sponsoredFpc: FPC, notes: ENOUGH })
 
 	test.each([
 		["absent", async (): Promise<LabelCheck> => ({ state: "ABSENT" })],
@@ -207,7 +196,7 @@ describe("the token's checked spends", () => {
 		const cleared = withRoot({ sequence: 2n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n })
 		const current = vi.fn().mockResolvedValueOnce({ record: posted, nowSec: 2n }).mockResolvedValue({ record: cleared, nowSec: 3n })
 		const check = vi.fn(answer)
-		const spend = through(r, current, check).unshield(ME, { amount: 5n, label: 77n }, on())
+		const spend = through(r, current, check).transferPrivate(ME, { to: YOU, amount: 5n, label: 77n }, on())
 		await expect(spend).rejects.toMatchObject({ code: "LIST_STALE" })
 		expect([check.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([1, 0])
 	})
@@ -222,7 +211,7 @@ describe("the token's checked spends", () => {
 		current.mockRejectedValue(new Error("node_getBlockData: fetch failed"))
 		const check = vi.fn().mockResolvedValue({ state: "ABSENT" })
 		const handoff = vi.fn()
-		const spend = through(r, current, check).unshield(ME, { amount: 5n, label: 77n }, on(handoff))
+		const spend = through(r, current, check).transferPrivate(ME, { to: YOU, amount: 5n, label: 77n }, on(handoff))
 		await expect(spend).rejects.toMatchObject({ code: "LIST_UNAVAILABLE" })
 		expect([handoff.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([0, 0])
 	})
@@ -230,7 +219,7 @@ describe("the token's checked spends", () => {
 	test("a record read that fails with a code of its own keeps that code", async () => {
 		const r = rig()
 		const current = vi.fn().mockRejectedValue(new AllowListError("LIST_TIMEOUT"))
-		const spend = through(r, current, vi.fn()).unshield(ME, { amount: 5n, label: 77n }, on())
+		const spend = through(r, current, vi.fn()).transferPrivate(ME, { to: YOU, amount: 5n, label: 77n }, on())
 		await expect(spend).rejects.toMatchObject({ code: "LIST_TIMEOUT" })
 	})
 
@@ -239,7 +228,7 @@ describe("the token's checked spends", () => {
 			const r = rig()
 			const current = vi.fn().mockResolvedValue({ record: posted, nowSec: 2n })
 			const check = vi.fn().mockRejectedValue(failure)
-			const spend = through(r, current, check).unshield(ME, { amount: 5n, label: 77n }, on())
+			const spend = through(r, current, check).transferPrivate(ME, { to: YOU, amount: 5n, label: 77n }, on())
 			await expect(spend).rejects.toBe(failure)
 			expect(r.wallet.sendTx).not.toHaveBeenCalled()
 		}
@@ -250,7 +239,7 @@ describe("the token's checked spends", () => {
 		const next = withRoot({ ...posted, sequence: 2n, poolRoot: 10n, rootTime: 2n })
 		const current = vi.fn().mockResolvedValueOnce({ record: posted, nowSec: 2n }).mockResolvedValue({ record: next, nowSec: 3n })
 		const check = vi.fn().mockResolvedValueOnce({ state: "ABSENT" }).mockResolvedValueOnce(ACTIVE)
-		await through(r, current, check).unshield(ME, { amount: 5n, label: 77n }, on())
+		await through(r, current, check).transferPrivate(ME, { to: YOU, amount: 5n, label: 77n }, on())
 		expect(check.mock.calls.map(([v]) => v.record.sequence)).toEqual([1n, 2n])
 		expect(r.wallet.sendTx).toHaveBeenCalledTimes(1)
 	})
@@ -272,9 +261,8 @@ describe("the token's checked spends", () => {
 				allowList: { current, check },
 				sponsoredFpc: FPC,
 				notes: ENOUGH,
-				publicBalance: PUBLIC,
 			})
-			await sends.unshield(ME, { amount: 5n, label: 77n }, on())
+			await sends.transferPrivate(ME, { to: YOU, amount: 5n, label: 77n }, on())
 			return check.mock.calls.map(([v]) => v.record.sequence)
 		}
 		expect(await checkedAfter({ ...at(1n, 9n, 2n), nowSec: 1n << 40n })).toEqual([1n])
@@ -295,9 +283,8 @@ describe("the token's checked spends", () => {
 			allowList: { current: async () => ({ record: cleared, nowSec: 2n }), check },
 			sponsoredFpc: FPC,
 			notes: ENOUGH,
-			publicBalance: PUBLIC,
 		})
-		await expect(sends.unshield(ME, { amount: 5n, label: 77n }, on())).rejects.toMatchObject({ code: "LIST_STALE" })
+		await expect(sends.transferPrivate(ME, { to: YOU, amount: 5n, label: 77n }, on())).rejects.toMatchObject({ code: "LIST_STALE" })
 		expect([check.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([0, 0])
 	})
 
@@ -322,9 +309,8 @@ describe("the token's checked spends", () => {
 				order.push("notes")
 				return [5n, 5n]
 			},
-			publicBalance: PUBLIC,
 		})
-		await expect(sends.unshield(ME, { amount: 11n, label: 77n }, on(handoff))).rejects.toMatchObject({
+		await expect(sends.transferPrivate(ME, { to: YOU, amount: 11n, label: 77n }, on(handoff))).rejects.toMatchObject({
 			code: "OVER_NOTE_CAP",
 		})
 		expect(order).toEqual(["check", "notes"])
@@ -334,16 +320,17 @@ describe("the token's checked spends", () => {
 
 	test("sends the label's checked path, paid by the SponsoredFPC, and refuses a label the list does not hold", async () => {
 		const r = rig()
-		const sent = unshield(r)
+		const sent = transfer(r)
 		r.release()
 		await expect(sent).resolves.toMatchObject({ status: "success" })
 		const payload = r.wallet.sendTx.mock.calls[0]?.[0] as ExecutionPayload
 		expect(payload.calls.map((c) => [c.to.toString(), c.name])).toEqual([
 			[FPC, "sponsor_unconditionally"],
-			[TOKEN, "unshield"],
+			[TOKEN, "transfer_private"],
 		])
+		expect(payload.feePayer?.toString()).toBe(FPC)
 		const args = payload.calls[1]?.args.map((a) => a.toBigInt())
-		expect(args?.slice(0, 5)).toEqual([5n, 77n, 1n, 1n, 7n])
+		expect(args?.slice(0, 6)).toEqual([BigInt(YOU), 5n, 77n, 1n, 1n, 7n])
 		for (const [check, code] of [
 			[{ state: "ABSENT" }, "LABEL_ABSENT"],
 			[{ state: "STALE_ROOT" }, "LIST_STALE"],
@@ -357,134 +344,14 @@ describe("the token's checked spends", () => {
 	})
 })
 
-describe("the shield", () => {
-	test("sends shield(to, amount) paid by the SponsoredFPC with no label path, handing off right before the wallet sends", async () => {
-		const unchecked = () => ({ current: vi.fn(), check: vi.fn() })
-		const shield = (
-			r: ReturnType<typeof rig>,
-			allowList: ReturnType<typeof unchecked>,
-			hooks: AztecSendHooks,
-			publicBalance = PUBLIC,
-		) =>
-			sendsOf({ aztec: r.aztec, allowList, sponsoredFpc: FPC, notes: ENOUGH, publicBalance }).shield(
-				ME,
-				{ to: YOU, amount: 5n },
-				hooks,
-			)
-
-		const r = rig("2c")
-		const list = unchecked()
-		const order: string[] = []
-		r.wallet.sendTx.mockImplementation(async () => {
-			order.push("send")
-			return { txHash: { toString: () => at("dd") } }
-		})
-		await expect(
-			shield(
-				r,
-				list,
-				on(() => void order.push("handoff")),
-			),
-		).resolves.toMatchObject({ status: "success" })
-		expect(order).toEqual(["handoff", "send"])
-		const payload = r.wallet.sendTx.mock.calls[0]?.[0] as ExecutionPayload
-		expect(payload.calls.map((c) => [c.to.toString(), c.name])).toEqual([
-			[FPC, "sponsor_unconditionally"],
-			[TOKEN, "shield"],
-		])
-		expect(payload.calls[1]?.args.map((a) => a.toBigInt())).toEqual([BigInt(YOU), 5n])
-		expect(payload.feePayer?.toString()).toBe(FPC)
-		expect(payload.capsules, "a shield writes no protected output").toEqual([])
-		expect([list.current, list.check].map((f) => f.mock.calls.length)).toEqual([0, 0])
-
-		const refused = rig("2c")
-		const handoff = () => {
-			throw new Error("the page's account changed")
-		}
-		await expect(shield(refused, unchecked(), on(handoff))).rejects.toThrow("the page's account changed")
-		expect(refused.wallet.sendTx).not.toHaveBeenCalled()
-		const ungranted = rig("2b")
-		await expect(shield(ungranted, unchecked(), on())).rejects.toMatchObject({ code: "NOT_GRANTED" })
-		expect(ungranted.wallet.sendTx).not.toHaveBeenCalled()
-
-		// The balance is read again at the send, so one spent since the dialog opened is refused before the handoff.
-		const spent = rig("2c")
-		const neverHanded = vi.fn()
-		const balance = vi.fn(async () => 4n)
-		await expect(shield(spent, unchecked(), on(neverHanded), balance)).rejects.toMatchObject({ code: "OVER_PUBLIC_BALANCE" })
-		expect(balance).toHaveBeenCalledWith(ME)
-		expect(neverHanded).not.toHaveBeenCalled()
-		expect(spent.wallet.sendTx).not.toHaveBeenCalled()
-
-		// A zero birth intake fails the wallet's simulation past the handoff, so the page reads it first.
-		const paused = rig("2c")
-		paused.node.getPublicStorageAt.mockResolvedValue(Fr.ZERO)
-		await expect(shield(paused, unchecked(), on(neverHanded))).rejects.toMatchObject({ code: "INTAKE_PAUSED" })
-		expect(paused.node.getPublicStorageAt.mock.calls).toEqual([
-			["latest", SdkAddress.fromStringUnsafe(REGISTRY), new Fr(BIRTH_INTAKE_SLOT)],
-		])
-		expect([neverHanded.mock.calls, paused.wallet.sendTx.mock.calls]).toEqual([[], []])
-		await expect(shield(rig("2c"), unchecked(), on(), async () => 5n)).resolves.toMatchObject({ status: "success" })
-	})
-})
-
-describe("the unshield of public notes", () => {
-	test("sends unshield_public_notes(amount, label) paid by the SponsoredFPC, reading the label's public notes and no allow list before the handoff", async () => {
-		const r = rig("2c")
-		const list = { current: vi.fn(), check: vi.fn() }
-		const order: string[] = []
-		const publicNotes = vi.fn(async () => {
-			order.push("public notes")
-			return [5n, 2n]
-		})
-		const sends = sendsOf({ aztec: r.aztec, allowList: list, sponsoredFpc: FPC, notes: vi.fn(), publicBalance: PUBLIC, publicNotes })
-		const unshieldNotes = (amount: bigint, handoff = () => void order.push("handoff")) =>
-			sends.unshieldPublicNotes(ME, { amount, label: 77n }, on(handoff))
-		r.wallet.sendTx.mockImplementation(async () => {
-			order.push("send")
-			return { txHash: { toString: () => at("dd") } }
-		})
-		await expect(unshieldNotes(6n)).resolves.toMatchObject({ status: "success" })
-		expect(order).toEqual(["public notes", "handoff", "send"])
-		expect(publicNotes).toHaveBeenCalledWith(ME, 77n)
-		const payload = r.wallet.sendTx.mock.calls[0]?.[0] as ExecutionPayload
-		expect(payload.calls.map((c) => [c.to.toString(), c.name])).toEqual([
-			[FPC, "sponsor_unconditionally"],
-			[TOKEN, "unshield_public_notes"],
-		])
-		expect(payload.calls[1]?.args.map((a) => a.toBigInt())).toEqual([6n, 77n])
-		expect(payload.feePayer?.toString()).toBe(FPC)
-		expect(payload.capsules, "it writes no protected output").toEqual([])
-		expect([list.current, list.check].map((f) => f.mock.calls.length)).toEqual([0, 0])
-
-		// The token refuses these only in the wallet's simulation, past the handoff, so the page refuses them first.
-		const neverHanded = vi.fn()
-		await expect(unshieldNotes(8n, neverHanded)).rejects.toMatchObject({ code: "OVER_NOTE_CAP" })
-		await expect(unshieldNotes(0n, neverHanded)).rejects.toMatchObject({ code: "AMOUNT_INVALID" })
-		expect([neverHanded.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([0, 1])
-		const ungranted = rig("2b")
-		await expect(
-			sendsOf({
-				aztec: ungranted.aztec,
-				allowList: list,
-				sponsoredFpc: FPC,
-				notes: ENOUGH,
-				publicBalance: PUBLIC,
-			}).unshieldPublicNotes(ME, { amount: 1n, label: 77n }, on()),
-		).rejects.toMatchObject({ code: "NOT_GRANTED" })
-		expect(ungranted.wallet.sendTx).not.toHaveBeenCalled()
-	})
-})
-
 describe("a read or build that fails before the handoff", () => {
 	const failed = () => Promise.reject(new Error("the wallet's socket closed"))
 	// A path too short for the circuit's depth fails the call's argument encoding.
 	const SHORT: LabelCheck = { state: "ACTIVE", path: { index: 1, depth: 1, siblings: [7n] } }
 	test.each([
-		["the label's notes", { notes: failed }, ACTIVE, "unshield", /the wallet's socket closed/],
-		["the public balance", { publicBalance: failed }, ACTIVE, "shield", /the wallet's socket closed/],
-		["the payload build", {}, SHORT, "unshield", /Expected array of length 19 for 'path.siblings'/],
-	] as const)("%s: never asks the wallet to send, and reads as nothing sent", async (_, reads, checked, op, cause) => {
+		["the label's notes", { notes: failed }, ACTIVE, /the wallet's socket closed/],
+		["the payload build", {}, SHORT, /Expected array of length 19 for 'path.siblings'/],
+	] as const)("%s: never asks the wallet to send, and reads as nothing sent", async (_, reads, checked, cause) => {
 		const r = rig()
 		const record = withRoot({ sequence: 1n, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n })
 		const sends = sendsOf({
@@ -492,12 +359,10 @@ describe("a read or build that fails before the handoff", () => {
 			allowList: { current: async () => ({ record, nowSec: 2n }), check: async () => checked },
 			sponsoredFpc: FPC,
 			notes: ENOUGH,
-			publicBalance: PUBLIC,
 			...reads,
 		})
 		const handoff = vi.fn()
-		const a = { amount: 5n, label: 77n }
-		const sent = op === "shield" ? sends.shield(ME, { to: ME, amount: 5n }, on(handoff)) : sends.unshield(ME, a, on(handoff))
+		const sent = sends.transferPrivate(ME, { to: YOU, amount: 5n, label: 77n }, on(handoff))
 		const err = await sent.then(
 			() => null,
 			(e: unknown) => e,
@@ -618,10 +483,6 @@ describe("a batch of label sends", () => {
 				order.push(`notes ${label}`)
 				return notes(owner, label)
 			},
-			publicBalance: async () => {
-				order.push("public")
-				return PUBLIC()
-			},
 		})
 		return { ...r, sends }
 	}
@@ -647,6 +508,7 @@ describe("a batch of label sends", () => {
 			[FPC, "sponsor_unconditionally"],
 			[TOKEN, "transfer_private_labels"],
 		])
+		expect(payload.feePayer?.toString()).toBe(FPC)
 		// (to, amounts[8], labels[8], paths[8]), a path as index, depth and 19 siblings: unused slots are all zero.
 		const args = (payload.calls[1]?.args ?? []).map((a) => a.toBigInt())
 		const PATH = 21
@@ -713,7 +575,6 @@ describe("a batch of label sends", () => {
 		await expect(r.sends.transferPrivate(ME, { to: offCurve, ...part(5n) }, on(handoff))).rejects.toMatchObject({
 			code: "RECIPIENT_INVALID",
 		})
-		await expect(r.sends.shield(ME, { to: offCurve, amount: 5n }, on(handoff))).rejects.toMatchObject({ code: "RECIPIENT_INVALID" })
 		expect([order, handoff.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([[], 0, 0])
 	})
 
@@ -743,81 +604,22 @@ describe("a batch of label sends", () => {
 			code: "OVER_NOTE_CAP",
 		})
 		expect([handoff.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([0, 0])
-		await expect(r.sends.unshieldBatch(ME, { sends: [part(5n), part(6n, 3n)] }, on(handoff))).rejects.toMatchObject({
-			code: "OVER_NOTE_CAP",
-		})
-		expect([handoff.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([0, 0])
 	})
 
-	test("an unshield across labels is the sponsor, then two labels to each unshield_pair and a lone last one to unshield, each on its own path, every check and read before the handoff", async () => {
-		const order: string[] = []
-		const r = batchRig(ENOUGH, order)
-		const parts = [part(5n, 3n), part(6n, 4n), part(7n, 5n)]
-		await expect(
-			r.sends.unshieldBatch(
-				ME,
-				{ sends: parts },
-				on(() => order.push("handoff")),
-			),
-		).resolves.toMatchObject({
-			status: "success",
-		})
-		expect(order).toEqual(["check 5", "check 6", "check 7", "notes 5", "notes 6", "notes 7", "handoff"])
-		const payload = r.wallet.sendTx.mock.calls[0]?.[0] as ExecutionPayload
-		expect(payload.feePayer?.toString()).toBe(FPC)
-		expect(payload.calls.map((c) => [c.to.toString(), c.name])).toEqual([
-			[FPC, "sponsor_unconditionally"],
-			[TOKEN, "unshield_pair"],
-			[TOKEN, "unshield"],
-		])
-		// A part as (amount, label, path), the path as index (pathIn: the label), depth and the record's sequence first;
-		// the pair's two parts each as wide as the lone call's arguments.
-		const [pair, lone] = payload.calls.slice(1).map((c) => c.args.map((a) => a.toBigInt())) as [bigint[], bigint[]]
-		expect([pair.slice(0, 5), pair.slice(lone.length, lone.length + 5), lone.slice(0, 5), pair.length]).toEqual([
-			...parts.map((p) => [p.amount, p.label, p.label, 1n, 1n]),
-			2 * lone.length,
-		])
-	})
-
-	test("each spend's transaction carries one output seed for the token, fresh per transaction, however many calls it batches", async () => {
+	test("each spend's transaction carries one output seed for the token, fresh per transaction, whichever transfer function it calls", async () => {
 		const r = batchRig()
 		await r.sends.transferPrivate(ME, { to: YOU, amount: 1n, label: 5n }, on())
-		await r.sends.unshield(ME, { amount: 1n, label: 5n }, on())
 		await r.sends.transferBatch(ME, { to: YOU, sends: [part(5n), part(6n)] }, on())
 		await r.sends.transferBatch(ME, { to: YOU, sends: [part(5n), part(6n), part(7n)] }, on())
-		await r.sends.unshieldBatch(ME, { sends: [part(5n), part(6n), part(7n)] }, on())
 		const payloads = r.wallet.sendTx.mock.calls.map(([p]) => p)
 		expect(payloads.map((p) => p.calls.slice(1).map((c) => c.name))).toEqual([
 			["transfer_private"],
-			["unshield"],
 			["transfer_private_pair"],
 			["transfer_private_labels"],
-			["unshield_pair", "unshield"],
 		])
 		const seeds = payloads.map((p) => p.capsules.map((c) => [c.contractAddress.toString(), c.storageSlot.toString(), c.data.length]))
 		expect(seeds).toEqual(payloads.map(() => [[TOKEN, OUTPUT_SEED_SLOT.toString(), 1]]))
 		expect(new Set(payloads.map((p) => p.capsules[0]?.data[0]?.toString())).size).toBe(payloads.length)
-	})
-
-	test("an unshield pair whose total would pass a u128 goes as two single calls", async () => {
-		const half = 1n << 127n
-		const r = batchRig(async () => [half])
-		await expect(r.sends.unshieldBatch(ME, { sends: [part(5n, half), part(6n, half)] }, on())).resolves.toMatchObject({
-			status: "success",
-		})
-		const payload = r.wallet.sendTx.mock.calls[0]?.[0] as ExecutionPayload
-		expect(payload.calls.map((c) => c.name)).toEqual(["sponsor_unconditionally", "unshield", "unshield"])
-	})
-
-	test.each([
-		["a label twice", [part(5n), part(5n)]],
-		["a fifth label", [5n, 6n, 7n, 8n, 9n].map((l) => part(l))],
-	])("refuses an unshield across labels with %s before it checks or reads anything", async (_, parts) => {
-		const order: string[] = []
-		const r = batchRig(ENOUGH, order)
-		const handoff = vi.fn()
-		await expect(r.sends.unshieldBatch(ME, { sends: parts }, on(handoff))).rejects.toBeInstanceOf(RangeError)
-		expect([order, handoff.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([[], 0, 0])
 	})
 })
 
@@ -837,7 +639,7 @@ describe("a checked spend the allow list moves under", () => {
 			}),
 		)
 		const current = vi.fn(async () => view(sequence))
-		const sends = sendsOf({ aztec: r.aztec, allowList: { current, check }, sponsoredFpc: FPC, notes, publicBalance: PUBLIC })
+		const sends = sendsOf({ aztec: r.aztec, allowList: { current, check }, sponsoredFpc: FPC, notes })
 		const move = () => {
 			sequence++
 		}
@@ -850,7 +652,6 @@ describe("a checked spend the allow list moves under", () => {
 		["a private send", (s, hooks) => s.transferPrivate(ME, { to: YOU, amount: 5n, label: 77n }, hooks), 5],
 		["a two-label send", (s, hooks) => s.transferBatch(ME, { to: YOU, sends: SENDS.slice(0, 2) }, hooks), 5],
 		["a three-label send", (s, hooks) => s.transferBatch(ME, { to: YOU, sends: SENDS }, hooks), 19],
-		["an unshield", (s, hooks) => s.unshield(ME, { amount: 5n, label: 77n }, hooks), 4],
 	]
 	const siblings = (m: ReturnType<typeof moving>, at: number) =>
 		m.wallet.sendTx.mock.calls.map(([p]) => (p as ExecutionPayload).calls[1]?.args[at]?.toBigInt())
@@ -860,7 +661,8 @@ describe("a checked spend the allow list moves under", () => {
 			m.move()
 			throw kitNotMember()
 		})
-	const unshieldOn = (m: ReturnType<typeof moving>, hooks = on()) => m.sends.unshield(ME, { amount: 5n, label: 77n }, hooks)
+	const transferOn = (m: ReturnType<typeof moving>, hooks = on()) =>
+		m.sends.transferPrivate(ME, { to: YOU, amount: 5n, label: 77n }, hooks)
 
 	test.each(FLOWS)(
 		"%s whose proof fails the label check goes out once more, on a path from the moved record, and lands",
@@ -880,13 +682,13 @@ describe("a checked spend the allow list moves under", () => {
 			twice.move()
 			throw kitNotMember()
 		})
-		const again = await unshieldOn(twice).catch((e: unknown) => e)
+		const again = await transferOn(twice).catch((e: unknown) => e)
 		expect([again instanceof NothingSent && codeOf(again.failure), twice.wallet.sendTx.mock.calls.length]).toEqual(["LIST_MOVED", 2])
 
 		const absent = moving()
 		failsOnce(absent)
 		absent.check.mockResolvedValueOnce(ACTIVE).mockResolvedValue({ state: "ABSENT" })
-		const refused = await unshieldOn(absent).catch((e: unknown) => e)
+		const refused = await transferOn(absent).catch((e: unknown) => e)
 		expect([refused instanceof NothingSent && codeOf(refused.failure), absent.wallet.sendTx.mock.calls.length]).toEqual([
 			"LABEL_ABSENT",
 			1,
@@ -899,7 +701,7 @@ describe("a checked spend the allow list moves under", () => {
 			replaced.reconnect()
 			throw kitNotMember()
 		})
-		const stopped = await unshieldOn(replaced).catch((e: unknown) => e)
+		const stopped = await transferOn(replaced).catch((e: unknown) => e)
 		expect([stopped instanceof NothingSent && codeOf(stopped.failure), replaced.wallet.sendTx.mock.calls.length]).toEqual([
 			"CONTEXT_CHANGED",
 			1,
@@ -908,22 +710,22 @@ describe("a checked spend the allow list moves under", () => {
 		// Past the second handoff, the wallet's no is a no, and a failure in no proven shape may follow a broadcast.
 		const declined = moving()
 		failsOnce(declined).mockRejectedValueOnce(new ProviderError(4001, "User rejected the request."))
-		await expect(unshieldOn(declined)).rejects.toMatchObject({ code: 4001 })
+		await expect(transferOn(declined)).rejects.toMatchObject({ code: 4001 })
 		const lost = moving()
 		failsOnce(lost).mockRejectedValueOnce(new Error("the wallet's socket closed"))
-		await expect(unshieldOn(lost)).resolves.toEqual({ status: "unconfirmed" })
+		await expect(transferOn(lost)).resolves.toEqual({ status: "unconfirmed" })
 		expect(lost.wallet.sendTx).toHaveBeenCalledTimes(2)
 
 		// The shape is measured on the in-page wallet: from an extension wallet the same text proves nothing.
 		const extension = moving(ENOUGH, "extension")
 		failsOnce(extension)
-		await expect(unshieldOn(extension)).resolves.toEqual({ status: "unconfirmed" })
+		await expect(transferOn(extension)).resolves.toEqual({ status: "unconfirmed" })
 		expect(extension.wallet.sendTx).toHaveBeenCalledTimes(1)
 
 		// The check's words bare, as no tested wallet throws them, prove nothing: no second try.
 		const bare = moving()
 		bare.wallet.sendTx.mockRejectedValueOnce(new Error(NOT_MEMBER_MESSAGE))
-		await expect(unshieldOn(bare)).resolves.toEqual({ status: "unconfirmed" })
+		await expect(transferOn(bare)).resolves.toEqual({ status: "unconfirmed" })
 		expect(bare.wallet.sendTx).toHaveBeenCalledTimes(1)
 	})
 
@@ -932,7 +734,7 @@ describe("a checked spend the allow list moves under", () => {
 			always.move()
 			return [1000n]
 		})
-		const twice = await unshieldOn(always).catch((e: unknown) => e)
+		const twice = await transferOn(always).catch((e: unknown) => e)
 		expect([twice instanceof NothingSent, codeOf(twice), always.wallet.sendTx.mock.calls.length]).toEqual([false, "LIST_MOVED", 0])
 
 		let first = true
@@ -942,7 +744,7 @@ describe("a checked spend the allow list moves under", () => {
 			return [1000n]
 		})
 		absent.check.mockResolvedValueOnce(ACTIVE).mockResolvedValue({ state: "ABSENT" })
-		const refused = await unshieldOn(absent).catch((e: unknown) => e)
+		const refused = await transferOn(absent).catch((e: unknown) => e)
 		expect([refused instanceof NothingSent, codeOf(refused), absent.wallet.sendTx.mock.calls.length]).toEqual([
 			false,
 			"LABEL_ABSENT",
@@ -952,21 +754,21 @@ describe("a checked spend the allow list moves under", () => {
 		// The check reads the record twice; the third read is the one before the handoff.
 		const unread = moving()
 		unread.current.mockResolvedValueOnce(view(1n)).mockResolvedValueOnce(view(1n)).mockRejectedValueOnce(new Error("node down"))
-		await expect(unshieldOn(unread)).resolves.toMatchObject({ status: "success" })
+		await expect(transferOn(unread)).resolves.toMatchObject({ status: "success" })
 		const aged = moving()
 		aged.current
 			.mockResolvedValueOnce(view(1n))
 			.mockResolvedValueOnce(view(1n))
 			.mockResolvedValueOnce({ ...view(1n), nowSec: 1n << 40n })
-		await expect(unshieldOn(aged)).resolves.toMatchObject({ status: "success" })
+		await expect(transferOn(aged)).resolves.toMatchObject({ status: "success" })
 	})
 
 	test("a post before the handoff that only adds keeps the checked path; a second post is refused before the wallet is asked", async () => {
 		const added = moving()
 		const B = { ...view(2n), record: withRoot({ ...view(2n).record, priorRoot: view(1n).record.root }) }
 		added.current.mockResolvedValueOnce(view(1n)).mockResolvedValueOnce(view(1n)).mockResolvedValueOnce(B)
-		await expect(unshieldOn(added)).resolves.toMatchObject({ status: "success" })
-		expect([added.check.mock.calls.length, siblings(added, 4)]).toEqual([1, [1n]])
+		await expect(transferOn(added)).resolves.toMatchObject({ status: "success" })
+		expect([added.check.mock.calls.length, siblings(added, 5)]).toEqual([1, [1n]])
 
 		const twice = moving()
 		twice.move()
@@ -974,8 +776,8 @@ describe("a checked spend the allow list moves under", () => {
 		const C = { ...view(3n), record: withRoot({ ...view(3n).record, priorRoot: B.record.root }) }
 		twice.current.mockResolvedValueOnce(view(1n)).mockResolvedValueOnce(view(1n)).mockResolvedValueOnce(C)
 		const handoff = vi.fn()
-		await expect(unshieldOn(twice, on(handoff))).resolves.toMatchObject({ status: "success" })
-		expect([siblings(twice, 4), handoff.mock.calls.length]).toEqual([[3n], 1])
+		await expect(transferOn(twice, on(handoff))).resolves.toMatchObject({ status: "success" })
+		expect([siblings(twice, 5), handoff.mock.calls.length]).toEqual([[3n], 1])
 	})
 
 	test("a removal between the check and the handoff is refused before the wallet is asked, and the one send carries the moved record's path", async () => {
@@ -985,8 +787,8 @@ describe("a checked spend the allow list moves under", () => {
 			return [1000n]
 		})
 		const handoff = vi.fn()
-		await expect(unshieldOn(m, on(handoff))).resolves.toMatchObject({ status: "success" })
-		expect(siblings(m, 4)).toEqual([2n])
+		await expect(transferOn(m, on(handoff))).resolves.toMatchObject({ status: "success" })
+		expect(siblings(m, 5)).toEqual([2n])
 		expect(handoff).toHaveBeenCalledOnce()
 	})
 })

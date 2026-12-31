@@ -391,7 +391,6 @@ describe("the page's ragequit through the wallet's seal", () => {
 	test.each<[string, WalletKind, string, Partial<RigOptions>]>([
 		["refuses it", "web", "nothing sent: SPEND_SEND_REFUSED", walletRefusing("SPEND_SEND_REFUSED")],
 		["refuses it", "extension", "nothing sent: SPEND_SEND_REFUSED", walletRefusing("SPEND_SEND_REFUSED")],
-		["does not send that exit", "web", "nothing sent: SPEND_EXIT_UNSUPPORTED", walletRefusing("SPEND_EXIT_UNSUPPORTED")],
 		["is held by an earlier send", "web", "nothing sent: SPEND_WALLET_STUCK", walletRefusing("SPEND_WALLET_STUCK")],
 		["holds no spend for the handle", "web", "nothing sent: SPEND_UNKNOWN", walletRefusing("SPEND_UNKNOWN")],
 		[

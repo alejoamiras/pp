@@ -1,35 +1,22 @@
 import { describe, expect, test } from "vitest"
 import { ProviderError } from "./errors"
 import { SPEND_WINDOW } from "@pp/label-paths"
-import { beforeHandoffOutcome, DELIVERS, PUBLIC_STEP, pastDeadline, pastExpiry, REVERT_HOLDS, revertVerdict, sentOutcome } from "./tx"
+import { beforeHandoffOutcome, PUBLIC_STEP, pastDeadline, pastExpiry, REVERT_HOLDS, revertVerdict, sentOutcome } from "./tx"
 
 const HASH = `0x${"dd".repeat(32)}` as const
 
 describe("an Aztec action's outcome", () => {
 	test("a dropped send and a revert of an action with no code of its own, each with its hash (a later read may find it included), and the wallet's no each read as what they are", () => {
 		expect([
-			sentOutcome("shield", { txHash: HASH, status: "dropped" }),
-			sentOutcome("shield", { txHash: HASH, status: "reverted", block: 9 }),
-			sentOutcome("unshield", { txHash: HASH, status: "reverted", block: 9, reason: "x" }),
-			sentOutcome("exitPublic", { txHash: HASH, status: "reverted", block: 9 }),
+			sentOutcome("ragequit", { txHash: HASH, status: "dropped" }),
+			sentOutcome("ragequit", { txHash: HASH, status: "reverted", block: 9 }),
+			sentOutcome("exitPrivate", { txHash: HASH, status: "reverted", block: 9, reason: "x" }),
 		]).toEqual([
 			{ ok: false, code: "TX_DROPPED", txHash: HASH },
 			{ ok: false, code: "TX_REVERTED", txHash: HASH },
-			{ ok: false, code: "UNSHIELD_REVERTED", txHash: HASH, reason: "x" },
-			{ ok: false, code: "PUBLIC_WITHDRAW_REVERTED", txHash: HASH },
+			{ ok: false, code: "WITHDRAW_REVERTED", txHash: HASH, reason: "x" },
 		])
 		expect(beforeHandoffOutcome(new ProviderError(4001, "User rejected the request."))).toEqual({ ok: false, code: "WALLET_REJECTED" })
-	})
-
-	test("an unshield of public notes reverts under its own code, waits behind a reverted shield as an unshield does, and holds nothing itself", () => {
-		expect(sentOutcome("unshieldPublicNotes", { txHash: HASH, status: "reverted", block: 9 })).toEqual({
-			ok: false,
-			code: "UNSHIELD_PUBLIC_NOTES_REVERTED",
-			txHash: HASH,
-		})
-		expect([DELIVERS.has("unshieldPublicNotes"), REVERT_HOLDS.shield?.closes.unshieldPublicNotes]).toEqual([true, "WAIT_FINALITY"])
-		// Its public step only credits, checking no root: a revert of it, or of a label's unshield, closes no unshield of public notes.
-		expect([REVERT_HOLDS.unshieldPublicNotes, REVERT_HOLDS.unshield?.closes.unshieldPublicNotes]).toEqual([undefined, undefined])
 	})
 
 	test("a reverted answer for a send with no public step reads as unconfirmed with its hash; a revert's finality wait is a public step's", () => {

@@ -17,7 +17,6 @@ export type Rejection = {
 		| "ragequitContent"
 		| "leanImtRoot"
 		| "assertLeanImtMember"
-		| "birthLabel"
 		| "combineRoots"
 		| "combinedPath"
 		| "decodeValidityPayload"
@@ -132,13 +131,6 @@ export const REJECTIONS: readonly Rejection[] = [
 		langs: TS_NR,
 		args: { leaf, root: w(0x1235n), index: 0, depth: 0, siblings: siblings() },
 		error: "NotMember",
-	},
-	{
-		name: "birth_amount_2_128",
-		fn: "birthLabel",
-		langs: ["ts"],
-		args: { token: ONE, owner: ONE, amount: w(U128_MAX + 1n), birthSecret: ONE },
-		error: "AmountOutOfRange",
 	},
 	// The 32-byte word's maximum, which Solidity's uint256 and bytes32 can hold; appended so no Noir test is renumbered.
 	{ name: "data_secret_hash_max", fn: "bridgeData", langs: TS_SOL, args: { secretHash: WORD_MAX }, error: "SecretHashOutOfRange" },

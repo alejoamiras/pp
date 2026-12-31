@@ -4,10 +4,9 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { Hex } from "@pp/label-paths"
 import { runStandaloneBot, type StandaloneBotConfig, type StandaloneOptions } from "../../src/standalone"
 
-const { config, poster, intake, aspSigner } = JSON.parse(process.env.PP_STANDALONE_TEST ?? "") as {
+const { config, poster, aspSigner } = JSON.parse(process.env.PP_STANDALONE_TEST ?? "") as {
 	config: StandaloneBotConfig
 	poster: string
-	intake?: string
 	aspSigner?: Hex
 }
 const abort = new AbortController()
@@ -26,7 +25,6 @@ await runStandaloneBot(
 	config,
 	{
 		poster: Fr.fromHexString(poster),
-		...(intake === undefined ? {} : { intake: Fr.fromHexString(intake) }),
 		...(aspSigner === undefined ? {} : { aspSigner }),
 	},
 	{

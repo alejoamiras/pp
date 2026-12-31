@@ -1,5 +1,5 @@
 /**
- * Which labels pay a send, an exit or an unshield, and in which transactions. Pure: the caller reads each label's
+ * Which labels pay a send or an exit, and in which transactions. Pure: the caller reads each label's
  * state and notes and passes what each can pay from now. A label pays from one call at most, so at most its 8
  * largest notes (`spendCap`); a transaction carries the labels its packing rule admits at their worst case (a send's
  * by default); and the labels of one send never repeat across its transactions, so no transaction depends on the
@@ -170,7 +170,7 @@ export function payEvenShares(caps: readonly bigint[], amount: bigint): bigint[]
 }
 
 /**
- * Each rule's packing and split. One-amount exits and unshields share evenly because a ticket or credit that equals
+ * Each rule's packing and split. One-amount exits share evenly because a ticket that equals
  * a label's whole balance can be matched to the bridge that funded it, and a tiny last ticket costs more to collect
  * than it pays. A sealed exit's pair sums its parts as a u128 before any write, so two labels whose caps reach 2^128
  * go as two transactions: past it the wallet would refuse the intent.

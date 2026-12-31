@@ -45,8 +45,6 @@ export interface Registry {
 	 * retires every earlier root. Returns the `root_time` posted.
 	 */
 	post(pool: bigint, birth: bigint, keep?: boolean): Promise<bigint>
-	/** Points shields anchored after it at `intake`; zero pauses them. */
-	setIntake(intake: AztecAddress): Promise<void>
 }
 
 /** Deploys a registry with `d` as its admin, poster and birth intake. */
@@ -71,9 +69,6 @@ export async function deployRegistry(d: Device, node: L2Base["node"]): Promise<R
 				.send(sendOpts(d) as never)
 			last = combineRoots(pool, birth)
 			return rootTime
-		},
-		async setIntake(intake) {
-			await contract.methods.set_birth_intake(intake).send(sendOpts(d) as never)
 		},
 	}
 }

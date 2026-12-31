@@ -39,27 +39,23 @@ set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# One record per exempt statement, under a stable name: crate, file, function header, statement, and
-# optionally a function name. Every condition must hold, or the statement counts and the violation
-# names the condition and the record to update:
+# One record per exempt statement, under a stable name: crate, file, function header and statement.
+# Every condition must hold, or the statement counts and the violation names the condition and the
+# record to update:
 # - the crate is a contract-type path dependency in the hub's sibling directory of its name, and its
 #   Nargo.toml names it plainly in [package] (no multi-line string anywhere in the file);
 # - neither it nor its path dependencies hold `quote`, a `comptime` item or an alias named `external`
 #   or `internal`, so no user macro can copy or rewrite the function and the attribute is aztec-nr's;
 # - the header is in the file once, with no other attribute before it, and the statement is once in
-#   its brace-matched body;
-# - a record's function name appears nowhere else in the crate. The function is private, and Noir
-#   refuses a call to it from any other module, so only `nargo test` runs it.
+#   its brace-matched body.
 # The header and statement texts are deliberate pins: any edit to an exempt push must edit its record.
-# `shield`, `open_request` and `pay_request` are private entrypoints, so they run as the token: a
-# request's validity, its completion and its ephemeral key's nullifier are the token's own. The tests
-# push from the token's address in TXE. The test stub's `mint_with_validity` is a private entrypoint
-# too, so its nullifier is siloed under the stub's address.
+# The token pushes no nullifier of its own. The test stub's `mint_with_validity` is a private
+# entrypoint, so it runs as the stub and its nullifier is siloed under the stub's address.
 EXEMPTIONS=()
-declare -A EXEMPT_CRATE=() EXEMPT_FILE=() EXEMPT_HEAD=() EXEMPT_STMT=() EXEMPT_ONCE=()
+declare -A EXEMPT_CRATE=() EXEMPT_FILE=() EXEMPT_HEAD=() EXEMPT_STMT=()
 PUBLISH_HEAD='pub(crate) fn publish_validity(context: &mut PrivateContext, token: AztecAddress) {'
 
-# exempt <name> <crate> <file> <header> <statement> [<function named once>]; records apply in this order.
+# exempt <name> <crate> <file> <header> <statement>; records apply in this order.
 exempt() {
 	[ -z "${EXEMPT_CRATE[$1]+set}" ] || { echo "SOLE-CONSUMER: exemption $1 is recorded twice" >&2; exit 1; }
 	EXEMPTIONS+=("$1")
@@ -67,33 +63,12 @@ exempt() {
 	EXEMPT_FILE[$1]=$3
 	EXEMPT_HEAD[$1]=$4
 	EXEMPT_STMT[$1]=$5
-	EXEMPT_ONCE[$1]=${6:-}
 }
 
 exempt s1_header labelled_token src/validity.nr "$PUBLISH_HEAD" \
 	'context.emit_private_log_unsafe(VALIDITY_DA_TAG_V1, header);'
 exempt s1_chunks labelled_token src/validity.nr "$PUBLISH_HEAD" \
 	'context.emit_private_log_unsafe(VALIDITY_DA_TAG_V1, validity_chunk(payload, c));'
-exempt shield_birth labelled_token src/main.nr \
-	'#[external("private")] fn shield(to: AztecAddress, amount: u128) {' \
-	'self.context.push_nullifier_unsafe(birth_nullifier(payer, secret));'
-exempt shield_repeat_test labelled_token src/test/shield.nr \
-	'#[test(should_fail_with = "NullifierLeafValue is not updateable")] unconstrained fn shield_failure_repeated_secret() {' \
-	's.env.private_context_at(s.token, |context| context.push_nullifier_unsafe(repeat));' \
-	shield_failure_repeated_secret
-exempt request_validity labelled_token src/main.nr \
-	'#[external("private")] fn open_request() -> Field {' \
-	'self.context.push_nullifier_unsafe(partial.validity(key_hash, intake, eph_pk.x));'
-exempt request_completion labelled_token src/main.nr \
-	'#[external("private")] fn pay_request(commitment: Field, key: Field, eph_x: Field, amount: u128) {' \
-	'self.context.push_nullifier_unsafe(partial.completion_nullifier());'
-exempt request_ephemeral labelled_token src/main.nr \
-	'#[external("private")] fn pay_request(commitment: Field, key: Field, eph_x: Field, amount: u128) {' \
-	'self.context.push_nullifier_unsafe(request_ephemeral_nullifier(eph_x));'
-exempt request_twin_test labelled_token src/test/request.nr \
-	'#[test(should_fail_with = "Attempted to emit duplicate siloed nullifier")] unconstrained fn pay_request_failure_second_payment_under_one_ephemeral_key() {' \
-	's.env.private_context_at(s.token, |context| context.push_nullifier_unsafe(twin_validity));' \
-	pay_request_failure_second_payment_under_one_ephemeral_key
 exempt stub_validity_nullifier bridge_stub src/main.nr \
 	'#[external("private")] fn mint_with_validity(token: AztecAddress, to: AztecAddress, amount: u128, label: Field, nullifier: Field) {' \
 	'self.context.push_nullifier_unsafe(nullifier);'
@@ -203,7 +178,7 @@ crate_drift() {
 # Every source of the path dependency at $1 of the hub at $2, cleaned and flattened, without the
 # exempt statements that meet every condition above. Each that does not is recorded by `drift`.
 dep_source() {
-	local dep="$1" hub="$2" id claim c why f x k all head stmt out rc found
+	local dep="$1" hub="$2" id claim c why f x k head stmt out rc found
 	local -a files=() texts=()
 	while IFS= read -r -d '' f; do
 		files+=("${f#"$dep/"}")
@@ -222,13 +197,8 @@ dep_source() {
 			claim=""
 		fi
 	fi
-	all="${texts[*]}"
 	for x in "${EXEMPTIONS[@]}"; do
 		[ -n "$claim" ] && [ "${EXEMPT_CRATE[$x]}" = "$claim" ] || continue
-		if [ -n "${EXEMPT_ONCE[$x]}" ] && [ "$(count "\\b${EXEMPT_ONCE[$x]}\\b" "$all")" -ne 1 ]; then
-			drift "$claim: ${EXEMPT_ONCE[$x]}, pinned by exemption $x, does not appear exactly once in the crate; update exemption $x in the same change"
-			continue
-		fi
 		head=$(printf '%s' "${EXEMPT_HEAD[$x]}" | clean)
 		stmt=$(printf '%s' "${EXEMPT_STMT[$x]}" | clean)
 		found=""
@@ -703,35 +673,26 @@ fixture() {
 	printf '%s' "$out" >"$dir/src/main.nr"
 }
 
-# A minimal token in the real one's shape: its exempt statements, and an internal function that runs
-# in its caller's context.
+# A minimal token in the real one's shape: no push of its own, and an internal function that runs in
+# its caller's context.
 TOKEN_MAIN='mod test;
 contract LabelledToken {
-    #[external("private")]
-    fn shield(to: AztecAddress, amount: u128) {
-        let payer = self.msg_sender();
-        let secret = unsafe { random() };
-        self.context.push_nullifier_unsafe(birth_nullifier(payer, secret));
-    }
-
-    #[external("private")]
-    fn open_request() -> Field {
-        let (eph_sk, eph_pk) = generate_positive_ephemeral_key_pair();
-        let partial = PartialLabelledNote::new(self.context, self.msg_sender(), label, randomness);
-        self.context.push_nullifier_unsafe(partial.validity(key_hash, intake, eph_pk.x));
-        partial.commitment
-    }
-
-    #[external("private")]
-    fn pay_request(commitment: Field, key: Field, eph_x: Field, amount: u128) {
-        let partial = PartialLabelledNote { commitment };
-        self.context.push_nullifier_unsafe(partial.completion_nullifier());
-        self.context.push_nullifier_unsafe(request_ephemeral_nullifier(eph_x));
-    }
-
     #[internal("private")]
     fn _spend(owner: AztecAddress, amount: u128) {
         self.storage.private_balances.at(owner).sub(amount);
+    }
+}
+'
+# The test stub: its exempt statement, and an internal function that runs in its caller's context.
+STUB_MAIN='contract BridgeStub {
+    #[external("private")]
+    fn mint_with_validity(token: AztecAddress, to: AztecAddress, amount: u128, label: Field, nullifier: Field) {
+        self.context.push_nullifier_unsafe(nullifier);
+    }
+
+    #[internal("private")]
+    fn _relay(token: AztecAddress) {
+        self.storage.relayed.write(token);
     }
 }
 '
@@ -750,30 +711,16 @@ TOKEN_VALIDITY='pub(crate) fn publish_validity(context: &mut PrivateContext, tok
 }
 '
 
-TOKEN_TEST='#[test(should_fail_with = "NullifierLeafValue is not updateable")]
-unconstrained fn shield_failure_repeated_secret() {
+TOKEN_TEST='#[test]
+unconstrained fn burn_once() {
     let s = funded();
-    let repeat = birth_nullifier(s.user, s.secret);
-    s.env.private_context_at(s.token, |context| context.push_nullifier_unsafe(repeat));
-}
-
-#[test]
-unconstrained fn shield_once() {
-    let s = funded();
-    shield(s, 20);
-}
-'
-TOKEN_REQUEST_TEST='#[test(should_fail_with = "Attempted to emit duplicate siloed nullifier")]
-unconstrained fn pay_request_failure_second_payment_under_one_ephemeral_key() {
-    let s = funded();
-    let twin_validity = PartialLabelledNote { commitment: s.twin }.validity(s.key_hash, s.admin, s.eph_x);
-    s.env.private_context_at(s.token, |context| context.push_nullifier_unsafe(twin_validity));
+    burn(s, 20);
 }
 '
 
 # Gives fixture $1 a path dependency named labelled_token of type $4 (default contract), in directory
 # $5 (default labelled_token): TOKEN_MAIN, TOKEN_TEST and TOKEN_VALIDITY with the perl substitutions $2,
-# $3 and $6 applied (an empty one keeps the source), and TOKEN_REQUEST_TEST as it is.
+# $3 and $6 applied (an empty one keeps the source).
 token_dep() {
 	local hub="$tmp/$1/hub" dir="$tmp/$1/${5:-labelled_token}" main test validity main0 test0 validity0
 	mkdir -p "$dir/src/test"
@@ -791,9 +738,23 @@ token_dep() {
 		fails=$((fails + 1))
 	fi
 	printf '%s' "$main" >"$dir/src/main.nr"
-	printf '%s' "$test" >"$dir/src/test/shield.nr"
-	printf '%s' "$TOKEN_REQUEST_TEST" >"$dir/src/test/request.nr"
+	printf '%s' "$test" >"$dir/src/test/burn.nr"
 	printf '%s\n' "$validity" >"$dir/src/validity.nr"
+}
+
+# Gives fixture $1 a path dependency named bridge_stub of type $3 (default contract): STUB_MAIN with
+# the perl substitution $2 applied (an empty one keeps the source).
+stub_dep() {
+	local dir="$tmp/$1/bridge_stub" main
+	mkdir -p "$dir/src"
+	printf 'bridge_stub = { path = "../bridge_stub" }\n' >>"$tmp/$1/hub/Nargo.toml"
+	printf '[package]\nname = "bridge_stub"\ntype = "%s"\n' "${3:-contract}" >"$dir/Nargo.toml"
+	main=$(printf '%s' "$STUB_MAIN" | perl -0777 -pe "$2")
+	if [ -n "$2" ] && [ "$main" = "$(printf '%s' "$STUB_MAIN")" ]; then
+		echo "SELF-TEST FAIL: fixture $1 does not mutate the stub" >&2
+		fails=$((fails + 1))
+	fi
+	printf '%s' "$main" >"$dir/src/main.nr"
 }
 
 # Fixture $1 must be rejected with exactly the reason $2.
@@ -867,84 +828,70 @@ self_test() {
 	expect string_block "a lower-level messaging or nullifier primitive is present"
 	fixture raw_string 's/(        let portal =)/        let quoted = r#"a"b"#;\n        let m = self.context.process_l1_to_l2_message(claim_salt, message_leaf_index);\n$1/'
 	expect raw_string "a lower-level messaging or nullifier primitive is present"
-	# Nullifier pushes: only the token's five exempt statements pass, and only where they stand.
+	# Nullifier pushes: only the stub's exempt statement passes, and only where it stands; the token
+	# pushes none.
 	local primitive="a lower-level messaging or nullifier primitive is present"
-	local t0="labelled_token src/main.nr" t1="labelled_token src/test/shield.nr"
-	local off="$primitive; labelled_token no longer qualifies for its exemptions:"
+	local emit="a log under a caller-chosen tag is emitted outside publish_validity"
+	local s0="bridge_stub src/main.nr"
+	local off="$emit; labelled_token no longer qualifies for its exemptions:"
 	local macros="$off it or a path dependency holds quote, a comptime item or an alias named external or internal"
-	local head0="$primitive; $t0: the header pinned by exemption shield_birth is not there exactly once; update exemption shield_birth in the same change"
-	local head1="$primitive; $t1: the header pinned by exemption shield_repeat_test is not there exactly once; update exemption shield_repeat_test in the same change"
-	local stmt0="$primitive; $t0: the statement pinned by exemption shield_birth is not in that function's body exactly once; update exemption shield_birth in the same change"
-	local stmt1="$primitive; $t1: the statement pinned by exemption shield_repeat_test is not in that function's body exactly once; update exemption shield_repeat_test in the same change"
+	local head0="$primitive; $s0: the header pinned by exemption stub_validity_nullifier is not there exactly once; update exemption stub_validity_nullifier in the same change"
+	local stmt0="$primitive; $s0: the statement pinned by exemption stub_validity_nullifier is not in that function's body exactly once; update exemption stub_validity_nullifier in the same change"
+	local stub_push='(        self\.context\.push_nullifier_unsafe\(nullifier\);\n)'
 	fixture token_control 's/(\n}\n)$/\n$1/'
 	token_dep token_control '' ''
-	check_crate "$tmp/token_control/hub" >/dev/null 2>&1 || { echo "SELF-TEST FAIL: the control with a token is rejected" >&2; fails=$((fails + 1)); }
-	fixture hub_exempt_text 's/(\n}\n)$/\n    #[external("private")]\n    fn shield(to: AztecAddress, amount: u128) {\n        self.context.push_nullifier_unsafe(birth_nullifier(payer, secret));\n    }$1/'
-	# A root named and placed as the token would be, so only the root exclusion refuses it.
-	perl -pi -e 's/^name = "hub"$/name = "labelled_token"/' "$tmp/hub_exempt_text/hub/Nargo.toml"
-	mv "$tmp/hub_exempt_text/hub" "$tmp/hub_exempt_text/labelled_token"
-	expect hub_exempt_text "$primitive" labelled_token
+	stub_dep token_control ''
+	check_crate "$tmp/token_control/hub" >/dev/null 2>&1 || { echo "SELF-TEST FAIL: the control with a token and a stub is rejected" >&2; fails=$((fails + 1)); }
+	fixture hub_exempt_text 's/(\n}\n)$/\n    #[external("private")]\n    fn mint_with_validity(token: AztecAddress, to: AztecAddress, amount: u128, label: Field, nullifier: Field) {\n        self.context.push_nullifier_unsafe(nullifier);\n    }$1/'
+	# A root named and placed as the stub would be, so only the root exclusion refuses it.
+	perl -pi -e 's/^name = "hub"$/name = "bridge_stub"/' "$tmp/hub_exempt_text/hub/Nargo.toml"
+	mv "$tmp/hub_exempt_text/hub" "$tmp/hub_exempt_text/bridge_stub"
+	expect hub_exempt_text "$primitive" bridge_stub
 	fixture lib_push 's/(\n}\n)$/\n$1/'
 	printf 'evil = { path = "../evil" }\n' >>"$tmp/lib_push/hub/Nargo.toml"
 	mkdir -p "$tmp/lib_push/evil/src"
 	printf '[package]\nname = "evil"\ntype = "lib"\n' >"$tmp/lib_push/evil/Nargo.toml"
 	printf 'pub fn nullify(context: &mut PrivateContext, n: Field) {\n    context.push_nullifier_unsafe(n);\n}\n' >"$tmp/lib_push/evil/src/lib.nr"
 	expect lib_push "$primitive"
+	fixture token_push 's/(\n}\n)$/\n$1/'
+	token_dep token_push 's/(        self\.storage\.private_balances)/        self.context.push_nullifier_unsafe(nullifier);\n$1/' ''
+	expect token_push "$primitive"
+	fixture token_process 's/(\n}\n)$/\n$1/'
+	token_dep token_process 's/(        self\.storage\.private_balances)/        let m = self.context.process_l1_to_l2_message(amount, owner);\n$1/' ''
+	expect token_process "$primitive"
+	fixture token_test_push 's/(\n}\n)$/\n$1/'
+	token_dep token_test_push '' 's/(    burn\(s, 20\);\n)/$1    s.env.private_context_at(s.token, |context| context.push_nullifier_unsafe(repeat));\n/'
+	expect token_test_push "$primitive"
+	fixture stub_as_lib 's/(\n}\n)$/\n$1/'
+	stub_dep stub_as_lib '' lib
+	expect stub_as_lib "$primitive; bridge_stub no longer qualifies for its exemptions: it is not a contract"
 	fixture token_as_lib 's/(\n}\n)$/\n$1/'
 	token_dep token_as_lib '' '' lib
 	expect token_as_lib "$off it is not a contract"
-	fixture token_second_push 's/(\n}\n)$/\n$1/'
-	token_dep token_second_push 's/(        self\.context\.push_nullifier_unsafe\(birth_nullifier\(payer, secret\)\);\n)/$1$1/' ''
-	expect token_second_push "$stmt0"
-	fixture token_other_value 's/(\n}\n)$/\n$1/'
-	token_dep token_other_value 's/push_nullifier_unsafe\(birth_nullifier\(payer, secret\)\)/push_nullifier_unsafe(compute_l1_to_l2_message_nullifier(content, [secret]))/' ''
-	expect token_other_value "$stmt0"
-	fixture token_internal_push 's/(\n}\n)$/\n$1/'
-	token_dep token_internal_push 's/(        self\.storage\.private_balances)/        self.context.push_nullifier_unsafe(birth_nullifier(payer, secret));\n$1/' ''
-	expect token_internal_push "$primitive"
-	fixture token_moved_push 's/(\n}\n)$/\n$1/'
-	token_dep token_moved_push 's/        self\.context\.push_nullifier_unsafe\(birth_nullifier\(payer, secret\)\);\n//; s/(        self\.storage\.private_balances)/        self.context.push_nullifier_unsafe(birth_nullifier(payer, secret));\n$1/' ''
-	expect token_moved_push "$stmt0"
-	fixture token_shield_internal 's/(\n}\n)$/\n$1/'
-	token_dep token_shield_internal 's/#\[external\("private"\)\]\n    fn shield/#[internal("private")]\n    fn shield/' ''
-	expect token_shield_internal "$head0"
-	# A request's validity push moved into an internal function, which runs as its caller.
-	fixture token_request_moved 's/(\n}\n)$/\n$1/'
-	token_dep token_request_moved 's/        self\.context\.push_nullifier_unsafe\(partial\.validity\(key_hash, intake, eph_pk\.x\)\);\n//; s/(        self\.storage\.private_balances)/        self.context.push_nullifier_unsafe(partial.validity(key_hash, intake, eph_pk.x));\n$1/' ''
-	expect token_request_moved "$primitive; $t0: the statement pinned by exemption request_validity is not in that function's body exactly once; update exemption request_validity in the same change"
-	fixture token_pay_internal 's/(\n}\n)$/\n$1/'
-	token_dep token_pay_internal 's/#\[external\("private"\)\]\n    fn pay_request/#[internal("private")]\n    fn pay_request/' ''
-	expect token_pay_internal "$primitive; $t0: the header pinned by exemption request_completion is not there exactly once; update exemption request_completion in the same change; $t0: the header pinned by exemption request_ephemeral is not there exactly once; update exemption request_ephemeral in the same change"
-	fixture token_header_twice 's/(\n}\n)$/\n$1/'
-	token_dep token_header_twice 's/        self\.context\.push_nullifier_unsafe\(birth_nullifier\(payer, secret\)\);\n//; s/^contract LabelledToken \{\n/mod m {\n    #[external("private")]\n    fn shield(to: AztecAddress, amount: u128) {\n        self.context.push_nullifier_unsafe(birth_nullifier(payer, secret));\n    }\n}\ncontract LabelledToken {\n/m' ''
-	expect token_header_twice "$head0"
-	fixture token_process 's/(\n}\n)$/\n$1/'
-	token_dep token_process 's/(        let secret =)/        let m = self.context.process_l1_to_l2_message(amount, secret);\n$1/' ''
-	expect token_process "$primitive"
-	fixture token_test_elsewhere 's/(\n}\n)$/\n$1/'
-	token_dep token_test_elsewhere '' 's/(    shield\(s, 20\);\n)/$1    s.env.private_context_at(s.token, |context| context.push_nullifier_unsafe(repeat));\n/'
-	expect token_test_elsewhere "$primitive"
-	fixture token_test_moved 's/(\n}\n)$/\n$1/'
-	token_dep token_test_moved '' 's/    s\.env\.private_context_at\(s\.token, \|context\| context\.push_nullifier_unsafe\(repeat\)\);\n//; s/(    shield\(s, 20\);\n)/$1    s.env.private_context_at(s.token, |context| context.push_nullifier_unsafe(repeat));\n/'
-	expect token_test_moved "$stmt1"
-	fixture token_test_other_value 's/(\n}\n)$/\n$1/'
-	token_dep token_test_other_value '' 's/push_nullifier_unsafe\(repeat\)/push_nullifier_unsafe(message)/'
-	expect token_test_other_value "$stmt1"
-	fixture token_test_other_frame 's/(\n}\n)$/\n$1/'
-	token_dep token_test_other_frame '' 's/private_context_at\(s\.token,/private_context_at(s.hub,/'
-	expect token_test_other_frame "$stmt1"
-	fixture token_test_called 's/(\n}\n)$/\n$1/'
-	token_dep token_test_called '' 's/$/\npub unconstrained fn push() {\n    shield_failure_repeated_secret();\n}\n/'
-	expect token_test_called "$primitive; labelled_token: shield_failure_repeated_secret, pinned by exemption shield_repeat_test, does not appear exactly once in the crate; update exemption shield_repeat_test in the same change"
-	fixture token_test_pub 's/(\n}\n)$/\n$1/'
-	token_dep token_test_pub '' 's/^unconstrained fn shield_failure_repeated_secret/pub unconstrained fn shield_failure_repeated_secret/m'
-	expect token_test_pub "$head1"
-	fixture token_public_shield 's/(\n}\n)$/\n$1/'
-	token_dep token_public_shield 's/#\[external\("private"\)\]\n    fn shield/#[external("public")]\n    fn shield/' ''
-	expect token_public_shield "$head0"
-	fixture token_attribute_before 's/(\n}\n)$/\n$1/'
-	token_dep token_attribute_before 's/(    #\[external\("private"\)\]\n    fn shield)/    #[clone_to_library]\n$1/' ''
-	expect token_attribute_before "$primitive; $t0: an attribute precedes the header pinned by exemption shield_birth; update exemption shield_birth in the same change"
+	fixture stub_second_push 's/(\n}\n)$/\n$1/'
+	stub_dep stub_second_push "s/$stub_push/\$1\$1/"
+	expect stub_second_push "$stmt0"
+	fixture stub_other_value 's/(\n}\n)$/\n$1/'
+	stub_dep stub_other_value 's/push_nullifier_unsafe\(nullifier\)/push_nullifier_unsafe(compute_l1_to_l2_message_nullifier(content, [secret]))/'
+	expect stub_other_value "$stmt0"
+	fixture stub_internal_push 's/(\n}\n)$/\n$1/'
+	stub_dep stub_internal_push 's/(        self\.storage\.relayed)/        self.context.push_nullifier_unsafe(nullifier);\n$1/'
+	expect stub_internal_push "$primitive"
+	fixture stub_moved_push 's/(\n}\n)$/\n$1/'
+	stub_dep stub_moved_push "s/$stub_push//; s/(        self\\.storage\\.relayed)/        self.context.push_nullifier_unsafe(nullifier);\n\$1/"
+	expect stub_moved_push "$stmt0"
+	fixture stub_internal 's/(\n}\n)$/\n$1/'
+	stub_dep stub_internal 's/#\[external\("private"\)\]\n    fn mint_with_validity/#[internal("private")]\n    fn mint_with_validity/'
+	expect stub_internal "$head0"
+	fixture stub_public 's/(\n}\n)$/\n$1/'
+	stub_dep stub_public 's/#\[external\("private"\)\]\n    fn mint_with_validity/#[external("public")]\n    fn mint_with_validity/'
+	expect stub_public "$head0"
+	fixture stub_header_twice 's/(\n}\n)$/\n$1/'
+	stub_dep stub_header_twice "s/$stub_push//; s/^contract BridgeStub \\{\n/mod m {\n    #[external(\"private\")]\n    fn mint_with_validity(token: AztecAddress, to: AztecAddress, amount: u128, label: Field, nullifier: Field) {\n        self.context.push_nullifier_unsafe(nullifier);\n    }\n}\ncontract BridgeStub {\n/m"
+	expect stub_header_twice "$head0"
+	fixture stub_attribute_before 's/(\n}\n)$/\n$1/'
+	stub_dep stub_attribute_before 's/(    #\[external\("private"\)\]\n    fn mint_with_validity)/    #[clone_to_library]\n$1/'
+	expect stub_attribute_before "$primitive; $s0: an attribute precedes the header pinned by exemption stub_validity_nullifier; update exemption stub_validity_nullifier in the same change"
 	fixture token_comptime_fn 's/(\n}\n)$/\n$1/'
 	token_dep token_comptime_fn 's/^mod test;\n/mod test;\npub comptime fn clone_to_library(f: FunctionDefinition) {}\n/' ''
 	expect token_comptime_fn "$macros"
@@ -959,28 +906,26 @@ self_test() {
 	printf 'pub comptime fn external(f: FunctionDefinition, kind: CtString) {}\n' >"$tmp/token_dep_comptime/macros/src/lib.nr"
 	expect token_dep_comptime "$macros"
 	# A raw string whose quotes hold an opening brace: lexed as plain strings, it would stretch
-	# `shield`'s body over `_spend`, whose push would then pass as `shield`'s.
-	fixture token_raw_brace 's/(\n}\n)$/\n$1/'
-	token_dep token_raw_brace 's/        self\.context\.push_nullifier_unsafe\(birth_nullifier\(payer, secret\)\);\n/        let _ = r#" "{" "#;\n/; s/(        self\.storage\.private_balances)/        self.context.push_nullifier_unsafe(birth_nullifier(payer, secret));\n$1/' ''
-	expect token_raw_brace "$stmt0"
-	fixture token_unclosed 's/(\n}\n)$/\n$1/'
-	token_dep token_unclosed 's/        self\.context\.push_nullifier_unsafe\(birth_nullifier\(payer, secret\)\);\n    \}\n//; s/(        self\.storage\.private_balances)/        self.context.push_nullifier_unsafe(birth_nullifier(payer, secret));\n$1/; s/\n\}\n\z/\n/' ''
-	expect token_unclosed "$primitive; $t0: the body under the header pinned by exemption shield_birth does not close"
+	# `mint_with_validity`'s body over `_relay`, whose push would then pass as the exempt one.
+	fixture stub_raw_brace 's/(\n}\n)$/\n$1/'
+	stub_dep stub_raw_brace "s/$stub_push/        let _ = r#\" \"{\" \"#;\n/; s/(        self\\.storage\\.relayed)/        self.context.push_nullifier_unsafe(nullifier);\n\$1/"
+	expect stub_raw_brace "$stmt0"
+	fixture stub_unclosed 's/(\n}\n)$/\n$1/'
+	stub_dep stub_unclosed "s/        self\\.context\\.push_nullifier_unsafe\\(nullifier\\);\n    \\}\n//; s/(        self\\.storage\\.relayed)/        self.context.push_nullifier_unsafe(nullifier);\n\$1/; s/\n\\}\n\\z/\n/"
+	expect stub_unclosed "$primitive; $s0: the body under the header pinned by exemption stub_validity_nullifier does not close"
 	# Logs under a caller-chosen tag: only publish_validity's two statements pass, and only where they stand.
-	local emit="a log under a caller-chosen tag is emitted outside publish_validity"
 	local tv="labelled_token src/validity.nr"
-	local shield_push='(        self\.context\.push_nullifier_unsafe\(birth_nullifier\(payer, secret\)\);\n)'
-	fixture token_log_in_shield 's/(\n}\n)$/\n$1/'
-	token_dep token_log_in_shield "s/$shield_push/        self.context.emit_private_log_unsafe(VALIDITY_DA_TAG_V1, log);\n\$1/" ''
-	expect token_log_in_shield "$emit"
+	fixture token_log_in_spend 's/(\n}\n)$/\n$1/'
+	token_dep token_log_in_spend 's/(        self\.storage\.private_balances)/        self.context.emit_private_log_unsafe(VALIDITY_DA_TAG_V1, log);\n$1/' ''
+	expect token_log_in_spend "$emit"
 	fixture token_note_log 's/(\n}\n)$/\n$1/'
-	token_dep token_note_log "s/$shield_push/        self.context.emit_raw_note_log_unsafe(tag, log, counter);\n\$1/" ''
+	token_dep token_note_log 's/(        self\.storage\.private_balances)/        self.context.emit_raw_note_log_unsafe(tag, log, counter);\n$1/' ''
 	expect token_note_log "$emit"
 	fixture token_log_in_test 's/(\n}\n)$/\n$1/'
-	token_dep token_log_in_test '' 's/(    shield\(s, 20\);\n)/$1    s.env.private_context_at(s.token, |context| context.emit_private_log_unsafe(tag, log));\n/'
+	token_dep token_log_in_test '' 's/(    burn\(s, 20\);\n)/$1    s.env.private_context_at(s.token, |context| context.emit_private_log_unsafe(tag, log));\n/'
 	expect token_log_in_test "$emit"
 	fixture token_note_log_in_test 's/(\n}\n)$/\n$1/'
-	token_dep token_note_log_in_test '' 's/(    shield\(s, 20\);\n)/$1    s.env.private_context_at(s.token, |context| context.emit_raw_note_log_unsafe(tag, log, 0));\n/'
+	token_dep token_note_log_in_test '' 's/(    burn\(s, 20\);\n)/$1    s.env.private_context_at(s.token, |context| context.emit_raw_note_log_unsafe(tag, log, 0));\n/'
 	expect token_note_log_in_test "$emit"
 	fixture token_s1_other_tag 's/(\n}\n)$/\n$1/'
 	token_dep token_s1_other_tag '' '' contract labelled_token 's/(    context\.emit_private_log_unsafe\(VALIDITY_DA_TAG_V1, header\);\n)/$1    context.emit_private_log_unsafe(0x5e1, header);\n/'

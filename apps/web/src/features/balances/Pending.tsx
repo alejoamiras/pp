@@ -15,14 +15,8 @@ export const busyReasonId = (reason: string | undefined): string | undefined => 
 
 const TITLE: Record<TxAction, (amount: string) => string> = {
 	transferPrivate: (a) => `Sending ${a} privately`,
-	unshield: (a) => `Unshielding ${a}`,
-	unshieldPublicNotes: (a) => `Unshielding ${a} from public notes`,
-	shield: (a) => `Shielding ${a} into a public note`,
 	ragequit: (a) => `Leaving to Ethereum with ${a}`,
-	exitPublic: (a) => `Withdrawing ${a} to Ethereum`,
 	exitPrivate: (a) => `Withdrawing ${a} to Ethereum`,
-	openRequest: () => "Opening a payment request",
-	payRequest: (a) => `Paying ${a} into a request`,
 }
 
 /**
@@ -57,34 +51,18 @@ export function TxStatus({ account }: { account: AztecAddress }) {
 	)
 }
 
-/** What each action that waits for finality after a revert is called in a notice. */
-const NOTICE_NOUN: Partial<Record<TxAction, string>> = {
-	unshield: "unshield",
-	exitPrivate: "withdrawal",
-	exitPublic: "withdrawal",
-	shield: "shield",
-	payRequest: "payment",
-}
+/** What each action whose revert the page holds (`REVERT_HOLDS`) is called in a notice. */
+const NOTICE_NOUN: Partial<Record<TxAction, string>> = { exitPrivate: "withdrawal" }
 
-/** What the person does next once a send they took for failed has landed: never the same send again. */
-function noticeNext(n: LandedNotice): string {
-	if (n.action === "exitPrivate" || n.action === "exitPublic")
-		return "Nothing needs sending again: collect it on Ethereum from Exits once its epoch is proven."
-	if (n.action === "payRequest")
-		return "Nothing needs paying again: it left your public balance, and the recipient finds it under Public notes."
-	if (n.action === "shield")
-		return n.recipient !== undefined && n.recipient !== n.from
-			? "Nothing needs sending again: the recipient sees it under Public notes."
-			: "Nothing needs sending again: it shows under Public notes."
-	return "Nothing needs sending again: the amount went to your public balance."
-}
-
-/** The notice's text for `n`, whose amount is shown in `units`. */
+/**
+ * The notice's text for `n`, whose amount is shown in `units`. What it says next is never the same send again:
+ * the one revert the page holds is a withdrawal's, which is collected from Exits.
+ */
 export function noticeText(n: LandedNotice, units: string): string {
 	const balances = n.read
 		? "The balances here include it."
 		: "Your balances here update once your wallet's read catches up; Refresh reads them again."
-	return `Your ${NOTICE_NOUN[n.action] ?? "transaction"} of ${units} read as reverted, but a later block carried it: it landed. ${balances} ${noticeNext(n)}`
+	return `Your ${NOTICE_NOUN[n.action] ?? "transaction"} of ${units} read as reverted, but a later block carried it: it landed. ${balances} Nothing needs sending again: collect it on Ethereum from Exits once its epoch is proven.`
 }
 
 /**
@@ -111,28 +89,17 @@ export function LandedNotices({ account }: { account: AztecAddress }) {
 /** What each action is called in an expiry notice. */
 const EXPIRED_NOUN: Record<TxAction, string> = {
 	transferPrivate: "send",
-	unshield: "unshield",
-	unshieldPublicNotes: "unshield",
-	shield: "shield",
 	ragequit: "exit",
-	exitPublic: "withdrawal",
 	exitPrivate: "withdrawal",
-	openRequest: "payment request",
-	payRequest: "payment",
 }
-
-/** The actions whose transaction spends the label's private notes, which an expired attempt leaves unspent. */
-const SPENDS_NOTES: ReadonlySet<TxAction> = new Set(["transferPrivate", "unshield", "ragequit", "exitPrivate"])
 
 /**
  * The expiry notice's text for `n`, whose amount is shown in `units`. It names its one transaction: a send of
  * several steps can have landed the others, and another attempt over the same notes can have spent them.
  */
 export function expiredText(n: ExpiredNotice, units: string): string {
-	const what = n.action === "openRequest" ? "Your payment request" : `Your ${EXPIRED_NOUN[n.action]} of ${units}`
 	const to = n.recipient ? ` to ${shortHex(n.recipient)}` : ""
-	const notes = SPENDS_NOTES.has(n.action) ? " This attempt did not spend its input notes." : ""
-	return `${what}${to}, transaction ${shortHex(n.txHash)}, was not included before its deadline, so it can no longer land and moved nothing.${notes} This covers that transaction only: check your balances before you send it again.`
+	return `Your ${EXPIRED_NOUN[n.action]} of ${units}${to}, transaction ${shortHex(n.txHash)}, was not included before its deadline, so it can no longer land and moved nothing. This attempt did not spend its input notes. This covers that transaction only: check your balances before you send it again.`
 }
 
 /** Each held send from `account` a Refresh found expired, until dismissed or the page reloads. */

@@ -4,14 +4,14 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react"
 import type { ReactNode } from "react"
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { withRoot } from "../test-utils/record"
-import { AllowListError, StatusLimitReached } from "../data/errors"
+import { AllowListError } from "../data/errors"
 import { createFixtureSource } from "../data/fixtures"
 import { labelStateOf } from "../features/balances/label-state"
 import type { BridgeClient, ExitTicket as CoreExitTicket, TicketEvent } from "@pp/bridge-core"
 import { NO_HUB_TEE } from "@pp/bridge-spec/aztec/hub-address"
 import { stackExits } from "../data/adapters/exits"
 import { joinedReports } from "../data/read-limiter"
-import type { AllowListView, ExitRow, ListLoad, RequestStatus } from "../data/ports"
+import type { AllowListView, ExitRow, ListLoad } from "../data/ports"
 import type { DataSource } from "../data/source"
 import type { LabelCheck } from "../data/stack-types"
 import {
@@ -24,7 +24,6 @@ import {
 	useExits,
 	useLabelCheck,
 	useListLoads,
-	useRequestStatus,
 } from "./queries"
 
 afterEach(() => {
@@ -138,62 +137,6 @@ test("a registry never posted that is then reset at the same time is checked aga
 	await waitFor(() => expect(result.current.error).toMatchObject({ code: "LIST_NOT_POSTED" }))
 	rerender({ view: at(1n) })
 	await waitFor(() => expect(result.current.error).toMatchObject({ code: "LIST_RESETTING" }))
-})
-
-describe("a request's status", () => {
-	/** The hook over `requestStatus`, on a client that polls every 20 ms and retries once by default, as the page's does. */
-	function mount(requestStatus: () => Promise<RequestStatus>) {
-		const source = { receipts: { requestStatus } } as unknown as DataSource
-		const client = new QueryClient({
-			defaultOptions: { queries: { retry: 1, retryDelay: 0, refetchInterval: 20, refetchOnWindowFocus: true } },
-		})
-		const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
-		return { client, render: () => renderHook(() => useRequestStatus(source, 1n), { wrapper }) }
-	}
-	const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-	const WAITING: RequestStatus = { status: "waiting" }
-
-	test("a paid request keeps polling while mounted and stops once unmounted", async () => {
-		const requestStatus = vi.fn(async (): Promise<RequestStatus> => ({ status: "paid", amount: 1n, final: true }))
-		const view = mount(requestStatus).render()
-		await waitFor(() => expect(requestStatus.mock.calls.length).toBeGreaterThan(2))
-		view.unmount()
-		const reads = requestStatus.mock.calls.length
-		await pause(100)
-		expect(requestStatus).toHaveBeenCalledTimes(reads)
-	})
-
-	test("a failed poll is not retried and stays the error through a refresh, until a later poll answers", async () => {
-		let reads = 0
-		let answer = (_: RequestStatus) => {}
-		const requestStatus = vi.fn(async (): Promise<RequestStatus> => {
-			reads++
-			if (reads === 1) return WAITING
-			if (reads === 2) throw new Error("node down")
-			return new Promise<RequestStatus>((resolve) => (answer = resolve))
-		})
-		const { client, render } = mount(requestStatus)
-		const view = render()
-		await waitFor(() => expect(view.result.current.isError).toBe(true))
-		// What every transaction does to the page's reads, while the next poll is still out; its refetch never answers, so it is not awaited.
-		act(() => void client.invalidateQueries())
-		await pause(60)
-		expect([view.result.current.isError, view.result.current.data]).toEqual([true, WAITING])
-		act(() => answer(WAITING))
-		await waitFor(() => expect(view.result.current.isError).toBe(false))
-	})
-
-	test("a poll stopped at its page limit is polled again, and the next answer replaces the failure", async () => {
-		let reads = 0
-		const requestStatus = vi.fn(async (): Promise<RequestStatus> => {
-			reads++
-			if (reads === 1) throw new StatusLimitReached()
-			return WAITING
-		})
-		const view = mount(requestStatus).render()
-		await waitFor(() => expect(view.result.current.data).toEqual(WAITING))
-		expect(requestStatus.mock.calls.length).toBeGreaterThanOrEqual(2)
-	})
 })
 
 describe("the ASP record's background read", () => {

@@ -204,6 +204,15 @@ unconstrained fn pair_same_label_takes_its_own_notes() {
     assert_eq(balance(s, s.user), 15);
 }
 
+// One note covers the sum of two same-label parts but not both parts: each part takes notes of its own.
+#[test(should_fail_with = "Balance too low")]
+unconstrained fn pair_failure_same_label_one_note() {
+    let s = setup();
+    mint(s, s.user, 50, L);
+    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    pair(s, s.admin, [part(20, 0), part(15, 0)]);
+}
+
 #[test(should_fail_with = "zero recipient")]
 unconstrained fn pair_failure_zero_recipient() {
     let s = setup();

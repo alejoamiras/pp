@@ -12,12 +12,10 @@ afterEach(cleanup)
 const at = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as AztecAddress
 const BASE = { hub: at(1), token: at(2), sponsoredFpc: at(3) }
 
-/** What the text says each grant allows: a read of a utility, a call or the fee sponsor, a registration, a read of events. */
+/** What the text says each grant allows: a read of a utility, a call or the fee sponsor, a registration. */
 const READS: Record<string, string> = {
 	private_balances_by_label: "read your private balances and notes at the token",
 	private_notes_by_label: "read your private balances and notes at the token",
-	public_note_balances_by_label: "read your private balances and notes at the token",
-	public_notes_by_label: "read your private balances and notes at the token",
 }
 
 /** A call's phrase: the fee sponsor's own, or the calls to the bridge and token. */
@@ -28,24 +26,17 @@ const callOf =
 
 const readOf = (s: FunctionScope): string => READS[s.function] ?? `an unnamed read: ${s.function}`
 
-/** A simulated call's phrase: where the request sends nothing, the public balance's read; otherwise as a call's. */
-const simulatedOf = (t: CapabilityTargets, sends: boolean) => (s: FunctionScope) =>
-	!sends && s.function === "balance_of_public" ? "simulate the read of your public balance at the token" : callOf(t)(s)
-
 /** Every phrase `t`'s connect request needs its text to hold, one for each kind of grant it asks. */
 function phrasesOf(t: CapabilityTargets): Set<string> {
 	const { capabilities } = stageManifest("2e", t)
-	const sends = capabilities.some((c) => c.type === "transaction")
 	const of = (c: Manifest["capabilities"][number]): string[] => {
 		switch (c.type) {
 			case "accounts":
 				return ["share your account addresses"]
 			case "contracts":
 				return ["register the bridge and token contracts"]
-			case "data":
-				return ["the token's private events"]
 			case "simulation":
-				return [...c.transactions.scope.map(simulatedOf(t, sends)), ...c.utilities.scope.map(readOf)]
+				return [...(c.transactions?.scope ?? []).map(callOf(t)), ...c.utilities.scope.map(readOf)]
 			case "transaction":
 				return c.scope.map(callOf(t))
 		}

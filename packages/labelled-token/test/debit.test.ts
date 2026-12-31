@@ -4,17 +4,13 @@ import { clean, compact, functions, literal, sources, uses } from "./noir-source
 
 // A private debit nullifies notes and must give the excess back to their owner under the same label.
 // `LabelledBalanceSet::sub`, and `sub_pair` for two parts, do both, and every step of each is pinned here.
-// Only `balance_set.nr` and `public_notes.nr` build or empty a note set, each over its own note type, so a protected
-// debit never selects a public note. Production code names none of the aztec-nr note calls listed below, and the
-// token pushes no raw nullifier but its four, so no debit skips the balance check or sends the change elsewhere.
-// Credits, who is paid and how much, are not pinned here.
+// Only `balance_set.nr` builds or empties a note set. Production code names none of the aztec-nr note calls listed
+// below, and no deployed code pushes a raw nullifier, so no debit skips the balance check or sends the change
+// elsewhere. Credits, who is paid and how much, are not pinned here.
 
 const SET = "labelled_token/src/balance_set.nr"
-const TOKEN = "labelled_token/src/main.nr"
 const VIEWS = "labelled_token/src/test/views.nr"
 const OUTPUTS = "labelled_token/src/outputs.nr"
-const PUBLIC = "labelled_token/src/public_notes.nr"
-const PUBLIC_TEST = "labelled_token/src/test/public_notes.nr"
 
 // `insert_output`'s body, which `add` and `add_own` write through.
 const INSERT_OUTPUT = `
@@ -58,14 +54,6 @@ const NOTE_PRIMITIVES = [
 	"view_note",
 ]
 
-// The token's only raw nullifiers, each a `pp_hash` derivation under its own domain separator.
-const RAW_NULLIFIERS = [
-	"birth_nullifier(payer, secret)",
-	"partial.validity(key_hash, intake, eph_pk.x)",
-	"partial.completion_nullifier()",
-	"request_ephemeral_nullifier(eph_x)",
-]
-
 // The steps a debit is made of, by signature and body as `clean` flattens them.
 const PINNED: Record<string, { signature: string; body: string }> = {
 	new: {
@@ -95,31 +83,16 @@ describe("private debit", () => {
 		return { signature: compact(`${f.head} ${signature}`.trim()), body: compact(set.slice(f.open + 1, f.close)) }
 	}
 
-	test("only balance_set.nr and public_notes.nr reach a note set, and only their subs take notes out of one", () => {
-		expect(uses(all, "pop_notes")).toEqual([`${SET}:try_sub`, `${PUBLIC}:sub`])
-		expect(compact(all.get(PUBLIC) ?? "").match(/pub struct PublicNoteSet<Context>\{[^}]*\}/)?.[0]).toBe(
-			"pub struct PublicNoteSet<Context>{set:PrivateSet<PublicLabelledNote,Context>,owner:AztecAddress}",
-		)
+	test("only balance_set.nr reaches a note set, and only its subs take notes out of one", () => {
+		expect(uses(all, "pop_notes")).toEqual([`${SET}:try_sub`])
 		expect(uses(all, "try_sub").sort()).toEqual([`${SET}:`, `${SET}:sub`, `${SET}:sub_pair`, `${SET}:sub_pair`])
-		// The two test helpers that write notes straight into a set, each private to its test module.
-		expect(uses(all, "PrivateSet").sort()).toEqual([
-			`${SET}:`,
-			`${SET}:new`,
-			`${PUBLIC}:`,
-			`${PUBLIC}:new`,
-			`${PUBLIC_TEST}:write_notes`,
-			`${VIEWS}:credit_labels`,
-		])
-		for (const [file, name] of [
-			[VIEWS, "credit_labels"],
-			[PUBLIC_TEST, "write_notes"],
-		] as const)
-			expect(
-				functions(all.get(file) ?? "")
-					.find((f) => f.name === name)
-					?.head.trim(),
-				name,
-			).toBe("unconstrained")
+		// The one test helper that writes notes straight into a set, private to its test module.
+		expect(uses(all, "PrivateSet").sort()).toEqual([`${SET}:`, `${SET}:new`, `${VIEWS}:credit_labels`])
+		expect(
+			functions(all.get(VIEWS) ?? "")
+				.find((f) => f.name === "credit_labels")
+				?.head.trim(),
+		).toBe("unconstrained")
 		expect(NOTE_PRIMITIVES.flatMap((p) => uses(all, p))).toEqual([])
 		const s = compact(set)
 		// The set never leaves the module: every use of the field is one of these three calls on `self` or a read
@@ -135,13 +108,9 @@ describe("private debit", () => {
 		expect(s).toContain("Self{set:PrivateSet::new(context,storage_slot,owner),owner}")
 	})
 
-	test("no other code pushes a raw nullifier", () => {
-		const token = compact(all.get(TOKEN) ?? "")
+	test("no deployed code pushes a raw nullifier", () => {
 		// The test stub's one push gives a test transaction a nullifier its S1 can require; the stub deploys nowhere.
-		const others = uses(all, "push_nullifier_unsafe").filter((u) => u !== "bridge_stub/src/main.nr:mint_with_validity")
-		expect(others).toHaveLength(RAW_NULLIFIERS.length)
-		const pushed = [...token.matchAll(/\bself\.context\.push_nullifier_unsafe\((.*?)\);/g)].map((m) => m[1])
-		expect(pushed).toEqual(RAW_NULLIFIERS.map(compact))
+		expect(uses(all, "push_nullifier_unsafe")).toEqual(["bridge_stub/src/main.nr:mint_with_validity"])
 	})
 
 	test("is LabelledBalanceSet::sub: try_sub, the balance check, then the excess to the owner under the label", () => {

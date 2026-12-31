@@ -129,9 +129,3 @@ export async function settled<T>(read: () => Promise<T>, done: (v: T) => boolean
 	}
 	return value
 }
-
-export async function balanceOf(contract: ContractBase, from: AztecAddress, kind: "public" | "private"): Promise<bigint> {
-	const call = kind === "public" ? contract.methods.balance_of_public(from) : contract.methods.balance_of_private(from)
-	const r = (await call.simulate({ from } as never)) as { result?: bigint } | bigint
-	return typeof r === "bigint" ? r : (r.result ?? 0n)
-}

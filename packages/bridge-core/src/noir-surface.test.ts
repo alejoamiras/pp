@@ -26,7 +26,6 @@ const SURFACES = [
 			"constructor",
 			"exit_private",
 			"exit_private_pair",
-			"exit_public",
 			"portal_for",
 			"ragequit",
 			"register_token",

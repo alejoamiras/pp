@@ -381,7 +381,7 @@ async function sendHarness<W extends RagequitWorld | ScreenedWorld = RagequitWor
 	}
 	/** Whether the kept map no longer holds `entry`. */
 	const dropped = (entry: KeptSpend) => seal.seals.kept.byHandle(entry.handle, seal.clock.now) !== entry
-	const ordinary = async () => new ExecutionPayload([await call(labelledTokenArtifact, token, "transfer_public")], [], [])
+	const ordinary = async () => new ExecutionPayload([await call(labelledTokenArtifact, token, "emit_validity")], [], [])
 	return {
 		world,
 		seal,
@@ -831,41 +831,38 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		}
 	})
 
-	it("refuses, before any proof, the hub's exit_public as unsupported, and a private exit or a send from several labels that carries no S1", async () => {
+	it("refuses, before any proof, a private exit or a send from several labels that carries no S1", async () => {
 		const h = await sendHarness()
 		const exit = async (name: string) => new ExecutionPayload([await call(tokenBridgeHubArtifact, h.hub, name)], [], [])
-		refused(h, await h.send(await exit("exit_public")), "SPEND_EXIT_UNSUPPORTED")
 		for (const name of ["exit_private", "exit_private_pair"]) refused(h, await h.send(await exit(name)), "SPEND_SEND_REFUSED")
 		const labels = new ExecutionPayload([await call(labelledTokenArtifact, h.token, "transfer_private_labels")], [], [])
 		refused(h, await h.send(labels), "SPEND_SEND_REFUSED")
 		expect(h.count("simulate")).toBe(0)
 	})
 
-	it("refuses an ordinary send whose proof enqueues a ragequit ticket or the public exit, publishes a ragequit S1, or carries hub calldata that does not decode", async () => {
+	it("refuses an ordinary send whose proof enqueues a ragequit ticket, publishes a ragequit S1, or carries hub calldata that does not decode, and sends one whose hub calldata decodes", async () => {
 		const h = await sendHarness()
 		const { s1 } = await h.sealed()
 		const ordinary = await h.ordinary()
-		const args = ticketArgs(h.world)
-		const exitArgs = args.slice(0, 3)
-		const exitData = (await enqueued(h.hub, "exit_public", exitArgs)).calldata
-		// `exit_public`'s calldata as the transaction carries it; a decodable one is refused as an exit, any other as undecodable.
-		const exitPublic = (data: Fr[]) => publicCall(h.hub, data)
-		const cases: [Proven, string][] = [
-			[{ enqueued: [await enqueued(h.hub, "_ragequit_ticket", args)] }, "SPEND_SEND_REFUSED"],
-			[{ enqueued: [await exitPublic(exitData)] }, "SPEND_EXIT_UNSUPPORTED"],
-			[{ logs: await s1Logs(s1, h.world.w.core.token) }, "SPEND_SEND_REFUSED"],
+		const portal = (calldata?: (c: Fr[]) => Fr[]) => enqueued(h.hub, "portal_for", [h.token], calldata)
+		const data = (await portal()).calldata
+		const cases: Proven[] = [
+			{ enqueued: [await enqueued(h.hub, "_ragequit_ticket", ticketArgs(h.world))] },
+			{ logs: await s1Logs(s1, h.world.w.core.token) },
 			// The SDK hands an empty calldata for a hash it holds none for.
-			[{ enqueued: [await enqueued(h.hub, "exit_public", exitArgs, () => [])] }, "SPEND_SEND_REFUSED"],
-			[{ enqueued: [await enqueued(h.hub, "exit_public", exitArgs, (c) => [...c.slice(0, -1), new Fr(26)])] }, "SPEND_SEND_REFUSED"],
-			[{ enqueued: [await exitPublic([new Fr(exitData[0]!.toBigInt() + (1n << 32n)), ...exitData.slice(1)])] }, "SPEND_SEND_REFUSED"],
-			[{ enqueued: [await exitPublic(exitData.slice(0, -1))] }, "SPEND_SEND_REFUSED"],
-			[{ enqueued: [await exitPublic([...exitData, Fr.ZERO])] }, "SPEND_SEND_REFUSED"],
+			{ enqueued: [await portal(() => [])] },
+			{ enqueued: [await portal((c) => [...c.slice(0, -1), new Fr(26)])] },
+			{ enqueued: [await publicCall(h.hub, [new Fr(data[0]!.toBigInt() + (1n << 32n)), ...data.slice(1)])] },
+			{ enqueued: [await publicCall(h.hub, data.slice(0, -1))] },
+			{ enqueued: [await publicCall(h.hub, [...data, Fr.ZERO])] },
 		]
-		for (const [proof, code] of cases) {
+		for (const proof of cases) {
 			h.prover.prove = async () => provenTx(proof)
-			refused(h, await h.send(ordinary), code)
+			refused(h, await h.send(ordinary), "SPEND_SEND_REFUSED")
 		}
-		expect(h.proved()).toBe(cases.length)
+		h.prover.prove = async () => provenTx({ enqueued: [await portal()] })
+		expect(await h.send(ordinary)).toBe(SENT)
+		expect(h.proved()).toBe(cases.length + 1)
 	})
 
 	it("refuses an ordinary send whose proof settles a screened exit with no S1 of its own, or with a claims S1", async () => {
@@ -1029,10 +1026,9 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		const { handle, answer, entry } = await h.sealed()
 		expect(await h.sendSealed(handle, answer)).toBe(SENT)
 		expect(h.dropped(entry)).toBe(true)
-		const owner = h.world.w.owner.address
 		const publicSteps = [
 			await enqueued(h.hub, "_ragequit_ticket", [h.token, EthAddress.fromString(`0x${"bb".repeat(20)}`), 1n, LABEL]),
-			await enqueued(h.token, "debit_for_shield", [owner, 1n, 2n], undefined, labelledTokenArtifact),
+			await enqueued(h.token, "name", [], undefined, labelledTokenArtifact),
 		]
 		for (const [i, step] of publicSteps.entries()) {
 			const next = await h.sealed(`0${6 + i}`)
@@ -1185,8 +1181,8 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 	it("refuses, before any proof, a token call that spends a private note or that the token lacks, and both protected spends at once", async () => {
 		const h = await sendHarness()
 		const token = (name: string) => call(labelledTokenArtifact, h.token, name)
-		const spending = ["transfer_private_pair", "unshield", "unshield_pair", "unshield_public_notes", "burn_for_exit"]
-		const unknown = FunctionCall.from({ ...(await token("shield")), selector: FunctionSelector.fromField(new Fr(0xdeadbeefn)) })
+		const spending = ["transfer_private_pair", "burn_for_exit"]
+		const unknown = FunctionCall.from({ ...(await token("emit_validity")), selector: FunctionSelector.fromField(new Fr(0xdeadbeefn)) })
 		const payloads = [
 			...(await Promise.all(spending.map(async (n) => new ExecutionPayload([await token(n)], [], [])))),
 			new ExecutionPayload([unknown], [], []),
@@ -1194,35 +1190,51 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		]
 		for (const payload of payloads) refused(h, await h.send(payload), "SPEND_SEND_REFUSED")
 		expect(h.count("simulate")).toBe(0)
-		for (const name of ["emit_validity", "shield", "open_request", "pay_request", "transfer_public"])
-			expect(await h.send(new ExecutionPayload([await token(name)], [], [])), name).toBe(SENT)
+		expect(await h.send(new ExecutionPayload([await token("emit_validity")], [], []))).toBe(SENT)
 	})
 
-	it("refuses an ordinary send whose proof enqueues an unshield's public step or token calldata that does not decode, or publishes a screened S1", async () => {
+	it("refuses an ordinary send whose proof carries token calldata that does not decode or publishes a screened S1, and sends one whose token calldata decodes", async () => {
 		const h = await sendHarness()
 		const { body } = await h.sealed()
-		const owner = h.world.w.owner.address
-		const token = (name: string, args: unknown[], calldata?: (c: Fr[]) => Fr[]) =>
-			enqueued(h.token, name, args, calldata, labelledTokenArtifact)
+		const name = (calldata?: (c: Fr[]) => Fr[]) => enqueued(h.token, "name", [], calldata, labelledTokenArtifact)
 		const screened = await signedS1({ ...body, kind: "screened" })
 		const cases: Proven[] = [
-			{ enqueued: [await token("finish_unshield", [owner, 5n, 7n])] },
-			{ enqueued: [await token("finish_unshield_public_notes", [owner, 5n])] },
-			{ enqueued: [await token("finish_unshield_public_notes", [owner, 5n], () => [])] },
+			{ enqueued: [await name(() => [])] },
+			{ enqueued: [await publicCall(h.token, [...(await name()).calldata, Fr.ZERO])] },
 			{ logs: await s1Logs(screened, h.world.w.core.token) },
 		]
 		for (const proof of cases) {
 			h.prover.prove = async () => provenTx(proof)
 			refused(h, await h.send(await h.ordinary()), "SPEND_SEND_REFUSED")
 		}
-		expect(h.proved()).toBe(cases.length)
+		h.prover.prove = async () => provenTx({ enqueued: [await name()] })
+		expect(await h.send(await h.ordinary())).toBe(SENT)
+		expect(h.proved()).toBe(cases.length + 1)
+	})
+
+	// Fails if an ordinary send goes out whose proof enqueues the hub's public exit or the token's finish of an unshield,
+	// which spend a public balance or notes no S1 covers. The selectors come from the written signatures, not the bundled
+	// artifacts, so artifacts that still declare these functions fail it too.
+	it("refuses an ordinary send whose proof enqueues a public exit or an unshield's finish", async () => {
+		const h = await sendHarness()
+		const retired = async (to: AztecAddress, signature: string, args: number) =>
+			publicCall(to, [(await FunctionSelector.fromSignature(signature)).toField(), ...Array.from({ length: args }, () => new Fr(1))])
+		const calls = [
+			await retired(h.hub, "exit_public((Field),(Field),u128)", 3),
+			await retired(h.token, "finish_unshield((Field),u128,Field)", 3),
+			await retired(h.token, "finish_unshield_public_notes((Field),u128)", 2),
+		]
+		for (const call of calls) {
+			h.prover.prove = async () => provenTx({ enqueued: [call] })
+			refused(h, await h.send(await h.ordinary()), "SPEND_SEND_REFUSED")
+		}
 	})
 
 	it("maps a sealed send's other failures by whether the node was called, never by their words, and drops the entry", async () => {
 		const h = await sendHarness()
 		const cases: [Step, string, string][] = [
 			["simulate", "SPEND_SEND_UNCERTAIN", "SPEND_SEND_REFUSED"],
-			["prove", "SPEND_EXIT_UNSUPPORTED", "SPEND_SEND_REFUSED"],
+			["prove", "SPEND_WALLET_STUCK", "SPEND_SEND_REFUSED"],
 			["transport", "SPEND_SEND_REFUSED", "SPEND_SEND_UNCERTAIN"],
 		]
 		for (const [step, words, code] of cases) {
@@ -1333,11 +1345,11 @@ describe("TestWallet's send-time check", () => {
 		internals.spend = { manifest: { chainId: 31337, pool: {}, bridge }, policy: true, l1: () => ({}) }
 		internals.sends = internals.spendSends()
 		const exit = new ExecutionPayload(
-			[await call(tokenBridgeHubArtifact, AztecAddress.fromStringUnsafe(w.core.hub), "exit_public")],
+			[await call(tokenBridgeHubArtifact, AztecAddress.fromStringUnsafe(w.core.hub), "exit_private")],
 			[],
 			[],
 		)
-		await expect(wallet.sendTx(exit, { from: w.owner.address })).rejects.toThrow(/^SPEND_EXIT_UNSUPPORTED$/)
+		await expect(wallet.sendTx(exit, { from: w.owner.address })).rejects.toThrow(/^SPEND_SEND_REFUSED$/)
 		internals.spend.policy = false
 		expect(internals.spendSends()).toBeNull()
 	})

@@ -1,12 +1,12 @@
 import { describe, expect, test, vi } from "vitest"
 import type { AztecAddress } from "../stack-types"
-import { approveBirths, resetAllowList } from "./allow-list"
+import { postList, resetAllowList } from "./allow-list"
 import { fixtureAztec, fixtureReceipts } from "./aztec"
 import { ACCOUNTS, LABELS } from "./seed"
 import { createWorld } from "./world"
 
 describe("the fixture Aztec port", () => {
-	test.each(["transferPrivate", "unshield", "exitPrivate"] as const)(
+	test.each(["transferPrivate", "exitPrivate"] as const)(
 		"%s refuses before the handoff what one transaction cannot spend, as the stack port does",
 		async (op) => {
 			const w = createWorld({ chainId: 31337, storage: null })
@@ -20,18 +20,7 @@ describe("the fixture Aztec port", () => {
 		},
 	)
 
-	test("the public withdraw refuses before the handoff what the public balance no longer covers, as the stack port does", async () => {
-		const aztec = fixtureAztec(createWorld({ chainId: 31337, storage: null }))
-		const owner = ACCOUNTS.aztec
-		const handoff = vi.fn()
-		const amount = (await aztec.publicBalance(owner)) + 1n
-		await expect(aztec.exitPublic(owner, { payee: ACCOUNTS.sender, amount }, { epoch: 0, handoff })).rejects.toMatchObject({
-			code: "OVER_PUBLIC_BALANCE",
-		})
-		expect(handoff).not.toHaveBeenCalled()
-	})
-
-	test.each(["transferPrivate", "unshield", "exitPrivate"] as const)(
+	test.each(["transferPrivate", "exitPrivate"] as const)(
 		"%s refuses before the handoff a label the latest list leaves out, and a cleared list, as the stack port does",
 		async (op) => {
 			const w = createWorld({ chainId: 31337, storage: null })
@@ -89,14 +78,15 @@ describe("the fixture Aztec port", () => {
 
 	test("a reverted send's receipt is marked final only once the world's finalized tip reaches its block, as the node marks it; its view carries the block's timestamp, and a dropped send reads dropped", async () => {
 		const w = createWorld({ chainId: 31337, storage: null })
-		approveBirths(w)
+		postList(w)
 		const owner = ACCOUNTS.aztec
-		w.update((s) => void s.faults.fail.push({ op: "unshield", code: "REVERTED" }, { op: "unshield", code: "DROPPED" }))
-		const a = { to: owner, payee: owner, amount: 1n, label: LABELS.active }
+		w.update((s) => void s.faults.fail.push({ op: "exitPrivate", code: "REVERTED" }, { op: "exitPrivate", code: "DROPPED" }))
+		const a = { payee: ACCOUNTS.sender, amount: 1n, label: LABELS.active }
+		const on = { epoch: 0, handoff: () => {}, live: () => true }
 		w.update((s) => {
 			s.l1Block += 6 * 3
 		})
-		const sent = await fixtureAztec(w).unshield(owner, a, { epoch: 0, handoff: () => {} })
+		const sent = await fixtureAztec(w).exitPrivate(owner, a, on)
 		if (sent.status !== "reverted" || !sent.blockHash) throw new Error(`expected a revert with its block, got ${sent.status}`)
 		expect(sent.block).toBe(3)
 		const receipts = fixtureReceipts(w)
@@ -120,7 +110,7 @@ describe("the fixture Aztec port", () => {
 		})
 		const above = `0x${(6).toString(16).padStart(64, "0")}` as const
 		await expect(receipts.aztecRevertView(sent.txHash, above), "a block above the tip").resolves.toMatchObject({ blockTime: null })
-		const dropped = await fixtureAztec(w).unshield(owner, a, { epoch: 0, handoff: () => {} })
+		const dropped = await fixtureAztec(w).exitPrivate(owner, a, on)
 		await expect(receipts.aztec(dropped.txHash ?? "0x")).resolves.toEqual({ status: "dropped" })
 	})
 
@@ -165,61 +155,5 @@ describe("the fixture Aztec port", () => {
 			[LABELS.active, 10_000_000n],
 			[second, 10_500_000n],
 		])
-	})
-})
-
-describe("the fixture's public notes", () => {
-	const hooks = (handoff = vi.fn()) => ({ epoch: 0, handoff, live: () => true })
-
-	test("a shield and a payment land among the recipient's public notes, never its private labels, and the bot still admits their labels", async () => {
-		const w = createWorld({ chainId: 31337, storage: null })
-		const aztec = fixtureAztec(w)
-		const [me, other] = [ACCOUNTS.aztec, ACCOUNTS.aztec2]
-		const privateBefore = await aztec.balancesByLabel(other)
-		await aztec.shield(me, { to: other, amount: 4_000_000n }, hooks())
-		await aztec.openRequest(other, hooks())
-		const request = w.s.requests?.[0]
-		if (!request?.ephX) throw new Error("the opening kept no code")
-		const code = { commitment: request.commitment, key: request.key, ephX: request.ephX }
-		await aztec.payRequest(me, { code, amount: 3_000_000n }, hooks())
-		const born = await aztec.publicNotesByLabel(other)
-		expect(born.rows.map((r) => r.balance).sort()).toEqual([3_000_000n, 4_000_000n])
-		expect(born.rows.map((r) => r.label)).toContain(request.label)
-		expect(await aztec.balancesByLabel(other)).toEqual(privateBefore)
-		expect(w.s.allowList.pendingBirths).toEqual(expect.arrayContaining(born.rows.map((r) => r.label)))
-	})
-
-	test("no private spend can take a public note, even once the list admits its label", async () => {
-		const w = createWorld({ chainId: 31337, storage: null })
-		approveBirths(w)
-		const aztec = fixtureAztec(w)
-		const owner = ACCOUNTS.aztec
-		const handoff = vi.fn()
-		const at = { to: ACCOUNTS.aztec2, payee: ACCOUNTS.sender, amount: 1n, label: LABELS.shielded }
-		for (const op of ["transferPrivate", "unshield", "exitPrivate"] as const)
-			await expect(aztec[op](owner, at, hooks(handoff)), op).rejects.toMatchObject({ code: "OVER_NOTE_CAP" })
-		await expect(aztec.ragequit(owner, at, { ...hooks(handoff), live: () => true })).rejects.toMatchObject({ code: "NO_EXACT_CHUNKS" })
-		expect(handoff).not.toHaveBeenCalled()
-		expect(await aztec.publicNoteValues(owner, LABELS.shielded)).toEqual([12_500_000n])
-	})
-
-	test("their unshield moves the amount to the public balance and keeps the change under the label; a zero or uncovered amount sends nothing", async () => {
-		const w = createWorld({ chainId: 31337, storage: null })
-		const aztec = fixtureAztec(w)
-		const owner = ACCOUNTS.aztec
-		const handoff = vi.fn()
-		const unshield = (amount: bigint) => aztec.unshieldPublicNotes(owner, { amount, label: LABELS.shielded }, hooks(handoff))
-		await expect(unshield(0n)).rejects.toMatchObject({ code: "AMOUNT_INVALID" })
-		await expect(unshield(12_500_001n)).rejects.toMatchObject({ code: "OVER_NOTE_CAP" })
-		expect([handoff.mock.calls.length, w.s.sent.aztec]).toEqual([0, 0])
-		const pub = await aztec.publicBalance(owner)
-		await expect(unshield(10_000_000n)).resolves.toMatchObject({ status: "success" })
-		expect(await aztec.publicNoteValues(owner, LABELS.shielded)).toEqual([2_500_000n])
-		expect(await aztec.publicBalance(owner)).toBe(pub + 10_000_000n)
-		w.update((s) => void s.faults.fail.push({ op: "unshieldPublicNotes", code: "REVERTED" }))
-		await expect(unshield(2_500_000n)).resolves.toMatchObject({ status: "reverted" })
-		expect(await aztec.publicNoteValues(owner, LABELS.shielded)).toEqual([2_500_000n])
-		await expect(unshield(2_500_000n)).resolves.toMatchObject({ status: "success" })
-		expect((await aztec.publicNotesByLabel(owner)).rows).toEqual([])
 	})
 })

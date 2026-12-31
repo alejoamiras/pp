@@ -6,8 +6,7 @@ import type { PoolNoteView } from "../../data/stack-types"
 import { pageOffers } from "../../data/capabilities"
 import { AllowListError, BridgeFailure, messageOf, pageMessageOf } from "../../data/errors"
 import { LABELS } from "../../data/fixtures/seed"
-import { clickSignIn, connectAztec, labelRow, noteRow, publicNoteRow, renderApp, signIn } from "../../test-utils/app"
-import { PUBLIC_NOTES_LINE } from "./PublicNotes"
+import { clickSignIn, connectAztec, labelRow, noteRow, renderApp, signIn } from "../../test-utils/app"
 import { CHECKED_HUB } from "../../data/adapters/checked-hub"
 import { RECOVERY_PLAIN, RECOVERY_PLAIN_SPEND_WALLET } from "../../app/copy"
 
@@ -81,20 +80,19 @@ describe("home", () => {
 	test("a grant that leaves out part of the token's request says so, shows nothing an earlier grant read, and a full grant restores it", async () => {
 		const app = renderApp()
 		await connectAztec(app.user)
-		const pub = () => within(screen.getByTestId("public-row"))
-		await waitFor(() => pub().getByText("15"))
+		await screen.findAllByTestId("label-row")
 		screen.getByText(/USDC private/)
 		await app.user.click(screen.getByTestId("disconnect-button"))
 		app.control.declineNextGrant()
 		await connectAztec(app.user)
 		await screen.findByText(/did not allow everything this page asks for on the token contract/)
 		screen.getByText(/Nothing is lost: disconnect, connect again, and allow the whole request\./)
-		expect(pub().queryByText("15")).toBeNull()
+		expect(screen.queryAllByTestId("label-row")).toEqual([])
 		expect(screen.queryByText(/USDC private/)).toBeNull()
 		await app.user.click(screen.getByTestId("disconnect-button"))
 		await connectAztec(app.user)
-		await waitFor(() => pub().getByText("15"))
 		await screen.findAllByTestId("label-row")
+		screen.getByText(/USDC private/)
 	})
 
 	test("labels read up to the page's bound list what was read under a notice that the list is cut; a whole list has none", async () => {
@@ -116,20 +114,19 @@ describe("home", () => {
 		expect(screen.queryByText("Not every label is listed")).toBeNull()
 	})
 
-	test("ABSENT closes Send and Unshield with its reason, ragequit stays open, the list's age is chain time, and no age closes a label", async () => {
+	test("ABSENT closes Send and the withdrawal with its reason, ragequit stays open, the list's age is chain time, and no age closes a label", async () => {
 		const app = renderApp()
 		await connectAztec(app.user)
 		expect(await allowLine("Allow list #128")).toBe("Allow list #128 posted 4 min ago (chain time)")
-		// A bridged label dropped from the list; a shield not yet in it is no private label at all.
+		// A bridged label dropped from the list.
 		const row = labelRow(LABELS.revoked)
 		row.getByText("Not enabled yet")
 		expect(reasonOf(row.getByRole("button", { name: "Send from this label" }))).toBe(
-			"Send and Unshield open once the label is in the allow list",
+			"Send and Withdraw to Ethereum open once the label is in the allow list",
 		)
-		expect(isDisabled(row.getByRole("button", { name: "Unshield" }))).toBe(true)
+		expect(isDisabled(row.getByRole("button", { name: "Withdraw to Ethereum" }))).toBe(true)
 		expect(isDisabled(row.getByRole("button", { name: /Leave to Ethereum/ }))).toBe(false)
 		row.getByRole("button", { name: "Check again" })
-		expect(screen.queryAllByTestId("label-row").map((r) => r.dataset.label)).not.toContain(LABELS.shielded.toString())
 		expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name: "Send from this label" }))).toBe(false)
 
 		// No record ages out: half an hour of chain time later the same list still opens a spend.
@@ -137,27 +134,7 @@ describe("home", () => {
 		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
 		expect(await allowLine("Allow list #128")).toBe("Allow list #128 posted 34 min ago (chain time)")
 		labelRow(LABELS.active).getByText("Enabled")
-		expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name: "Unshield" }))).toBe(false)
-	})
-
-	test("a public note's row offers Unshield alone, never Send, Withdraw or ragequit, even once the list admits its label", async () => {
-		const app = renderApp()
-		await connectAztec(app.user)
-		const section = within(await screen.findByTestId("public-notes"))
-		section.getByText(PUBLIC_NOTES_LINE)
-		expect(section.getByText(/USDC in public notes$/).parentElement?.textContent).toMatch(/^12\.5\s*USDC in public notes$/)
-		const offered = () =>
-			publicNoteRow(LABELS.shielded)
-				.getAllByRole("button")
-				.map((b) => [b.textContent, isDisabled(b)])
-		expect(offered()).toEqual([["Unshield", false]])
-		act(() => app.control.approveBirths())
-		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
-		expect(await allowLine("Allow list #129")).toMatch(/^Allow list #129 posted/)
-		expect(offered()).toEqual([["Unshield", false]])
-		for (const name of [/Send/, /Withdraw/, /Leave to Ethereum/])
-			expect(publicNoteRow(LABELS.shielded).queryByRole("button", { name })).toBeNull()
-		expect(screen.queryAllByTestId("label-row").map((r) => r.dataset.label)).not.toContain(LABELS.shielded.toString())
+		expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name: "Withdraw to Ethereum" }))).toBe(false)
 	})
 
 	// Fails if a page that bundles no exit co-signer leaves a send open, says it moves funds, offers the pool deposit or
@@ -169,12 +146,10 @@ describe("home", () => {
 		await signIn(app.user)
 		await connectAztec(app.user)
 		await waitFor(() => labelRow(LABELS.active).getByText("Enabled"))
-		await waitFor(() => screen.getByTestId("public-row"))
 		// Every button but the page's navigation and its reads, so a send this list does not name is checked too.
 		const open = ["Balances", "Exits", "Details", "Refresh", "Copy address", "Disconnect", "Sign out"]
 		const sends = screen.getAllByRole("button").filter((b) => !open.includes(b.textContent ?? ""))
-		const names = ["Bridge to Aztec", "Withdraw to Ethereum", "Leave to Ethereum (ragequit)", "Send", "Send from this label"]
-		const shown = [...names, "Unshield", "Shield", "Request a payment", "Pay a request"]
+		const shown = ["Bridge to Aztec", "Withdraw to Ethereum", "Leave to Ethereum (ragequit)", "Send", "Send from this label"]
 		expect(shown.filter((name) => !sends.some((b) => b.textContent?.startsWith(name)))).toEqual([])
 		for (const button of sends) {
 			expect(isDisabled(button), button.textContent ?? "").toBe(true)
@@ -196,20 +171,8 @@ describe("home", () => {
 		expect(isDisabled(send)).toBe(true)
 	})
 
-	// Fails if a page whose checked hub leaves no way into a public balance offers a payment request nothing on it can pay.
-	test("a checked hub's page closes Request a payment with its reason", async () => {
-		const app = renderApp({ build: { checkedHub: CHECKED_HUB } })
-		await connectAztec(app.user)
-		await waitFor(() => labelRow(LABELS.active).getByText("Enabled"))
-		const request = () => screen.getByRole("button", { name: "Request a payment" })
-		await waitFor(() => expect(isDisabled(request())).toBe(true))
-		expect(reasonOf(request())).toBe(messageOf("REQUESTS_UNPAYABLE"))
-		expect(reasonOf(request())).toMatch(/public balance/)
-	})
-
-	// Fails if a checked hub's page, which refuses Unshield, promises Unshield in its legend or a label row, or names Send
-	// or the withdrawal other than where its wallet seals them: only claims that publish an S1 let such a page's private
-	// spends out.
+	// Fails if a checked hub's page names Send or the withdrawal in its legend or a label row other than where its wallet
+	// seals them: only claims that publish an S1 let such a page's private spends out.
 	test.each([
 		{ build: "whose wallet seals Send and the withdrawal", b: { checkedHub: CHECKED_HUB, claimS1: true as const }, send: true },
 		{ build: "whose claims publish no S1", b: { checkedHub: CHECKED_HUB }, send: false },
@@ -220,22 +183,20 @@ describe("home", () => {
 		const legend = screen.getByRole("region", { name: "Label states" }).textContent
 		expect(/Send and Withdraw to Ethereum work\./.test(legend ?? "")).toBe(send)
 		expect(/\bSend\b|Withdraw to Ethereum/.test(legend ?? "")).toBe(send)
-		expect(legend).not.toMatch(/Unshield/)
-		for (const row of screen.getAllByTestId("label-row")) expect(row.textContent).not.toMatch(/Send and Unshield (work|open|wait)/)
+		const rows = screen.getAllByTestId("label-row").map((row) => row.textContent ?? "")
+		expect(rows.some((row) => /Send and Withdraw to Ethereum (work|open|wait)/.test(row))).toBe(send)
 		// A fresh read of a label not yet in would open nothing where neither spend is offered.
 		expect(labelRow(LABELS.revoked).queryByRole("button", { name: "Check again" }) !== null).toBe(send)
 	})
 
 	// Fails if a page that offers exits loses its words for leaving, ragequit or a withdrawal; a checked hub that refuses
 	// the withdrawals still offers the ragequit, and with it the way back to Ethereum the header and the recovery
-	// sentence promise, and where its wallet seals the label's withdrawal, that withdrawal's words too, never the public
-	// balance's.
+	// sentence promise, and where its wallet seals the label's withdrawal, that withdrawal's words too.
 	test.each([
-		{ build: "exits", b: {}, exits: true, privateExits: true, ragequit: true, recovery: RECOVERY_PLAIN },
+		{ build: "exits", b: {}, privateExits: true, ragequit: true, recovery: RECOVERY_PLAIN },
 		{
 			build: "a checked hub that refuses the withdrawals",
 			b: { checkedHub: CHECKED_HUB },
-			exits: false,
 			privateExits: false,
 			ragequit: true,
 			recovery: RECOVERY_PLAIN,
@@ -243,12 +204,11 @@ describe("home", () => {
 		{
 			build: "a checked hub whose wallet seals the label's withdrawal",
 			b: { checkedHub: CHECKED_HUB, claimS1: true as const },
-			exits: false,
 			privateExits: true,
 			ragequit: true,
 			recovery: RECOVERY_PLAIN_SPEND_WALLET,
 		},
-	])("a page with $build describes leaving only where it offers it", async ({ b, exits, privateExits, ragequit, recovery }) => {
+	])("a page with $build describes leaving only where it offers it", async ({ b, privateExits, ragequit, recovery }) => {
 		const app = renderApp({ build: b })
 		const page = () => document.body.textContent ?? ""
 		screen.getByText(
@@ -259,38 +219,8 @@ describe("home", () => {
 		screen.getByText(recovery)
 		await connectAztec(app.user)
 		await waitFor(() => labelRow(LABELS.active).getByText("Enabled"))
-		await waitFor(() => screen.getByTestId("public-row"))
-		await waitFor(() => screen.getByText(/^Usable on Aztec/))
-		const leaving = [
-			[/Withdraw to Ethereum does not show the label/, privateExits],
-			[/Withdrawing from here shows no label/, exits],
-			[/protected exit to Ethereum/, privateExits],
-		] as const
-		for (const [words, shown] of leaving) expect(words.test(page()), String(words)).toBe(shown)
+		expect(/Withdraw to Ethereum does not show the label/.test(page())).toBe(privateExits)
 		expect(/Ragequit is public/.test(page())).toBe(ragequit)
-		const shield = () => within(screen.getByTestId("public-row")).getByRole<HTMLButtonElement>("button", { name: "Shield" })
-		await waitFor(() => expect(shield().disabled).toBe(false))
-		await app.user.click(shield())
-		const dialog = await screen.findByTestId("action-dialog")
-		expect(/protected exit to Ethereum/.test(dialog.textContent ?? "")).toBe(privateExits)
-	})
-
-	// Fails if a page that refuses opening a payment request says, when the wallet can't list request codes, that the
-	// user can still open one.
-	test.each([
-		{ build: "exits", b: {}, opens: true },
-		{ build: "a checked hub", b: { checkedHub: CHECKED_HUB }, opens: false },
-	])("on a page with $build, codes the wallet can't list say requests can still be opened: $opens", async ({ b, opens }) => {
-		const app = renderApp({
-			build: b,
-			patch: (s) => ({
-				...s,
-				aztec: { ...s.aztec, requestCodes: async () => Promise.reject(new BridgeFailure("EVENTS_UNREADABLE")) },
-			}),
-		})
-		await connectAztec(app.user)
-		const unreadable = await screen.findByTestId("requests-unreadable")
-		expect(/open/.test(unreadable.textContent ?? "")).toBe(opens)
 	})
 
 	test("a reset list reads as being reset and closes every spend with no Check again; Refresh after the next post opens them", async () => {
@@ -303,14 +233,14 @@ describe("home", () => {
 		await waitFor(() => labelRow(LABELS.active).getByText("Allow list being reset"))
 		const active = labelRow(LABELS.active)
 		for (const name of ["Send from this label", "Withdraw to Ethereum"])
-			expect(reasonOf(active.getByRole("button", { name }))).toBe("Send and Unshield wait for the next allow-list post")
+			expect(reasonOf(active.getByRole("button", { name }))).toBe("Send and Withdraw to Ethereum wait for the next allow-list post")
 		expect(isDisabled(active.getByRole("button", { name: /Leave to Ethereum/ }))).toBe(false)
 		expect(active.queryByRole("button", { name: "Check again" })).toBeNull()
 		await app.user.click(screen.getByRole("button", { name: "Details" }))
 		within(await screen.findByRole("dialog")).getByText("Not now: the list is being reset; wait for its next post")
 		await app.user.keyboard("{Escape}")
 
-		act(() => app.control.approveBirths())
+		act(() => app.control.postList())
 		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
 		expect(await allowLine("Allow list #130")).toBe("Allow list #130 posted just now (chain time)")
 		await waitFor(() => labelRow(LABELS.active).getByText("Enabled"))
@@ -335,7 +265,7 @@ describe("home", () => {
 		held = true
 		await app.user.click(screen.getByRole("button", { name: "Refresh" }))
 		await waitFor(() => labelRow(LABELS.active).getByText("Allow list does not match the chain"))
-		for (const name of ["Send from this label", "Unshield", "Withdraw to Ethereum"])
+		for (const name of ["Send from this label", "Withdraw to Ethereum"])
 			expect(isDisabled(labelRow(LABELS.active).getByRole("button", { name }))).toBe(true)
 	})
 
@@ -399,7 +329,8 @@ describe("home", () => {
 			await waitFor(() => labelRow(LABELS.active).getByText(text))
 			const row = labelRow(LABELS.active)
 			row.getByText(messageOf(code), { exact: false })
-			for (const name of ["Send from this label", "Unshield"]) expect(isDisabled(row.getByRole("button", { name }))).toBe(true)
+			for (const name of ["Send from this label", "Withdraw to Ethereum"])
+				expect(isDisabled(row.getByRole("button", { name }))).toBe(true)
 			expect(isDisabled(row.getByRole("button", { name: /Leave to Ethereum/ }))).toBe(false)
 			expect(row.queryByRole("button", { name: "Check again" }) !== null).toBe(again)
 			expect(row.queryByText("Trying again shortly") !== null).toBe(retried)

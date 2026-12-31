@@ -21,7 +21,6 @@ describe("a spend across labels over a cut list", () => {
 	test.each([
 		["Send", "send"],
 		["Withdraw to Ethereum", "withdrawal"],
-		["Unshield", "unshield"],
 	])("%s says only the labels read so far pay in this %s, and Show more in it reads on until that goes", async (name, noun) => {
 		const app = renderApp({
 			store: seededStore((s) => {

@@ -7,20 +7,20 @@ use crate::{
     note::LabelledNote,
     outputs::{DOM_SEP__PP_OUTPUT_RANDOMNESS, OUTPUT_MSG_TYPE_ID},
     test::{
-        paths::{BIRTH_ROOT, POOL_PATHS, POOL_ROOT},
-        utils::{
-            balance, DECIMALS, L, mint, NAME, post_now, public_note_balance, SEED, setup, Setup, store_seed, SYMBOL,
-            unshield,
-        },
+        utils::{balance, DECIMALS, L, mint, NAME, SEED, setup, Setup, store_seed, SYMBOL},
     },
     validity::{VALIDITY_ANCHOR_CAPSULE, VALIDITY_PAYLOAD_CAPSULE},
 };
 use asp_registry::label_check::SPEND_WINDOW;
 use aztec::{
-    messages::processing::ResolvedTx,
+    messages::{
+        encryption::{aes128::AES128, message_encryption::MessageEncryption},
+        logs::note::{encode_private_note_message, encode_private_note_message_with_msg_type_id},
+        processing::{offchain::{MAX_OFFCHAIN_MESSAGES_PER_RECEIVE_CALL, OffchainMessage}, ResolvedTx},
+    },
     note::note_interface::{NoteHash, NoteType},
     ephemeral::EphemeralArray,
-    oracle::{capsules, message_processing::get_tx_effects},
+    oracle::{capsules, message_processing::get_tx_effects, notes::notify_created_note},
     protocol::{
         abis::block_header::BlockHeader,
         address::{AztecAddress, EthAddress},
@@ -408,16 +408,62 @@ unconstrained fn discovery_under_a_linked_hub_takes_ragequit_and_claims_outputs_
     assert_eq(balance(s, s.user), 30);
 }
 
-/// A link leaves public notes alone: their messages are standard note messages, which the handler never sees.
+/// A transaction of the token's own that writes `note` to `s.user` in `private_balances`, as an output's note is
+/// written; returns the transaction's hash.
+unconstrained fn land_note(s: Setup, note: LabelledNote, randomness: Field) -> Field {
+    let owner = s.user;
+    let slot = LabelledToken::storage_layout().private_balances.slot;
+    s.env.private_context_at(s.token, |context| {
+        let hash = note.compute_note_hash(owner, slot, randomness);
+        let counter = context.get_side_effect_counter();
+        notify_created_note(owner, slot, randomness, LabelledNote::get_id(), note.pack(), hash, counter);
+        context.push_note_hash(hash);
+    });
+    get_last_tx_effects().tx_hash
+}
+
+/// Hands `s.user`'s wallet `plaintext`, encrypted to it as the token's, as an offchain message of `tx_hash`.
+unconstrained fn receive<let N: u32>(s: Setup, tx_hash: Field, plaintext: [Field; N]) {
+    let (owner, token) = (s.user, s.token);
+    let ciphertext = s.env.private_context(|_| AES128::encrypt(plaintext, owner, token));
+    let mut batch: BoundedVec<OffchainMessage, MAX_OFFCHAIN_MESSAGES_PER_RECEIVE_CALL> = BoundedVec::new();
+    batch.push(
+        OffchainMessage {
+            ciphertext: BoundedVec::from_array(ciphertext),
+            recipient: owner,
+            tx_hash: Option::some(tx_hash),
+            anchor_block_timestamp: s.env.last_block_timestamp(),
+        },
+    );
+    s.env.execute_utility(LabelledToken::at(token).offchain_receive(batch));
+}
+
+/// A standard note message names the token's slot, its note type and a note its transaction holds, and stores nothing;
+/// the same note as an output message is stored. Onchain and offchain messages reach the same message processing.
 #[test]
-unconstrained fn discovery_under_a_linked_hub_still_stores_public_notes() {
+unconstrained fn discovery_stores_nothing_from_a_standard_note_message() {
     let s = setup();
-    mint_under_s1(s, recipient(), portal(), true);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
-    unshield(s, s.user, 10, L, POOL_PATHS[0]);
-    s.env.call_private(s.user, LabelledToken::at(s.token).shield(s.user, 8));
-    assert_eq(public_note_balance(s, s.user), 8);
+    let slot = LabelledToken::storage_layout().private_balances.slot;
+    let note = LabelledNote { label: L, value: 5 };
+    let tx = land_note(s, note, 0x51);
+    receive(s, tx, encode_private_note_message(note, s.user, slot, 0x51));
     assert_eq(balance(s, s.user), 0);
+    let tx = land_note(s, note, 0x52);
+    receive(s, tx, encode_private_note_message_with_msg_type_id(OUTPUT_MSG_TYPE_ID, note, s.user, slot, 0x52));
+    assert_eq(balance(s, s.user), 5);
+}
+
+/// A partial note's completion reaches only sync's compute functions, and each returns none for a `LabelledNote` in
+/// `private_balances`, which the generated ones would store. Checked directly: TXE drops a test's public logs, and only
+/// a token function could emit a completion at the token's address.
+#[test]
+unconstrained fn discovery_compute_functions_return_none_for_a_balance_note() {
+    let (owner, token) = (AztecAddress::from_field(0x0a), AztecAddress::from_field(0x0b));
+    let packed = BoundedVec::from_array(LabelledNote { label: L, value: 5 }.pack());
+    let (slot, id) = (LabelledToken::storage_layout().private_balances.slot, LabelledNote::get_id());
+    assert(LabelledToken::_compute_note_hash(packed, owner, slot, id, token, 0x53).is_none());
+    assert(LabelledToken::_compute_note_nullifier(0x1, packed, owner, slot, id, token, 0x53).is_none());
+    assert(LabelledToken::_compute_note_hash_and_nullifier(packed, owner, slot, id, token, 0x53, 0x2).is_none());
 }
 
 /// A token whose minter is a stub that holds nothing: no TEE registry, no recipient, no portal.

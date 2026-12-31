@@ -26,7 +26,6 @@ import type { CheckedHubPolicy } from "./capabilities"
 import type { PagesRead } from "./paging"
 import type { AllowListCode, UiCode } from "./errors"
 import type { ReceiptId } from "./receipt"
-import type { OpenedRequest, RequestCode } from "./request-code"
 import type { LabelSend } from "./send-plan"
 import type { AztecConnection, ConfirmEmoji, WalletOption } from "./wallet/types"
 
@@ -430,7 +429,6 @@ export interface AztecPort {
 	balancesByLabel(owner: AztecAddress, read?: PagesRead): Promise<LabelBalances>
 	/** Note values, largest first. */
 	notesByLabel(owner: AztecAddress, label: bigint): Promise<bigint[]>
-	publicBalance(owner: AztecAddress): Promise<bigint>
 	/**
 	 * A checked spend: its label path comes from the allow list right before it is sent.
 	 * @throws `OVER_NOTE_CAP` before the handoff when one transaction cannot spend `amount` from the
@@ -449,34 +447,11 @@ export interface AztecPort {
 	 *   `OVER_TX_LIMIT` when the parts break the nullifier rule (`fitsOneTx`); otherwise as `transferPrivate`
 	 */
 	transferBatch(from: AztecAddress, a: { to: AztecAddress; sends: readonly LabelSend[] }, on: IntentHooks): Promise<Sent>
-	/** A checked spend, as `transferPrivate`. */
-	unshield(from: AztecAddress, a: { amount: bigint; label: bigint }, on: AztecSendHooks): Promise<Sent>
-	/**
-	 * `unshield` from up to `MAX_EXIT_LABELS_PER_TX` labels in one transaction, behind one sponsored payment, in the
-	 * calls `inPairs` groups (two labels to an `unshield_pair`, any other to `unshield`), every label's path from one
-	 * record, and each label paying once. Each call credits its parts' total to the public balance, under `from`.
-	 * @throws before anything is read, RangeError as `checkedBatch` with that bound; before the handoff, from each
-	 *   label's notes read after the check, `OVER_NOTE_CAP` when a label cannot pay its part; otherwise as `unshield`
-	 */
-	unshieldBatch(from: AztecAddress, a: { sends: readonly LabelSend[] }, on: AztecSendHooks): Promise<Sent>
-	/**
-	 * Public balance into a public note for `to` under a fresh birth label (`publicNotesByLabel`); it spends no label,
-	 * so no path is read. The label, the public debit and the announcement name `from`; only the note goes to `to`.
-	 * @throws before the handoff, `RECIPIENT_INVALID` for a `to` off the curve, `OVER_PUBLIC_BALANCE`
-	 *   when the public balance, read again, is below `amount`, and `INTAKE_PAUSED` when the registry's
-	 *   birth intake reads zero
-	 */
-	shield(from: AztecAddress, a: { to: AztecAddress; amount: bigint }, on: AztecSendHooks): Promise<Sent>
 	/**
 	 * Re-derives the one exact chunk (at most 8 largest notes) equal to `amount` from the notes as they
 	 * are right before sending, else refuses with `NO_EXACT_CHUNKS`.
 	 */
 	ragequit(from: AztecAddress, a: { payee: Address; label: bigint; amount: bigint }, on: RagequitHooks): Promise<Sent>
-	/**
-	 * The hub's `exit_public` of `amount` of the public balance to `payee`.
-	 * @throws `OVER_PUBLIC_BALANCE` before the handoff when the public balance, read again, is below `amount`
-	 */
-	exitPublic(from: AztecAddress, a: { payee: Address; amount: bigint }, on: AztecSendHooks): Promise<Sent>
 	/**
 	 * The hub's `exit_private` of `amount` of the label to `payee`, a checked spend whose public calls
 	 * name no Aztec account. Reverts whole if the registry dropped the root before its public step. Where claims
@@ -495,43 +470,6 @@ export interface AztecPort {
 	 *   `OVER_NOTE_CAP` when a label cannot pay its part; otherwise as `exitPrivate`
 	 */
 	exitPrivateBatch(from: AztecAddress, a: { payee: Address; sends: readonly LabelSend[] }, on: IntentHooks): Promise<Sent>
-	/**
-	 * Opens a payment request to `from` under a fresh birth label. The send's answer carries only its hash:
-	 * the code comes back to `from`'s wallet as a private event, which `requestCodes` reads.
-	 * @throws `INTAKE_PAUSED` before the handoff when the registry's birth intake reads zero
-	 */
-	openRequest(from: AztecAddress, on: AztecSendHooks): Promise<Sent>
-	/**
-	 * Pays `amount` of `from`'s public balance into the request `code` names; `from` and the amount are public.
-	 * @throws before the handoff, RangeError for a code part outside the field, which a parsed code never
-	 *   has, `PAYMENT_AMOUNT_INVALID` for an amount outside 1 to 2^128 - 1,
-	 *   `OVER_PUBLIC_BALANCE` when the public balance, read again, is below `amount`, `REQUEST_PAID` when
-	 *   the chain already shows its payment, `PAYMENT_PAUSED` when the registry's birth intake reads zero
-	 *   (read first, or met in the dry run), `REQUEST_STALE` when the dry run's public step finds the intake
-	 *   changed since its anchor and not read as zero now, and `REQUEST_UNKNOWN` when the token's dry run finds no
-	 *   opening of it under the intake at its anchor: not landed yet, mistyped, or sealed to an earlier intake
-	 */
-	payRequest(from: AztecAddress, a: { code: RequestCode; amount: bigint }, on: AztecSendHooks): Promise<Sent>
-	/**
-	 * Every request whose code `owner`'s wallet holds, each with the send that opened it; entries the wallet
-	 * answers malformed are dropped.
-	 * @throws `EVENTS_UNREADABLE` when the wallet answers in a shape aztec.js refuses
-	 */
-	requestCodes(owner: AztecAddress): Promise<OpenedRequest[]>
-	/**
-	 * Shield births and paid requests, by label. No protected spend selects these notes, so they never show in
-	 * `balancesByLabel`; their one way out is `unshieldPublicNotes`.
-	 */
-	publicNotesByLabel(owner: AztecAddress, read?: PagesRead): Promise<LabelBalances>
-	/** A label's public note values, largest first. */
-	publicNoteValues(owner: AztecAddress, label: bigint): Promise<bigint[]>
-	/**
-	 * Moves `amount` of the label's public notes to the public balance, under `from`; the change stays a public note of
-	 * the label. No label check applies, so no path is read.
-	 * @throws before the handoff, `AMOUNT_INVALID` for an amount of zero or less, and `OVER_NOTE_CAP` when the label's
-	 *   8 largest public notes, read again, cannot cover `amount`
-	 */
-	unshieldPublicNotes(from: AztecAddress, a: { amount: bigint; label: bigint }, on: AztecSendHooks): Promise<Sent>
 }
 
 /** Identical exits in one transaction differ only by their message index. */
@@ -723,12 +661,6 @@ export interface RevertView {
 	slotSeconds: number
 }
 
-/**
- * A request's payment as the token logged it, with the amount it paid and whether its block is final, or none yet,
- * or not known yet because the read stopped at its limit and goes on at the next one.
- */
-export type RequestStatus = { status: "paid"; amount: bigint; final: boolean } | { status: "waiting" } | { status: "checking" }
-
 export interface ReceiptPort {
 	/** @throws on a failed read, which tells the page nothing */
 	aztec(txHash: Hex): Promise<AztecReceipt>
@@ -740,22 +672,6 @@ export interface ReceiptPort {
 	 * @throws on a failed read or an answer missing any part
 	 */
 	aztecRevertView(txHash: Hex, blockHash?: Hex): Promise<RevertView>
-	/**
-	 * Whether the token has logged a payment of request `commitment`, a request the account's listing
-	 * holds, the amount that payment logged, and whether its block is at or below the finalized tip of
-	 * the same read. The node is asked for every payment the token logged from the start of the 1,024-block
-	 * window that holds the account's earliest listed opening or, for an opening listed before it was
-	 * final, one block past the lowest finalized tip read before a listing of it at that block, never
-	 * for this one; the reads of finalized blocks are not repeated for the same requests, and each read
-	 * stops after 500 pages, answering `checking` when it got further than the last one.
-	 * @throws on a failed read, an inconclusive one, or a commitment no listing holds
-	 */
-	requestStatus(commitment: bigint): Promise<RequestStatus>
-	/**
-	 * Drops every listing and scan `requestStatus` keeps, as Forget this device does. A listing or scan under way, or
-	 * asked for before and started after, keeps nothing; a status asked for afterwards needs a listing again.
-	 */
-	forgetRequestStatuses(): void
 }
 
 /** Waits that are not chain time (the prove deadline, the preflight's age), injected so tests run them virtually. */
@@ -766,8 +682,8 @@ export interface Timer {
 	sleep(ms: number, signal?: AbortSignal): Promise<boolean>
 }
 
-/** Which functions a deployment has: the labelled token's stages A to C, then the hub's public exit (2d) and its private exit (2e). */
-export type Stage = "2a" | "2b" | "2c" | "2d" | "2e"
+/** Which functions a deployment has: the labelled token's stages A and B, then the hub's private exit (2e). */
+export type Stage = "2a" | "2b" | "2e"
 
 export interface Deployment {
 	/** `chainId:portal:hub`, lower case. */

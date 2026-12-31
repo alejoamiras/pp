@@ -149,29 +149,13 @@ const BB_JS = /[\\/]@aztec-foundation[\\/]bb\.js[\\/]/
 /** Starts Barretenberg in a top-level await on import, and keeps a failed start until the page reloads. */
 const CRYPTO_SYNC = /[\\/]@aztec-labs[\\/]foundation[\\/]dest[\\/]crypto[\\/]sync[\\/]/
 /** bridge-spec's entry points that run on Barretenberg; its root runs on none and ships with the page. */
-const SPEC_ON_BARRETENBERG = /[\\/](packages|@pp)[\\/]bridge-spec[\\/]src[\\/](note-commitment|birth|claim-secret|aztec[\\/][\w-]+)\.ts$/
-
-/** Each module's static imports, as the bundler's module info lists them; dynamic imports are not edges. */
-export type StaticImports = ReadonlyMap<string, readonly string[]>
-
-function staticGraph(imports: StaticImports, from: string): Set<string> {
-	const seen = new Set<string>()
-	const queue = [from]
-	for (let id = queue.pop(); id !== undefined; id = queue.pop()) {
-		if (seen.has(id)) continue
-		seen.add(id)
-		queue.push(...(imports.get(id) ?? []))
-	}
-	return seen
-}
+const SPEC_ON_BARRETENBERG = /[\\/](packages|@pp)[\\/]bridge-spec[\\/]src[\\/](note-commitment|claim-secret|aztec[\\/][\w-]+)\.ts$/
 
 /**
  * Barretenberg a page loads before it needs it: bb.js, `crypto/sync` or a bridge-spec entry point that
- * runs on Barretenberg in a chunk the page loads at start, and `crypto/sync` anywhere in the request
- * adapter's static imports, where its top-level await would hold every request read on Barretenberg's
- * start. A request adapter missing from the graph is reported too, so a rename cannot pass unchecked.
+ * runs on Barretenberg in a chunk the page loads at start.
  */
-export function barretenbergLeaks(chunks: readonly ChunkView[], imports: StaticImports, requestAdapter: string): string[] {
+export function barretenbergLeaks(chunks: readonly ChunkView[]): string[] {
 	const atLoad = (id: string) => BB_JS.test(id) || CRYPTO_SYNC.test(id) || SPEC_ON_BARRETENBERG.test(id)
 	const initial = initialChunks(chunks)
 	const leaks: string[] = []
@@ -179,13 +163,6 @@ export function barretenbergLeaks(chunks: readonly ChunkView[], imports: StaticI
 		if (!initial.has(c.fileName)) continue
 		for (const id of c.moduleIds) if (atLoad(located(id))) leaks.push(`${c.fileName} holds ${id}`)
 	}
-	// A query spelling (`?raw`) names the adapter's file without its imports: every spelling is walked, and only the
-	// plain one shows the adapter is in the graph.
-	const adapters = [...imports.keys()].filter((id) => located(id) === requestAdapter)
-	if (!adapters.some((id) => fileOf(id) === bare(id))) return [...leaks, `${requestAdapter} is not in the module graph`]
-	for (const adapter of adapters)
-		for (const id of staticGraph(imports, adapter))
-			if (CRYPTO_SYNC.test(located(id))) leaks.push(`${requestAdapter} imports ${id} statically`)
 	return leaks
 }
 
@@ -218,7 +195,6 @@ export function stackBuildGuard(appRoot: string): { page: Plugin; worker: () => 
 	const app = realPath(appRoot)
 	const fixturesDir = realPath(join(app, "src", "data", "fixtures"))
 	const sessionEntry = join(app, "src", "data", "adapters", "session.ts")
-	const requestAdapter = join(app, "src", "data", "adapters", "requests.ts")
 	const derivation = join(app, "src", "build", "sponsored-fpc.ts")
 	const inlined = inlineForms([...(existsSync(fixturesDir) ? packageFiles(fixturesDir) : []), derivation].filter(existsSync))
 	const codeLeaks = (ids: string[], copies: string[], chunks: readonly ChunkView[], files: BundleFile[]) => [
@@ -252,7 +228,6 @@ export function stackBuildGuard(appRoot: string): { page: Plugin; worker: () => 
 	let root = ""
 	let outDir = ""
 	let ids: string[] = []
-	let imports: StaticImports = new Map()
 	let chunks: ChunkView[] = []
 	const page: Plugin = {
 		name: "pp:stack-build-guard",
@@ -264,7 +239,6 @@ export function stackBuildGuard(appRoot: string): { page: Plugin; worker: () => 
 		},
 		generateBundle(_options, bundle) {
 			ids = [...this.getModuleIds()]
-			imports = new Map(ids.map((id) => [id, this.getModuleInfo(id)?.importedIds ?? []]))
 			chunks = chunkViews(bundle)
 		},
 		writeBundle(options, bundle) {
@@ -272,11 +246,11 @@ export function stackBuildGuard(appRoot: string): { page: Plugin; worker: () => 
 			const files = readOutput(options.dir ?? outDir)
 			const leaks = codeLeaks(ids, copiedFiles(bundle, root), chunks, files)
 			if (leaks.length > 0) this.error(`stack build ships fixture or build-time-only code:\n  ${leaks.join("\n  ")}`)
-			const early = barretenbergLeaks(chunks, imports, requestAdapter)
+			const early = barretenbergLeaks(chunks)
 			if (early.length > 0) this.error(`stack build loads Barretenberg before it is needed:\n  ${early.join("\n  ")}`)
 			const workers = Object.values(bundle).filter((f) => f.type === "asset" && checked.chunks.has(f.fileName)).length
 			logger?.info(
-				`${GUARD_PASSED}: ${ids.length} modules, ${chunks.length} chunks, ${workers} worker scripts, ${files.length} files, no fixture module, no ${FIXTURE_MARKER}, no build-only code outside the session chunk, no Barretenberg at load or in the request adapter's static imports`,
+				`${GUARD_PASSED}: ${ids.length} modules, ${chunks.length} chunks, ${workers} worker scripts, ${files.length} files, no fixture module, no ${FIXTURE_MARKER}, no build-only code outside the session chunk, no Barretenberg at load`,
 			)
 		},
 	}

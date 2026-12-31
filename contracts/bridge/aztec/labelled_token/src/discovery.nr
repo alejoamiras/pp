@@ -5,9 +5,9 @@
 //! its transaction publishes passes every `output_refusal` check against that link, and drops it otherwise. A later
 //! spend is held to the same checks, save that it proves its key's registration with a witness of its own while
 //! discovery needs the S1 to name that registration's index. Standard and partial note messages go through the
-//! contract's own compute functions, which store only a `PublicLabelledNote` in `public_notes`.
+//! contract's own compute functions, which store nothing.
 
-use crate::{LabelledToken, LabelledToken::Config, note::{LabelledNote, PublicLabelledNote}, outputs::OUTPUT_MSG_TYPE_ID};
+use crate::{LabelledToken, LabelledToken::Config, note::LabelledNote, outputs::OUTPUT_MSG_TYPE_ID};
 use asp_registry::label_check::SPEND_WINDOW;
 use aztec::{
     ephemeral::EphemeralArray,
@@ -142,52 +142,6 @@ unconstrained fn output_note_nullifier(
     _randomness: Field,
 ) -> Option<Field> {
     let note = output_note(packed_note, storage_slot, note_type_id);
-    if note.is_some() {
-        note.unwrap().compute_nullifier_unconstrained(owner, unique_note_hash)
-    } else {
-        Option::none()
-    }
-}
-
-/// The note a standard or partial message carries, if it is a `PublicLabelledNote` in `public_notes`: as for an output,
-/// the sender picks both fields, so a type-only gate would let a message place a note in `private_balances`.
-pub(crate) unconstrained fn public_note(
-    packed_note: BoundedVec<Field, MAX_NOTE_PACKED_LEN>,
-    storage_slot: Field,
-    note_type_id: Field,
-) -> Option<PublicLabelledNote> {
-    if (note_type_id == PublicLabelledNote::get_id())
-        & (storage_slot == LabelledToken::storage_layout().public_notes.slot)
-        & (packed_note.len() == <PublicLabelledNote as Packable>::N) {
-        Option::some(PublicLabelledNote::unpack(subarray(packed_note.storage(), 0)))
-    } else {
-        Option::none()
-    }
-}
-
-pub(crate) unconstrained fn public_note_hash(
-    packed_note: BoundedVec<Field, MAX_NOTE_PACKED_LEN>,
-    owner: AztecAddress,
-    storage_slot: Field,
-    note_type_id: Field,
-    _contract_address: AztecAddress,
-    randomness: Field,
-) -> Option<Field> {
-    public_note(packed_note, storage_slot, note_type_id).map(|note: PublicLabelledNote| {
-        note.compute_note_hash(owner, storage_slot, randomness)
-    })
-}
-
-pub(crate) unconstrained fn public_note_nullifier(
-    unique_note_hash: Field,
-    packed_note: BoundedVec<Field, MAX_NOTE_PACKED_LEN>,
-    owner: AztecAddress,
-    storage_slot: Field,
-    note_type_id: Field,
-    _contract_address: AztecAddress,
-    _randomness: Field,
-) -> Option<Field> {
-    let note = public_note(packed_note, storage_slot, note_type_id);
     if note.is_some() {
         note.unwrap().compute_nullifier_unconstrained(owner, unique_note_hash)
     } else {

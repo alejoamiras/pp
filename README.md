@@ -7,7 +7,7 @@ its tests and CI gates. The pool processor, labelled notes and the web app build
 | Path | What it is |
 |---|---|
 | [`contracts/bridge/evm`](contracts/bridge/evm/README.md) | L1 contracts (Foundry): `PortalFactory` and the per-token portal clones that hold deposits and pay exits. |
-| [`contracts/bridge/aztec`](contracts/bridge/aztec/README.md) | L2 contracts (Noir): `TokenBridgeHub` and the `LabelledToken` it derives per ERC-20, which it mints on a claim from a pool withdrawal and burns on a ragequit or a public exit. |
+| [`contracts/bridge/aztec`](contracts/bridge/aztec/README.md) | L2 contracts (Noir): `TokenBridgeHub` and the `LabelledToken` it derives per ERC-20, which it mints on a claim from a pool withdrawal and burns on a ragequit or a private exit. |
 | [`packages/bridge-core`](packages/bridge-core/README.md) | Bridge logic over viem and aztec.js, and the local network its integration tests run on. |
 | [`packages/e2e-kit`](packages/e2e-kit/README.md) | Playwright kit for the web app: a test wallet, an injected Ethereum wallet, an egress fence. |
 | [`packages/local-stack`](packages/local-stack/README.md) | `bun run demo`: one anvil carrying the Aztec local network and the pool, booted and torn down as one stack. |
@@ -52,7 +52,7 @@ trusts keeps them private. On a local stack, that endpoint is the stack's own an
 
 On a build whose deployment names an enclave signer, the page asks the signer's front for the enclave's key
 (`getAttestation`) before an Ethereum entry, at the recipient check and again right before the send; before each
-claim, which the page seals, and each private send or ragequit, which the wallet seals; before each collect; and on
+claim, which the page seals, and each private send, private withdrawal or ragequit, which the wallet seals; before each collect; and on
 Check again and its own re-checks of a front it found unreachable. For every request, the host in front of the
 enclave sees the browser's network address and headers, the page's origin among them, the time and order of the
 request, and how long its answer took. Attestation and settle requests and their answers travel in plaintext, and a
@@ -61,7 +61,7 @@ settle request names the exit's Aztec transaction. Of a sealed validity request 
 inside. A refusal given outside the seal, by the front or the enclave, travels in plaintext with its code.
 
 From these it can relate one visitor's requests to each other, and to public transactions close to them in time as
-candidates: an entry on Ethereum, a claim, send or ragequit on Aztec, a collect. The check before an entry asks the
+candidates: an entry on Ethereum, a claim, send, private withdrawal or ragequit on Aztec, a collect. The check before an entry asks the
 front live on purpose: it stops a bridge while the front is down, admits another page, or serves a key the pin does
 not hold. Today only the operator runs the front. Before a front serves the public, the check before an entry must
 come from background checks at a fixed interval.

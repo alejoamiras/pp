@@ -7,7 +7,7 @@
  */
 import { readFileSync } from "node:fs"
 
-/** The named cases each gate must run; a list only grows as its phases land. */
+/** The named cases each gate must run. */
 export const CASE_GROUPS = {
 	/**
 	 * Every case the bridge shards run, and the three that run at the unit layer (S6u, S7u, E1u). The shards leave out
@@ -38,9 +38,7 @@ export const CASE_GROUPS = {
 		"E2",
 		"E3",
 		"E4",
-		"X1",
 		"X2",
-		"BT1",
 		"M1",
 		"M2",
 		"M3",
@@ -50,11 +48,10 @@ export const CASE_GROUPS = {
 	],
 	/**
 	 * The experimental stack: the policy cases on its own signer's HTTP front, a page's claims (AP1), its registry
-	 * without the dev key (AP2), an unshield whose public exit and change no S1 covers (TR6), and a client's own settle
-	 * through the policy co-signer (TP8). TP1 lands claims, a screened transfer and a screened pair exit; TP7 refuses a
-	 * screened transaction sent past its expiry.
+	 * without the dev key (AP2), and a client's own settle through the policy co-signer (TP8). TP1 lands claims, a
+	 * screened transfer and a screened pair exit; TP7 refuses a screened transaction sent past its expiry.
 	 */
-	"stack-x": ["TP1 claims:", "TP1 transfer:", "TP1 pair:", "TP2", "TP3", "TP4", "TP5", "TP6", "TP7", "AP1", "AP2", "TR6", "TP8"],
+	"stack-x": ["TP1 claims:", "TP1 transfer:", "TP1 pair:", "TP2", "TP3", "TP4", "TP5", "TP6", "TP7", "AP1", "AP2", "TP8"],
 	/** The experimental stack's widest screened send, eight labels holding 43 notes, in a job of its own for its setup. */
 	"stack-x-labels": ["TP1 labels:"],
 } as const satisfies Record<string, readonly string[]>

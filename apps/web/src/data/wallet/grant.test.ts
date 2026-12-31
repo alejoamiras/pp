@@ -19,18 +19,7 @@ describe("the grant's permission flags", () => {
 			.map((c) => (c.type === "accounts" ? { ...c, accounts: [{ alias: "main", item: address(0x1c4f) }] } : c))
 			.map(edit),
 	})
-	const ALL: AztecAction[] = [
-		"balances",
-		"notes",
-		"claim",
-		"ragequit",
-		"publicBalance",
-		"transferPrivate",
-		"transferLabels",
-		"transferPair",
-		"unshield",
-		"unshieldPair",
-	]
+	const ALL: AztecAction[] = ["balances", "notes", "claim", "ragequit", "transferPrivate", "transferLabels", "transferPair"]
 	const usable = (g: ReturnType<typeof parseGrant>) => ALL.filter((a) => canDispatch(g, a, "2b", T))
 
 	test("an SDK-shaped grant with canGet false, canRegister false or a wildcard additionalScopes grants nothing usable", () => {
@@ -69,44 +58,14 @@ describe("the grant's permission flags", () => {
 	})
 })
 
-describe("the grant of the token's private events", () => {
-	const T = { hub: address(0xa1) as AztecAddress, token: address(0xb2) as AztecAddress, sponsoredFpc: address(0xc3) as AztecAddress }
-	const request = stageManifest("2c", T)
-	type Cap = Record<string, unknown>
-	/** The SDK-shaped answer, addresses as the SDK's class, with `edit` applied to the list of capabilities. */
-	const answer = (edit: (caps: Cap[]) => Cap[] = (c) => c) => ({
-		granted: edit(
-			(toSdkManifest(request).capabilities as unknown as Cap[]).map((c) =>
-				c.type === "accounts" ? { ...c, accounts: [{ item: address(0x1c4f) }] } : c,
-			),
-		),
-	})
-	const data = (contracts: unknown) => (caps: Cap[]) => caps.map((c) => (c.type === "data" ? { ...c, privateEvents: { contracts } } : c))
-	const can = (g: ReturnType<typeof parseGrant>) =>
-		(["requestCodes", "openRequest", "payRequest", "shield"] as const).filter((a) => canDispatch(g, a, "2c", T))
-
-	test("is read from an SDK-shaped answer, and a refused one closes only the reads of request codes", () => {
-		const full = parseGrant(request, answer())
-		expect([full.privateEvents, can(full)]).toEqual([[T.token], ["requestCodes", "openRequest", "payRequest", "shield"]])
-		const refused = [answer((caps) => caps.filter((c) => c.type !== "data")), answer(data([address(0xa1)])), answer(data(null))]
-		for (const a of refused) expect(can(parseGrant(request, a))).toEqual(["openRequest", "payRequest", "shield"])
-	})
-
-	test("a wildcard on the events grants nothing at all, as any other wildcard", () => {
-		expect(parseGrant(request, answer(data("*")))).toMatchObject({ contracts: [], scopes: new Set(), privateEvents: [] })
-	})
-})
-
 describe("the request of a build that sends nothing", () => {
-	// Fails if the SDK's request of a build without an exit co-signer carries a transaction capability, or reads its
-	// capabilities by place, which puts the token's events under another type once the transaction is left out.
-	test("carries no transaction capability, and a wallet's grant of it still reads the token's events", () => {
+	// Fails if the SDK's request of a build without an exit co-signer carries a transaction capability, or a simulation of
+	// transactions with nothing to simulate.
+	test("carries no transaction capability, and no simulated transaction", () => {
 		const T = { hub: address(0xa1) as AztecAddress, token: address(0xb2) as AztecAddress, sponsoredFpc: address(0xc3) as AztecAddress }
-		const request = stageManifest("2e", { ...T, noExitCosigner: true })
-		const caps = toSdkManifest(request).capabilities as unknown as Record<string, unknown>[]
-		expect(caps.map((c) => c.type)).toEqual(["accounts", "contracts", "simulation", "data"])
-		const granted = caps.map((c) => (c.type === "accounts" ? { ...c, accounts: [{ item: address(0x1c4f) }] } : c))
-		expect(parseGrant(request, { granted }).privateEvents).toEqual([T.token])
+		const caps = toSdkManifest(stageManifest("2e", { ...T, noExitCosigner: true })).capabilities as unknown as Record<string, unknown>[]
+		expect(caps.map((c) => c.type)).toEqual(["accounts", "contracts", "simulation"])
+		expect(caps.find((c) => c.type === "simulation")).not.toHaveProperty("transactions")
 	})
 })
 

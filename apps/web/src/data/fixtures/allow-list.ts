@@ -5,7 +5,7 @@
  * A check answers at once and builds no tree, so its path is a placeholder.
  */
 import type { AspSnapshot, LabelCheck, LabelState, RootRecord } from "../stack-types"
-import { AllowListError, BridgeFailure } from "../errors"
+import { AllowListError } from "../errors"
 import { noListCode } from "../list-post"
 import { BN254_P } from "../parse"
 import type { AllowListPort } from "../ports"
@@ -75,12 +75,10 @@ export function fixtureLabelState(w: World, label: bigint): LabelState {
 	return noListCode(now.record) ? "STALE_ROOT" : checkIn(now, label).state
 }
 
-/** Posts a new record that adds every pending shield's label to the birth tree. */
-export function approveBirths(w: World): void {
+/** Posts a new record of the same lists, now: after a reset, it is the next post. */
+export function postList(w: World): void {
 	w.update((s) => {
 		const a = s.allowList
-		a.birth = [...a.birth, ...a.pendingBirths.filter((l) => !a.birth.includes(l))]
-		a.pendingBirths = []
 		a.cleared = false
 		a.sequence++
 		a.rootTime = w.aztecTime()
@@ -94,18 +92,6 @@ export function resetAllowList(w: World): void {
 		s.allowList.cleared = true
 		s.allowList.sequence++
 	})
-}
-
-/** Sets the registry's birth intake to zero, or back. */
-export function pauseIntake(w: World, paused: boolean): void {
-	w.update((s) => {
-		s.allowList.intakePaused = paused
-	})
-}
-
-/** The stack ports' intake read before the handoff. */
-export function assertIntakeOpen(w: World, code: "INTAKE_PAUSED" | "PAYMENT_PAUSED" = "INTAKE_PAUSED"): void {
-	if (w.s.allowList.intakePaused) throw new BridgeFailure(code)
 }
 
 export function fixtureAllowList(w: World): AllowListPort {

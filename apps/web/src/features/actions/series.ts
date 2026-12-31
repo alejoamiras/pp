@@ -34,7 +34,7 @@ export function stepsOf(txs: readonly (readonly LabelSend[])[], changeOf: (s: La
 export const sendChanges =
 	(from: AztecAddress, to: AztecAddress) =>
 	(s: LabelSend): Change[] =>
-		to === from ? [] : changesOf("transferPrivate", s.amount, s)
+		to === from ? [] : changesOf(s.amount, s)
 
 /**
  * One step's transaction: from one label through `transferPrivate`, whose `transfer_private` proves fewer circuits

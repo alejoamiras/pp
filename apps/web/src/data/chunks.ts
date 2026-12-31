@@ -38,7 +38,7 @@ export const ragequitChunks: RagequitChunks = (noteValues, amount) => {
 }
 
 /**
- * The most one spend (send or unshield) can move: the token nullifies at most the label's 8 largest
+ * The most one spend (send or exit) can move: the token nullifies at most the label's 8 largest
  * notes and keeps the excess as change. Above it, the wallet's simulation fails after the handoff,
  * where the page cannot tell that nothing was sent.
  */
@@ -53,13 +53,13 @@ export function assertSpendable(noteValues: readonly bigint[], amount: bigint): 
 export const MAX_LABELS_PER_TX = 8
 
 /**
- * Labels one transaction of exits or unshields spends, behind one sponsored payment: two to each pair call
- * (`exit_private_pair`, `unshield_pair`) and the rest to single calls (`inPairs`), at most one call each.
+ * Labels one transaction of exits spends, behind one sponsored payment: two to each pair call
+ * (`exit_private_pair`) and the rest to single calls (`inPairs`), at most one call each.
  */
 export const MAX_EXIT_LABELS_PER_TX = SPONSORED_CALLS_PER_TX
 
 /**
- * Whether one transaction of exits or unshields carries `parts`. Only the entrypoint's calls bind: four single calls
+ * Whether one transaction of exits carries `parts`. Only the entrypoint's calls bind: four single calls
  * of 8 notes with change, in an account's first transaction, stay well inside the nullifier budget, and on the local
  * network they used 4 of 8 messages and 8 public calls. As two pair calls the same labels nullify the same notes
  * and use fewer messages and calls.
@@ -179,7 +179,7 @@ export function singleCallAmounts(noteValues: readonly bigint[]): bigint[] {
 }
 
 /**
- * The calls of one exit or unshield transaction: `rows` in order, two to a pair call while their amounts total less
+ * The calls of one exit transaction: `rows` in order, two to a pair call while their amounts total less
  * than 2^128, else one alone. A pair call sums its parts as a u128 before any write, so a total past it would fail in
  * the wallet, after the handoff.
  */

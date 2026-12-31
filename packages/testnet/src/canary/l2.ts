@@ -2,11 +2,10 @@
 import { type Account, type Device, type ProvenTx, type SendOutcome, sendAndWait } from "@pp/bridge-core/account"
 import { report } from "../cli/common"
 import { CanaryError } from "../report"
-import type { TokenView } from "../token"
 import { type CanaryContext, L2_WAIT_TIMEOUT_SEC } from "./context"
 
-/** The canary's fresh account, its device and its view of the token. */
-export type Holder = { device: Device; account: Account; token: TokenView }
+/** The canary's fresh account and its device. */
+export type Holder = { device: Device; account: Account }
 
 /**
  * Sends `proven` once. Its hash enters the report before the broadcast, its timings and outcome after.

@@ -13,7 +13,7 @@ import { AspRecordRefused, latestRecordText, RECORD_LIMITS, recordOutcome, unlis
 const checkedRecord = (text: string, trust: AspRecordTrust, tipSec: bigint, ...labels: bigint[]) =>
 	recordOutcome(checkRecord({ text, trust, tipSec, labels }), trust, tipSec)
 
-const PAGE = { exits: false, privateExits: true, ragequit: true, send: true, unshield: false, requests: false }
+const PAGE = { privateExits: true, ragequit: true, send: true }
 
 /** What `f` threw. */
 const refused = (f: () => unknown): unknown => {

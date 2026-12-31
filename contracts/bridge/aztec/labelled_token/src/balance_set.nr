@@ -33,7 +33,7 @@ pub global VALUES_PER_PAGE: u32 = 10;
 /// dishonest sender cannot commit a note whose log its recipient cannot find. A non-interactive handshake, so the wallet cannot pick an
 /// interactive one, which publishes nothing on chain and fails while the recipient is offline. An
 /// existing handshake for the pair, of either kind, is still reused.
-pub fn delivery() -> OnchainConstrainedDelivery {
+fn delivery() -> OnchainConstrainedDelivery {
     let mut mode = MessageDelivery::onchain_constrained();
     mode.via_non_interactive_handshake()
 }
@@ -66,8 +66,8 @@ impl LabelledBalanceSet<&mut PrivateContext> {
         if amount != 0 {
             // Constrained self-delivery would open the owner's own pair, whose announcement is tagged from
             // its address alone. The price: the log is not proved, only a prover holding the owner's keys can
-            // write it, and it shares the owner's one tag sequence with request openings, so two of them
-            // proven from the same state carry the same tag.
+            // write it, and it shares the owner's one tag sequence with every other self-delivery, so two of
+            // them proven from the same state carry the same tag.
             let note = LabelledNote { label, value: amount };
             insert_output(self.set.context, self.owner, self.set.storage_slot, note, self_delivery(self.owner));
         }
@@ -124,7 +124,7 @@ impl LabelledBalanceSet<UtilityContext> {
     /// `(label, balance)` per distinct label, in first-seen order, from the `start`-th label.
     /// Reads every note page, so its work grows with the owner's notes and labels.
     pub unconstrained fn labels(self, start: u32) -> BoundedVec<(Field, u128), LABELS_PER_PAGE> {
-        // A vector, not a BoundedVec: every shield mints a new label, so no cap on an owner's labels holds.
+        // A vector, not a BoundedVec: every deposit brings its own label, so no cap on an owner's labels holds.
         let seen = self.fold_notes(
             @[],
             |seen: [(Field, u128)], note: LabelledNote| {

@@ -8,12 +8,12 @@ import { BridgeFailure, messageOf, ProviderError } from "../../data/errors"
 import { CONNECT_GRANT, READ_GRANT } from "./ConnectDialog"
 import { NETWORK_UNKNOWN, SIGNED_NOT_OPENED, signingSteps } from "./EthereumSignIn"
 import { FAKE_SIGNATURE } from "../../data/fixtures/l1"
-import { ACCOUNTS } from "../../data/fixtures/seed"
+import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import type { L1Port } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import { emojiMismatchError } from "../../data/wallet/types"
 import { shortHex } from "../../ui"
-import { clickSignIn, connectAztec, renderApp, seededStore } from "../../test-utils/app"
+import { clickSignIn, connectAztec, labelRow, renderApp, seededStore } from "../../test-utils/app"
 
 afterEach(cleanup)
 
@@ -77,19 +77,16 @@ describe("connect", () => {
 		await app.user.click(screen.getByTestId("connect-button"))
 		const dialog = within(await screen.findByTestId("connect-dialog"))
 		dialog.getByText(CONNECT_GRANT)
-		expect(
-			["private balances and notes", "private events", "register", "simulate", "fees"].filter((w) => !CONNECT_GRANT.includes(w)),
-		).toEqual([])
+		expect(["private balances and notes", "register", "simulate", "fees"].filter((w) => !CONNECT_GRANT.includes(w))).toEqual([])
 	})
 
-	// Fails if a build that asks for no send still says its wallet is asked to send or to have the fees paid, or names a
-	// simulation beyond the one read it asks for.
-	test("the connect step of a build that reads only says it asks for no send, and names its one simulated read", async () => {
+	// Fails if a build that asks for no send still says its wallet is asked to send, to simulate or to have the fees paid.
+	test("the connect step of a build that reads only says it asks for no send", async () => {
 		const app = renderApp({ build: { noExitCosigner: true } })
 		await app.user.click(screen.getByTestId("connect-button"))
 		within(await screen.findByTestId("connect-dialog")).getByText(READ_GRANT)
-		expect([/\bsend transactions\b/, /fees/, /simulate transactions/].filter((w) => w.test(READ_GRANT))).toEqual([])
-		expect(READ_GRANT).toContain("simulate the read of your public balance at the token. It asks for no send.")
+		expect([/\bsend transactions\b/, /fees/, /simulate/].filter((w) => w.test(READ_GRANT))).toEqual([])
+		expect(READ_GRANT).toContain("register the bridge and token contracts. It asks for no send.")
 	})
 
 	test("a wallet on another chain is asked to switch and never to sign; a failed sign-in says what to do; signing in again works", async () => {
@@ -414,62 +411,44 @@ describe("connect", () => {
 		}
 	})
 
-	test("a declined grant hides balances and disables the token actions with a reason; connecting again with the grant restores them", async () => {
+	test("a declined grant hides balances; connecting again with the grant restores them", async () => {
 		const app = renderApp()
 		app.control.declineNextGrant()
 		await connectAztec(app.user)
 		await screen.findByText("Your balances are hidden from this page")
-		const pub = within(screen.getByTestId("public-row"))
-		expect(pub.getByRole<HTMLButtonElement>("button", { name: "Shield" }).disabled).toBe(true)
-		expect(pub.getAllByText(messageOf("NOT_GRANTED")).length).toBeGreaterThan(0)
+		expect(screen.queryAllByTestId("label-row")).toEqual([])
 		await app.user.click(screen.getByTestId("disconnect-button"))
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
-		await waitFor(() =>
-			expect(within(screen.getByTestId("public-row")).getByRole<HTMLButtonElement>("button", { name: "Shield" }).disabled).toBe(
-				false,
-			),
-		)
+		const send = () => labelRow(LABELS.active).getByRole<HTMLButtonElement>("button", { name: "Send from this label" })
+		await waitFor(() => expect(send().disabled).toBe(false))
 	})
 })
 
 describe("the shell", () => {
-	const PUBLIC_EXIT = "Withdraw to Ethereum from your public balance"
 	const LABEL_EXIT = "Withdraw from a label"
 	// Fails if Details lists an action the build refuses as one the wallet did not allow, which no reconnect changes, or
-	// leaves out a label's withdrawal the build offers, or hides the public one's refusal behind it; or if it gives a
-	// page without the ragequit the recovery sentence that promises leaving, or one with it the sentence without.
+	// leaves out a label's withdrawal the build offers; or if it gives a page without the ragequit the recovery sentence
+	// that promises leaving, or one with it the sentence without.
 	test.each([
 		{ build: "exits", b: {}, refused: [] as string[] },
 		{
 			build: "no exit co-signer",
 			b: { noExitCosigner: true as const },
 			// It reads only: every send is refused, the claim of a bridge among them.
-			refused: [
-				"Claim a bridge",
-				"Leave to Ethereum (ragequit)",
-				"Send privately",
-				"Send from several labels",
-				"Unshield",
-				PUBLIC_EXIT,
-				LABEL_EXIT,
-				"Shield",
-				"Request a payment",
-				"Pay a request",
-				"Unshield public notes",
-			],
+			refused: ["Claim a bridge", "Leave to Ethereum (ragequit)", "Send privately", "Send from several labels", LABEL_EXIT],
 		},
 		{
 			build: "a checked hub, with claims that publish no S1",
 			b: { checkedHub: CHECKED_HUB },
-			refused: ["Send privately", "Send from several labels", "Unshield", PUBLIC_EXIT, LABEL_EXIT, "Request a payment"],
+			refused: ["Send privately", "Send from several labels", LABEL_EXIT],
 		},
-		// A send from several labels and a label's withdrawal go out sealed here, though the pair send it never uses and
-		// the public balance's withdrawal stay refused.
+		// A send from several labels and a label's withdrawal go out sealed here, though the pair send it never uses stays
+		// refused.
 		{
 			build: "a checked hub, with claims that publish an S1",
 			b: { checkedHub: CHECKED_HUB, claimS1: true as const },
-			refused: ["Unshield", PUBLIC_EXIT, "Request a payment"],
+			refused: [] as string[],
 		},
 	])("Details on a page with $build lists the build's refusals apart from what the wallet allows", async ({ b, refused }) => {
 		const app = renderApp({ build: b })
@@ -480,7 +459,6 @@ describe("the shell", () => {
 			.getAllByRole("listitem")
 			.map((li) => li.textContent)
 		expect(allowed).toContain("Read balances: allowed")
-		expect(allowed.includes("Request a payment: allowed")).toBe(!refused.includes("Request a payment"))
 		expect(allowed.includes(`${LABEL_EXIT}: allowed`)).toBe(!refused.includes(LABEL_EXIT))
 		for (const name of refused)
 			expect(
@@ -511,20 +489,6 @@ describe("the shell", () => {
 		await connectAztec(app.user)
 		await app.user.click(button("Details"))
 		expect(screen.getByTestId("recovery-precise").textContent).toMatch(needs)
-	})
-
-	// Fails if Details calls Request a payment allowed while the wallet withholds the read of its codes, which the button
-	// needs as well as the opening.
-	test("Details calls Request a payment not allowed when the wallet allows the opening but not the read of its codes", async () => {
-		const app = renderApp()
-		act(() => app.control.withholdEvents())
-		await connectAztec(app.user)
-		await app.user.click(button("Details"))
-		const dialog = within(await screen.findByRole("dialog"))
-		const allowed = within(dialog.getByTestId("wallet-allows"))
-			.getAllByRole("listitem")
-			.map((li) => li.textContent)
-		expect([allowed.includes("Request a payment: not allowed"), allowed.includes("Pay a request: allowed")]).toEqual([true, true])
 	})
 
 	test("the page carries the plain recovery sentence and Details the precise one; Forget this device signs out and deletes this device's records", async () => {
@@ -616,13 +580,13 @@ describe("the shell", () => {
 		await act(async () => code.open())
 		await shown("Signature 1 of 2: your pool keys")
 		screen.getByText(
-			'Your wallet shows "Standardized Secret Derivation", the privacy pool\'s own sign-in. It opens your pool notes on every network. It sends nothing and costs no gas. Anyone with this signature can spend your pool notes, so sign it only in apps you trust with them. Its text names no site: another text would make other keys, and your notes would not open.',
+			'Anyone with this signature can spend your pool notes, so sign it only in an app you trust with them. Your wallet shows the privacy pool\'s own request, SecretDerivation, which begins "This signature is used to deterministically derive application-specific secrets". Scroll it to its end before you confirm. It names no site and no contract, so your wallet may show an address of zeros. It opens your pool notes on every network. It sends nothing and costs no gas. Another text would make other keys, and your notes would not open.',
 		)
 		expect(signTypedData).toHaveBeenCalledOnce()
 		await act(async () => answer(FAKE_SIGNATURE))
 		await shown("Signature 2 of 2: your bridge keys")
 		screen.getByText(
-			/^Your wallet shows "Label bridge" on the local chain \(31337\), for the contract 0x[0-9a-fA-F]{40}\. It opens the keys that find, track and claim your bridges through that contract\. It sends nothing, costs no gas and cannot move your pool notes\. Anyone with this signature can test whether an Aztec account received your bridges, so do not sign it on another site\.$/,
+			/^Anyone with this signature can test whether an Aztec account received your bridges, so do not sign it on another site\. Your wallet shows a request named BridgeKeys, which begins "Derive your Label bridge keys"\. Scroll it to its end before you confirm, and check that it is for the local chain \(31337\) and the contract 0x[0-9a-fA-F]{40}; your wallet may show only the contract's first and last characters\. It opens the keys that find, track and claim your bridges through that contract\. It sends nothing, costs no gas and cannot move your pool notes\.$/,
 		)
 		expect(signTypedData).toHaveBeenCalledTimes(2)
 		await act(async () => answer(FAKE_SIGNATURE))
@@ -676,7 +640,7 @@ describe("the shell", () => {
 		const claims = signingSteps(d)["signing-bridge"].body
 		const reads = signingSteps({ ...d, noExitCosigner: true })["signing-bridge"].body
 		expect(claims).toContain(
-			'"Label bridge" on Sepolia, for the contract 0x00000000000000000000000000000000000000a1. It opens the keys that find, track and claim your bridges',
+			"for Sepolia and the contract 0x00000000000000000000000000000000000000a1; your wallet may show only the contract's first and last characters. It opens the keys that find, track and claim your bridges",
 		)
 		expect(reads).toBe(claims.replace("find, track and claim", "find and track"))
 	})

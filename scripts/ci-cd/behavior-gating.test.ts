@@ -2451,8 +2451,8 @@ describe("narrowed gates", () => {
 		}
 		const nonzero = Object.fromEntries(Object.entries(counts).filter(([, n]) => n > 0))
 		expect(nonzero, "a load the guard cannot see changed: gate what it reads, then set the count").toEqual({
-			"apps/web": 159,
-			"packages/asp-bot": 6,
+			"apps/web": 155,
+			"packages/asp-bot": 4,
 			"packages/bridge-core": 41,
 			"packages/bridge-spec": 6,
 			"packages/e2e-kit": 18,
@@ -2714,21 +2714,6 @@ describe("the nightly on a pull request", () => {
 		const nightly = filtersOf("nightly.yml")
 		for (const [suite, reader, artifacts] of [
 			...(["labelled-token-net-a", "labelled-token-net-b"] as const).map(
-				(suite) =>
-					[suite, "packages/labelled-token/test/net/token.ts", ["bridge_stub/target/bridge_stub-BridgeStub.json"]] as const,
-			),
-			...(
-				[
-					"testnet-stack-rehearsal",
-					"testnet-canary-failures-a",
-					"testnet-canary-failures-b",
-					"testnet-fork-rehearsal",
-					"testnet-send-faults-rehearsal",
-					"testnet-pool1-rehearsal",
-					"testnet-pause-finality",
-					"testnet-pause-rest",
-				] as const
-			).map(
 				(suite) =>
 					[suite, "packages/labelled-token/test/net/token.ts", ["bridge_stub/target/bridge_stub-BridgeStub.json"]] as const,
 			),

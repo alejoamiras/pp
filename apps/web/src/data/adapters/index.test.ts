@@ -68,8 +68,6 @@ let exitDeps: Record<string, unknown> | null = null
 let feedDeps: Record<string, unknown> | null = null
 /** Each record feed built, as the calls made of it, in order. */
 const feeds: string[][] = []
-/** What the loaded requests were asked, in order. */
-const requestCalls: string[] = []
 /** The session chunk's claims sealer, which the sealed send must be handed. */
 const claimsSealer = { watch: { subscribe: () => () => {} }, enclave: { link: async () => ({}) } }
 /** The allow list's own progress callback, and its answer to a Check again. */
@@ -89,36 +87,20 @@ const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> 
 				if (err) throw err
 				return { node: {} }
 			},
-			stackAztec: () => ({ notesByLabel: async () => [5n], publicNoteValues: async () => [6n] }),
+			stackAztec: () => ({ notesByLabel: async () => [5n] }),
 			readReceipt: async () => ({ status: "success" }),
 		},
 	},
 	"token-sends": {
 		path: "./token-sends",
 		module: {
-			stackTokenSends: (d: { publicNotes(owner: unknown, label: bigint): Promise<bigint[]> }) => ({
-				shield: async () => ({ status: "success" }),
-				// Reads the public notes it was handed, which must be the aztec chunk's public view.
-				unshieldPublicNotes: async (from: unknown, a: { label: bigint }) => ({
-					status: "success",
-					notes: await d.publicNotes(from, a.label),
-				}),
+			stackTokenSends: () => ({
 				transferBatch: async (_from: unknown, a: unknown) => {
 					batchSeen = structuredClone(a)
 					sendCalls.push("token batch")
 					return { status: "success" }
 				},
 				transferPrivate: async () => sendCalls.push("token sends") && { status: "success" },
-			}),
-		},
-	},
-	requests: {
-		path: "./requests",
-		module: {
-			stackRequests: () => ({
-				requestCodes: async () => requestCalls.push("codes") && [],
-				requestStatus: async () => requestCalls.push("status") && { status: "waiting" },
-				forgetRequestStatuses: () => requestCalls.push("forget"),
 			}),
 		},
 	},
@@ -214,7 +196,6 @@ beforeEach(() => {
 	allowProgress = null
 	allowCalls.length = 0
 	exitCalls.length = 0
-	requestCalls.length = 0
 	sendCalls.length = 0
 	sealedDeps = null
 	ragequitDeps = null
@@ -240,18 +221,11 @@ test.each([
 	{ chunk: "aztec", read: "a receipt", call: (s: DataSource) => s.receipts.aztec(TX), loaded: { status: "success" } },
 	{
 		chunk: "token-sends",
-		read: "a shield",
-		call: (s: DataSource) => s.aztec.shield(OWNER, { to: OWNER, amount: 1n }, {} as never),
+		read: "a private send",
+		call: (s: DataSource) =>
+			s.aztec.transferPrivate(OWNER, { to: OWNER, amount: 1n, label: 1n }, { epoch: 1, handoff: () => {}, live: () => true }),
 		loaded: { status: "success" },
 	},
-	{
-		chunk: "token-sends",
-		read: "an unshield of public notes",
-		call: (s: DataSource) => s.aztec.unshieldPublicNotes(OWNER, { amount: 1n, label: 1n }, {} as never),
-		loaded: { status: "success", notes: [6n] },
-	},
-	{ chunk: "requests", read: "a request's codes", call: (s: DataSource) => s.aztec.requestCodes(OWNER), loaded: [] },
-	{ chunk: "requests", read: "a request's status", call: (s: DataSource) => s.receipts.requestStatus(1n), loaded: { status: "waiting" } },
 	{ chunk: "session", read: "the sessions", call: (s: DataSource) => s.sessions.forget(), loaded: "forgotten" },
 	{ chunk: "session", read: "the exit tickets", call: (s: DataSource) => s.exits.tickets(`0x${"99".repeat(20)}`), loaded: [] },
 	{ chunk: "allow-list", read: "the allow list", call: (s: DataSource) => s.allowList.current(), loaded: "record" },
@@ -396,7 +370,6 @@ test.each([
 		accounts: [],
 		contracts: [d.hub, d.token],
 		scopes: new Set([...requiredScopes("ragequit", d), ...requiredScopes("notes", d)]),
-		privateEvents: [],
 	}
 	const aztec = guardAztec(source.aztec, (a) => dispatchRefusal(grant, a, d.stage, d))
 	const quit = aztec.ragequit(
@@ -507,17 +480,6 @@ test("an exits read asked for before a forget that comes while the exits load is
 	await source.exits.status({} as never)
 	source.exits.forget()
 	expect(exitCalls).toEqual(["tickets", "forget", "status", "forget"])
-})
-
-test("a request read asked for before a forget that comes while the requests load is forgotten once it starts", async () => {
-	const source = await (await import("./index")).loadSource()
-	const read = source.aztec.requestCodes(OWNER)
-	source.receipts.forgetRequestStatuses()
-	await expect(read).resolves.toEqual([])
-	expect(requestCalls).toEqual(["codes", "forget"])
-	await source.receipts.requestStatus(1n)
-	source.receipts.forgetRequestStatuses()
-	expect(requestCalls).toEqual(["codes", "forget", "status", "forget"])
 })
 
 test("the adapters see the connection's wallet only once the connector holds one", async () => {

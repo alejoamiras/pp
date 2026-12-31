@@ -15,7 +15,7 @@ type App = ReturnType<typeof renderApp>
 const USDC = 1_000_000n
 const NOTE = 0x1001n
 const B60 = { commitment: 0x2001n, label: LABELS.active, value: 60n * USDC }
-const C40 = { commitment: 0x2002n, label: LABELS.shielded, value: 40n * USDC }
+const C40 = { commitment: 0x2002n, label: LABELS.pending, value: 40n * USDC }
 
 /** The buttons that move nothing: the page's navigation, the reads and the screen's way back. Every other one sends. */
 const MOVES_NOTHING = new Set(["Balances", "Bridge", "Exits", "Details", "Refresh", "Copy address", "Disconnect", "Sign out"])

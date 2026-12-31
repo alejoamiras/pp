@@ -11,9 +11,9 @@ const PAYEE = EthAddress.fromString("0x000000000000000000000000000000000000bEEF"
 
 describe("callPayload", () => {
 	it("builds a call to a public function, whose ABI sits outside the dispatch list", async () => {
-		const [call] = (await callPayload(tokenBridgeHubArtifact, HUB, "exit_public", [TOKEN, PAYEE, 1n])).calls
+		const [call] = (await callPayload(tokenBridgeHubArtifact, HUB, "portal_for", [TOKEN])).calls
 		expect(call?.type).toBe(FunctionType.PUBLIC)
-		expect(call?.args.map((a) => a.toBigInt())).toEqual([7n, 0xbeefn, 1n])
+		expect(call?.args.map((a) => a.toBigInt())).toEqual([7n])
 	})
 
 	it("builds a call to a private function", async () => {

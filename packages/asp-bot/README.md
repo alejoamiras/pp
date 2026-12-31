@@ -12,17 +12,7 @@ build a label path. Demo grade: snapshots live in memory, and a restart serves o
 2. Reads `latestASPRoot()` at that block and, for a root it has not matched yet, the ASP API's root
    and then its leaves (see The ASP API). It refuses leaves that do not hash to the block's root. For
    the root it matched last, it asks the API's root alone, on the same floor (see Trusted inputs).
-3. Builds the approved birth set from the verdicts it kept since its last pin and the blocks after it
-   (see Births), and halts with `births_pending` while a birth is still unjudged or the payment
-   windows are short of the pin. A scan that throws
-   fails the tick (`tick_failed`), and so does a list longer than one tree holds. In either case a
-   pool change that drops a leaf of the record's pool list still posts, with the record's own birth
-   list, and logs `births_pending` with `removal: true`.
-   That needs the bot to know the record's lists, or the record's birth root to be zero. **Known
-   limit:** over a record whose lists it does not know and whose birth root is not zero, as after a
-   restart, an Aztec rewind or a dropped send that landed, a removal waits until the scan judges every
-   birth and stops throwing.
-4. Halts with `size_mismatch` when the record holds one of these roots with a list of another length.
+3. Halts with `size_mismatch` when the record holds one of these roots with a list of another length.
    One root has one honest list, so one of the two lists is collapsed, and the feed must not replace
    the length on chain. It drops the list it fetched and downloads the feed again on a later tick, no
    sooner than its request floor (see The ASP API), and the halt clears once the lengths agree. The
@@ -33,10 +23,11 @@ build a label path. Demo grade: snapshots live in memory, and a restart serves o
    again before it posts. Fix the feed first: a collapsed list still hashes to the Ethereum root, so
    the bot would post it again. Two resets in flight land in either order; each advances the
    sequence, and the one that executes last sets the poster.
-5. Posts when the pool root or the birth root changed, with the length of each list, naming the
+4. Posts when the pool root or the birth root changed, with the length of each list, naming the
    record's root as the prior to keep when it knows the record's lists and neither list dropped a leaf
-   of them, and 0 otherwise, which retires every earlier root. Unchanged roots post only when
-   `postNow` asks, at a newer Ethereum block: no record ages out, so nothing needs a heartbeat.
+   of them, and 0 otherwise, which retires every earlier root. The birth list is always empty (see
+   Births). Unchanged roots post only when `postNow` asks, at a newer Ethereum block: no record ages
+   out, so nothing needs a heartbeat.
    Before sending, it checks the registry's `post_root` assertions itself (sequence, non-zero root,
    monotonic block and time, observation lag ≤ 1800 s, lengths) and the bound on the block number (see Trusted inputs), so a refused post is a logged
    skip, not a failed transaction. The lag counts the tick's own time since it read the tip, and is
@@ -46,30 +37,23 @@ build a label path. Demo grade: snapshots live in memory, and a restart serves o
 Each length is the one the bot built its root from, so the record commits the list the bot saw: a
 feed that lied when the bot posted is not caught by any client (see `@pp/label-paths`).
 
-Every line the tick writes carries `tickMs`, the tick's time so far, and once the births are read their
-counts: `births` and `requests` judged, `fresh` receipts read, `pending`, `unresolved`, `refused` (logged
-or not), `contested`, `paidEvents`, `paidThrough` (the last block every payment window has read, see Page
-limit), `rescan` (`none`, `rollback` or `full`), `cap` (`below`, `held` or `full`, see Full list) and
-`syncMs`, the PXE sync. A tick that takes more than `tickWarnSec` (default
-300) to decide writes `tick_slow`; the wait for a post's inclusion does not
-count. `births_stalled` warns once when the pending count has not fallen for `pendingStallTicks` ticks
-(default 10), and `births_unresolved` once when some births have stayed unresolved that long. A tick that
-throws writes `tick_failed` with `error` and the `step` it stopped at: `tip`, `record`, `poster`,
-`l1Ceiling` (the Aztec node's Ethereum block for the tip's checkpoint), `l1Block`, `aspRootAt`, `aspApi`
-(the ASP API's root or leaves), `births`, `sign` (the ASP record's signature) or `post`. Once the stop signal is set, neither runner starts a
+Every line the tick writes carries `tickMs`, the tick's time so far. A tick that takes more than
+`tickWarnSec` (default 300) to decide writes `tick_slow`; the wait for a post's inclusion does not
+count. A tick that throws writes `tick_failed` with `error` and the `step` it stopped at: `tip`, `record`,
+`poster`, `l1Ceiling` (the Aztec node's Ethereum block for the tip's checkpoint), `l1Block`, `aspRootAt`,
+`aspApi` (the ASP API's root or leaves), `sign` (the ASP record's signature) or `post`. Once the stop signal is set, neither runner starts a
 tick. In the standalone, whose teardown stops the wallet and the reads under a running tick, a tick whose
 failure first surfaces after the signal writes `tick_abandoned` with the same fields instead, and asks the
 ASP API nothing more; one whose failure surfaced before the signal stays `tick_failed`, even if the signal
 comes while the tick still waits on the API's root.
 
-An `error` on any line (`tick_failed`, `tick_abandoned`, `births_pending`, `asp_root_unconfirmed`,
-`teardown_step`, `fatal`) is fixed words. The bot's own errors, the record reader's and the ASP request's are
+An `error` on any line (`tick_failed`, `tick_abandoned`, `asp_root_unconfirmed`, `teardown_step`,
+`fatal`) is fixed words. The bot's own errors, the record reader's and the ASP request's are
 logged whole. Any other error, from the Aztec node client, viem, the wallet or the runtime, is logged as
 `client <class>`, with its numeric code when it has one (`client Error, code -32702`) or a connection
 failure's code from a fixed list (`ECONNREFUSED`, `ETIMEDOUT`, …). The Aztec client puts the host's URL and
 the answer's body into its text, and viem the URL and the request, and a URL can carry a key. A rejection
-that is not an Error is logged as `a rejection that is not an Error`. `births_pending` carries `error` only
-when a read failed or the scan threw; pending reads alone carry none.
+that is not an Error is logged as `a rejection that is not an Error`.
 
 The Aztec SDK's own lines are not the bot's: its node client writes a warning with the failed call's error,
 URL included, which `LOG_LEVEL` at `error` would hide only with every other SDK warning, and it takes no
@@ -101,7 +85,7 @@ standalone's `listCadenceSec` (0 by default, and always 0 under `startBot`) spac
   a reorged block stays unposted, a dropped request is retried on a later tick. An approval newer than
   that block waits for a later post. A deferred attempt waits for its floor
   instead, since the next attempt may match a newer set to batch.
-- A change that drops a label from either list the record holds does not wait for the cadence: it
+- A change that drops a label from a list the record holds does not wait for the cadence: it
   posts on the first tick that matches it and passes the posting checks, with every change matched by
   then. A removal is a revocation, and holding it would leave the label spendable for up to the cadence
   longer. When a later attempt at the ASP API waits for its floor, a pool removal already matched goes
@@ -124,8 +108,8 @@ that block reorged out. The root then passes the same leaf and posting checks as
 block's canonicality is never checked again: the record keeps the root, naming a block that may no
 longer be canonical, until a later post replaces it. If the reorg drops the operator's update for
 good, the labels it added stay usable as under any posted root: private sends anchored to that record
-land until their expiry, 600 s after their anchor, and an unshield or a screened exit lands while the
-root it proved against is still live. After a
+land until their expiry, 600 s after their anchor, and a screened exit lands while the root it proved
+against is still live. After a
 reorg at or below the record's block, `post_root` takes only a block that is not below the record's
 and not before its time, and at the record's own height only one at the same time; the bot checks
 the same rule before every post.
@@ -141,15 +125,10 @@ Every screened request the enclave's policy accepts has passed its record check 
 
 - It signs the pool set the tick itself matched at the selected Ethereum block, at the pinned Aztec
   block's time, never the last set an earlier tick matched. It signs it with the birth list the registry's
-  record names at that tip. A birth change reaches a signature only once the registry holds it. A pending
-  judgment does not prevent signing a pool change when the registered birth list matches the signer's
-  cached registry, posted, or last-built list, or when the registered birth root is zero; it then signs
-  before the birth scan, so a slow scan does not delay the signature. A zero birth root is the empty list.
-- It signs nothing while it holds no list for the registry's birth root at the registry's length, as after
-  a restart with other tokens configured, and logs `record_unsigned {reason: "births_unheld", birthRoot, l1Block}`.
-  If another poster restores an older birth list the bot no longer holds, the bot skips signing while that
-  list is unavailable. It becomes eligible to sign again when its scan recovers the registered list or the
-  registry names a list it holds.
+  record names at that tip, which it holds only under a zero birth root: the empty list.
+- It signs nothing while the registry's birth root is not zero, as another poster can leave it, and logs
+  `record_unsigned {reason: "births_unheld", birthRoot, l1Block}`. As the poster, its next post names the
+  empty list, and the tick that reads that record signs again.
   It also signs nothing over a pool list that builds to the registry's pool root at another length
   (`size_mismatch`, as for a post). Besides those roots and lengths, the registry's stored record feeds it
   only the sequence; it signs whether or not this account is the poster.
@@ -162,182 +141,11 @@ Every screened request the enclave's policy accepts has passed its record check 
 
 ## Births
 
-A label born on Aztec, by a labelled token's `shield` or by a paid payment request, joins the birth
-root once the bot approves it. For each token in `config.tokens`, the bot's PXE holds the intake's
-keys and decrypts the `BirthAnnouncement { label, secret, owner, amount }` events the token sends the
-registry's birth intake. For a shield, `owner` is the payer, whoever the note went to. Every
-announcement one account sends the intake rides that pair's one reused handshake, so the intake links
-one account's shields to each other. A request's opening sends the intake nothing, and its payment
-names the payer, not the opener (see Payment requests). It approves a shield's birth only when the
-announcement's own transaction proves it:
-
-- the transaction succeeded, in a block at or below the tick's checkpointed block that is that block
-  or in its archive, with an effect that is a leaf of the block's tx-effects tree (the node's witnesses,
-  verified by the bot), and in the block where the PXE found the announcement;
-- `label` equals `birthLabel(token, owner, amount, secret)` (`@pp/bridge-spec/birth`);
-- the same transaction's verified effect carries the token's public `ShieldDebited { birth_id, owner,
-  amount }` with `birth_id = birthId(label, secret)`, and the siloed birth nullifier.
-
-The birth set is the sorted `hash_1(label)` of every approved birth, up to one tree's worth (see Full
-list). While the PXE is behind the checkpointed block, the tick posts nothing: a partial set would drop
-births from the root. Logs name
-a refused birth by its transaction hash and a reason, never by an announced field.
-
-### What a tick reads
-
-A verdict proven against the pin, a receipt anchored at or below it whose status agrees with itself
-and, for an announcement, sits in the block the PXE found the event in, is a fact about the pin's chain.
-The bot keeps such verdicts in memory with the pin they were read at, and a later tick reuses them
-when its own pin links to that one: the same block, or a later one whose archive proves it. Each tick
-still reads every event from the PXE, which is local, but reads receipts only for events it has not
-judged, and `RequestPaid` events only past the last block its payment windows read whole. A tick costs
-what changed since the last one, not the whole history.
-
-- **Reorg.** When the last pin does not link, the tick rolls back to the node's proven tip, kept with the
-  pin once its archive proved it: verdicts at or below that block stay, and the tick reads again above
-  it, its payment windows from that block or from where they had reached, whichever is lower. Without
-  such a block it scans in full. A rollback or rescan logs `birth_rescan`.
-- **Failed reads.** A failed read that finds events (the PXE, the payment query, the link check), a
-  payment page that places a payment outside the blocks it was asked for or a payment whose verdict is
-  kept in a new block, or a pin that changes during the tick fails the tick, keeping nothing. A node that
-  keeps re-reporting such a kept payment fails every tick: nothing is posted until
-  its answers agree again or the bot restarts. A failed receipt read leaves its
-  event pending: the tick keeps what it judged, stops starting reads (at most `readConcurrency` at
-  once, default 8), waits for those in flight, and posts nothing until a later tick has judged them all
-  (at the cap, only those that could enter ahead of the cutoff; see Full list).
-- **Page limit.** The payment scan asks each page for the payments after the last one before, at the
-  node's own page size, and reads on until a page comes back empty: a short page is not the end, since
-  nodes serve different sizes. It fails the tick at step `births` when an answer has no page, or any
-  payment on a page does not come after the one before it or lies outside the blocks asked for. Each
-  tick reads one window: once it holds `PAYMENT_WINDOW`, 100,000 payments, it ends at the last block it
-  read whole, and the next tick reads on from there, the progress kept in memory with the kept facts.
-  Until the windows reach the pin the tick posts no birth list (`paidThrough`, below the pin), as for a
-  pending birth, so a full scan of more payments takes one tick per window, with no limit on the total.
-  A block that alone holds that many payments fails the tick the same way; no block can hold so many.
-- **Answers that disagree.** A receipt the node cannot place in the pin's chain, a status that
-  contradicts itself, or an event the PXE reports in another block than its receipt is refused for
-  the tick, never kept, and read again on the next (`unresolved`). A kept verdict whose event the PXE
-  no longer returns, or reports in another block, stands and counts as unresolved. `contested` counts
-  the unresolved items that share an `E.x`, a label or a commitment with another payment.
-- **Full list.** One tree holds 2^18 births (`MAX_BIRTHS`). Past that, the set is the first 2^18 in
-  chain order, by block, then the transaction's position in it, then the leaf; the rest are left out,
-  and `births_full` says once how many. A restart builds the same set from the chain, so the bot signs
-  over the registry's list again. The cutoff counts only births in blocks below the lowest one a
-  judgment that is not final sits in; a commitment with an unjudged payment counts from its oldest
-  payment, since it may stand on that one. Until the cap is reached there, a list that births not yet
-  final could push past the cap waits (`cap: "held"`), as a pending birth does, so a later admission
-  never pushes out a birth already posted. A judgment not final counts from the lower of the blocks its
-  finder and its receipt name, and only a receipt that names the transaction's position in its block is
-  final; the bot takes that position from its node. A commitment already in the list takes no second
-  place while another of its payments is open, and a payment refused for good holds no cutoff. At a full
-  list, an event the node or PXE reports late or above its own block can swap one birth for another (a
-  PXE that keeps placing a birth high while its receipt read fails lets a later birth post first); the
-  bot then posts and signs its own list.
-- **Restart.** The kept verdicts live in memory only, so a restart, like a reorg below the proven tip,
-  costs one full scan. At 2^18 births, 135 ms per node call and 8 reads in flight, that is about 17
-  minutes when shields come 21 to a transaction, and hours when every birth is its own transaction.
-
-Limits of an inconsistent node, all cleared by the next tick whose answers agree:
-
-- after a restart or a rollback, one post can omit a label an earlier post had;
-- in a conflict group (an `E.x` that payments of more than one commitment name, or a commitment with
-  more than one candidate payment), one post can admit a label the rules refuse, as a full scan of the
-  same answers would. `contested` shows it when the hidden member was judged; a member the PXE never
-  returned is not counted.
-
-The bot reads each block's `RequestPaid` events once, so it trusts an anchored page to be complete. A
-payment the node leaves out of the page for its block stays unknown, and one it places in another
-block than its receipt stays refused and counted as `unresolved`, until a restart, or a rollback that
-reads its block again. `paidEvents` on every tick line shows a difference across a restart. What makes
-an honest node's page complete, and what is left to trust, is under The Aztec node in Trusted inputs.
-
-### Payment requests
-
-A request's label takes two transactions. The opening (A) draws a fresh key pair `(e, E)`, takes
-`secret = requestSecret(app-siloed ECDH(e, intake))` and fixes `requestLabel(token, secret)` in a
-partial note; it logs `RequestOpened` to its owner and sends the intake nothing. A payment (B), by any
-holder of the code (commitment, payment key and `E.x`), logs
-`RequestPaid { commitment, payer, amount, eph_x, intake }` in public, where `intake` is the registry's
-intake that B checked. Against the tick's pin:
-
-1. The bot pages the token's `RequestPaid` events past the last block its windows read whole, one
-   window a tick (see Page limit), each page anchored at the pin's hash, so the node answers as of
-   that block or refuses, and keeps them as candidate payments by commitment. An unpaid request is
-   not seen and costs nothing.
-2. Each candidate B must have succeeded at or below the pin, in a block that is the pin or in the
-   pin's archive, with an effect that is a leaf of that block's tx-effects tree (the node's
-   witnesses, verified by the bot), and carry the commitment's completion nullifier. Its fields come
-   from B's own `RequestPaid` log for that commitment, never from the event endpoint; an `eph_x`
-   outside the scalar field is refused (`invalid_fields`).
-3. A log that names another intake is skipped: no leaf, no refusal, no derivation. A log that names
-   the bot's intake must come with the siloed ephemeral nullifier of its `eph_x` (`no_ephemeral`).
-4. The bot asks the intake's PXE for the label of `eph_x` (`request_label_of`, which reads aztec's
-   app-siloed shared secret through the PXE's own oracle), so the intake's address secret never
-   leaves the PXE.
-5. Two standing payments refuse the request (`double_paid`); a payment above the pin leaves it
-   pending, and one the log query places in another block than its receipt is refused
-   (`inconsistent`) until that block's page is read again. Among the payments that stand, a label
-   that more than one commitment derives is refused (`duplicate`); an exact repeat of one event
-   counts once.
-
-`payment_refused` names a candidate B, with a reason. The payer and amount are what a policy would
-screen; today the bot admits every request that stands.
-
-The intake learns, per paid request, the label, commitment, payer, amount and block, as anyone reading
-`RequestPaid` learns all but the label. It does not see an unpaid request through the chain, but a
-payer's dry run sends the public step's arguments, `E.x` included, to the node that simulates it, so
-an intake that runs that node can derive the label of a payment never sent. What stays visible: a
-transaction's fee payer (the app sponsors openings and payments, so their fees name no account, but
-an opener that pays its own fee is named to anyone holding the code), a holder of the code finding the
-opening from its validity nullifier, a tag the opening shares with another send of its owner (Shared
-tags, under Delivery in the token's README), and the timing of the opening, the payment and the root
-that admits the label.
-
-Each refusal (`birth_refused`, `payment_refused`) is logged once per process, up to
-10,000 distinct ones (`REFUSAL_LOG_LIMIT`). Every tick presents every refusal it holds again, so the reader
-cannot forget old ones to make room without logging them again on each tick. Past the limit it writes one
-`refusals_unlogged {limit}` and logs no more refusals until a restart, and those births and payments
-stay refused; every line's `refused` count still says how many the tick holds. Anyone can cause a
-refusal for the price of a transaction.
-
-The pin is the checkpointed block, not the proven one. A prune of unproven blocks can drop B after a
-root admitting its label is posted, and another code holder can then pay the request with a payer
-and amount the bot never saw; nothing the bot decides depends on them today.
-
-### Pausing, resuming and rotating the intake
-
-The bot reads one intake, the one its intake secret derives.
-
-- **Pause and resume.** `set_birth_intake(0)` refuses shields, openings and payments anchored after it
-  ("birth intake unset"). A shield anchored before the pause still lands until its expiry,
-  `INTAKE_WINDOW` (30 minutes) after its anchor, and announces to the paused intake; an opening
-  anchored before it lands within the wallet's default expiry, sealed to the paused intake. A payment
-  anchored before the pause and executed after it reverts with "intake changed", which leaves its
-  request payable. Labels already admitted stay in the root. `set_birth_intake(<the same intake>)`
-  resumes, and every code opened before the pause is payable again. Do not restart a standalone bot
-  during the pause: it refuses to start while the registry names another intake.
-- **Rotation.** Do not move to another intake while balances are outstanding. The bot restarted
-  with the new intake's secret reads only the new intake's births and the payments that name it, so
-  its next root drops every label admitted under the old one, shields included. A paid request not
-  yet admitted strands. An unpaid code can no longer be paid, since its label and its validity
-  nullifier name the old intake: a payment proved before the switch and included after it reverts
-  with "intake changed", and one proved after it fails "reading an unknown nullifier", as a code
-  whose opening has not landed yet or a mistyped code does. Either way the payer asks the recipient
-  for a new code. Holders keep the ragequit exit. A rotation with outstanding balances needs the old
-  intake's keys and the handoff below.
-
-### Handing the intake to the pool operator
-
-The registry's admin calls `set_birth_intake(<their address>)`. Their script reads
-`BirthAnnouncement` with their intake key, derives each paid request's label from its `eph_x`
-through their PXE, runs the checks above, and posts the sorted
-`hash_1(label)` set as `birth_root`. Only the poster posts, so the full handoff is
-`set_birth_intake` plus `set_poster` to their accounts. Only the previous intake's key reads the
-births announced before the switch and derives the labels of the requests paid under it, and
-`set_poster` clears the record. So the previous holder
-hands over its approved set first, and their first post carries that set plus every birth they have
-read. A shield proven against an older anchor still delivers to the previous intake for up to
-1800 s after the switch, so the previous holder also reads that window and passes those births on.
+The bot approves no births: every post names the empty birth list, birth root 0 and length 0. The
+registry's record still carries a birth root and its length, and another poster can leave a non-zero
+one. The bot's next post replaces it with the empty list and keeps no prior, since it does not know the
+record's lists, so that record's root is retired; until then the bot signs no record (see Signing its
+observations).
 
 ## Snapshots
 
@@ -366,13 +174,12 @@ other number is a decimal string, and the leaves are those of the pool and birth
   "lists": { "pool": ["…"], "birth": ["…"] } }
 ```
 
-- It is serialized when signed and replaced by each later signature, a change of births alone included. A
-  restart, or another bot instance started in the same process, serves nothing until its own first one.
+- It is serialized when signed and replaced by each later signature. A restart, or another bot instance
+  started in the same process, serves nothing until its own first one.
 - Its pool list does not wait for a post: a bot that holds an addition for `listCadenceSec`, or that is
   not the poster, serves what it signed. So it can show a pool removal before the post of that removal
   lands. That removal is already public, in the ASP's root on Ethereum and in a set its API served for
-  that root. Its birth list is the one the registry's record named at the tip the bot observed, so it shows
-  no birth change the registry did not hold then.
+  that root. Its birth list is the empty one the registry's record named at the tip the bot observed.
 - `sequence` is the registry's at the tip the bot observed, which `set_poster` can move before any post. It
   names no snapshot, and the lists need none: `verifiedAspRecord` rebuilds both roots from them and checks
   each list's bounds. The signed record carries no list length.
@@ -432,13 +239,12 @@ key, for the checkpointed tip's checkpoint with that data, and check that it nam
 Ethereum block.
 
 Either runner refuses to start while the Aztec logger (`LOG_LEVEL`) is below info for any module: the
-bot's PXE decrypts the intake's births, and the SDK logs decrypted events and notes at verbose and debug.
+SDK logs the PXE's decrypted events and notes at verbose and debug.
 
 Either runner also refuses to start when the configured registry is not a whole Aztec address (`registry:
-not an Aztec address`, without echoing it), when the node answers another address for it, when the
+not an Aztec address`, without echoing it), when the node answers another address for it, or when the
 registry's instance does not run the class of the artifact the bot was built with (`registry <address>
-runs class …`), and when a token's instance does not run the labelled token's class, now or at its
-deployment. The PXE registers a mismatched artifact without complaint, and the bot then fails every tick:
+runs class …`). The PXE registers a mismatched artifact without complaint, and the bot then fails every tick:
 a bot built from another tree must not get that far. The registry has no upgrade path, so its current
 class is the one it was deployed with.
 
@@ -522,10 +328,9 @@ Two checks bound what it takes.
 The ASP API's leaves are trusted as well. For a root the registry does not already hold at another
 length, the bot signs, and as poster can post, any list from the API that rebuilds the root Ethereum names.
 Such a list that is not the ASP's leaves, as the root alone or an inner level of its tree, leaves out
-the labels folded into its nodes: senders with only those labels read as unlisted, while the birth
-list's senders stay listed. Once such a list is posted, its length stays with that root, so the right
-list for the same root needs the admin's reset (step 4 of What a tick does); another root from the ASP
-needs none.
+the labels folded into its nodes: senders with only those labels read as unlisted. Once such a list is
+posted, its length stays with that root, so the right list for the same root needs the admin's reset
+(step 3 of What a tick does); another root from the ASP needs none.
 
 What the lines mean to an operator. The last two are observations made on ticks where Ethereum's root is
 the matched one, whether or not that tick posts:
@@ -553,30 +358,22 @@ the matched one, whether or not that tick posts:
 
 ### The Aztec node
 
-The bot reads the registry, the payments and the receipts through one Aztec node URL, which can be one
-node or a pool of replicas behind one address.
+The bot reads the registry and the chain's tips through one Aztec node URL, which can be one node or a
+pool of replicas behind one address.
 
-- **Anchored reads.** The payment pages and the record's slots name the block they read as of by
-  number and hash; the poster check names it by hash alone. An Aztec 6.0.0 node holds such a read briefly when it has not seen that block, for a
-  replica that is a block behind, and then refuses it ("Reference block … not found"; about 6 s on the
-  testnet endpoint). A node writes a block and its logs in one transaction, so one that holds the pin
-  holds every payment at or below it. A replica that is behind therefore fails the tick; it never
-  answers short. What stays trusted is that a replica that answers does not lie: one that drops a payment
-  from a well-formed page is not caught (above).
-- **Page size.** The scan takes the node's own page size and ends only at an empty page, so it does not
-  depend on how many logs a node serves a page. A node that served fewer than 20 used to end every scan
-  after its first page, with no line; asking for 20 would be refused by a node whose cap is lower.
+- **Anchored reads.** The record's slots name the block they read as of by number and hash; the poster
+  check names it by hash alone. An Aztec 6.0.0 node holds such a read briefly when it has not seen that
+  block, for a replica that is a block behind, and then refuses it ("Reference block … not found"; about
+  6 s on the testnet endpoint). A replica that is behind therefore fails the tick rather than answer as
+  of another block.
 - **The checkpoint read.** The ceiling step's checkpoint read is not anchored, and a node does not hold
   it. A replica that has not yet seen the tip's checkpoint on Ethereum fails that one tick at
   `l1Ceiling`, and the next block's tick reads it again.
-- **What the node learns.** Besides which contracts the bot reads, the node sees the receipts it asks
-  for: each shield's, and each payment's that names a commitment. The bot never reads an opening's
-  receipt, and derives a label in its own PXE, so its reads tie no payment to the opening it pays.
 
 ### Resetting the record
 
 The admin's `set_poster` clears the record at the next sequence; the bot then fetches the feed again
-on its floor and posts the current root, cadence or not (see step 4 of What a tick does). It is how an
+on its floor and posts the current root, cadence or not (see step 3 of What a tick does). It is how an
 operator moves past a post the bot cannot follow:
 
 - `record_ahead` on every tick for minutes while Ethereum advances: the record names a block number
@@ -588,15 +385,11 @@ lets the bot post what it posted before.
 
 ## Tests
 
-- Unit: `bun run --cwd packages/asp-bot test`. `src/births/incremental.property.test.ts` replays random
-  histories (reorgs, restarts, failed and contradictory reads) against a chain model and checks every
-  set the reader returns against a full scan of the same chain at the same pin.
-- Tick cost: `bun run --cwd packages/asp-bot bench:tick` times the birth half of a tick against a fake
-  node that sleeps 135 ms per call: the old full scan against the new tick, then about 2^18 kept births
-  with the network's most arrivals between ticks, and the kept state's memory.
+- Unit: `bun run --cwd packages/asp-bot test`.
+- Tick cost: `bun run --cwd packages/asp-bot bench:tick` times the pool half of a tick that posts, the
+  pool root over a downloaded set and the snapshot body, at 1,000 leaves and at a full list of 2^18, and
+  exits 1 when one passes 120 s. A full list took about 100 s on the host behind the repository's
+  fast-loop times.
 - Against the local stack (after `bun run demo:prepare` once per worktree):
   `bun run --cwd packages/asp-bot test:integration` boots `bun run demo`, deploys a registry per
-  suite and runs them end to end. `bot` checks the first post. `births` checks a shield's birth, a
-  paid request's birth next to an unpaid one, the bot's outputs, that unpaid requests add no read
-  and no label derivation to the birth scan, a shield paid to another account, and a revocation after which a path fetched before it fails
-  `check_label`.
+  suite and runs them end to end. `bot` checks the first post.

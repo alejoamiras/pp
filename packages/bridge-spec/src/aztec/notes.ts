@@ -2,7 +2,7 @@
  * The Aztec hashes a labelled note and an L1→L2 claim go through, from the note's commitment to the values that
  * appear on chain, mirrored by aztec-nr v6.0.0 and the protocol's `hash.nr`. Fields are bigints, range-checked
  * before any `Fr` is built (its constructor echoes a rejected value); addresses are `AztecAddress`es, which hold
- * only fields, as in `../birth`.
+ * only fields.
  */
 import { DomainSeparator, MAX_NOTE_HASHES_PER_TX } from "@aztec-labs/constants"
 import { poseidon2HashWithSeparator } from "@aztec-labs/foundation/crypto/poseidon"
@@ -30,7 +30,7 @@ const big = async (p: Promise<Fr>): Promise<bigint> => (await p).toBigInt()
 
 /**
  * A labelled note's second hash round, aztec-nr `compute_note_hash(storage_slot, [commitment, value])`, as
- * `labelled_token`'s note and its public completion both compute it.
+ * `labelled_token`'s note computes it.
  *
  * @throws {SpecRangeError} `FieldOutOfRange` for a slot or commitment outside [0, p); `AmountOutOfRange` for a value
  * outside [0, 2^128 − 1]

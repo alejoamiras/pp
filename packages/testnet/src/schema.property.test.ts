@@ -49,7 +49,7 @@ const WORDS = new Set([
 	"symbolWord",
 	"factoryTx",
 ])
-const DECIMALS = new Set(["lifetimeCap", "debit", "note", "bridge", "shield", "minDeposit", "deployBlock"])
+const DECIMALS = new Set(["lifetimeCap", "debit", "note", "bridge", "minDeposit", "deployBlock"])
 
 /** The kind of the leaf at `path`; undefined for the top-level fields and `aspApiUrl`, which have their own property. */
 function kindOf(path: readonly string[]): Kind | undefined {
@@ -118,7 +118,7 @@ const full = fc.record({
 		demoSender: address,
 		birthIntake: field,
 		tokenClassId: word,
-		amounts: fc.record({ debit: decimal, note: decimal, bridge: decimal, shield: decimal }),
+		amounts: fc.record({ debit: decimal, note: decimal, bridge: decimal }),
 	}),
 	operator: fc.record({
 		code: fc.record({ vault: contract, entrypoint: contract, keystore: contract, aspRegistry: contract }),
@@ -162,7 +162,6 @@ const PARTS = [
 	"lifetimeCap",
 	"demoOwner",
 	"demoSender",
-	"shield",
 	"ceremony",
 	"pinnedAsp",
 	"aspPostman",
@@ -189,7 +188,6 @@ function shape(f: Json, target: "own" | "pool1", keep: ReadonlySet<Part>, loopba
 	drop("lifetimeCap", expected)
 	drop("demoOwner", expected)
 	drop("demoSender", expected)
-	drop("shield", expected.amounts as Json)
 	if (target === "own") {
 		d.bundle = "ceremony" as never
 		delete d.operator

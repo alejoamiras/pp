@@ -26,7 +26,7 @@ export type SpecErrorCode =
 	| "DaMalformed"
 
 /**
- * A rejected input. For a secret input (signature, claim key, salt, spent commitment, birth secret)
+ * A rejected input. For a secret input (signature, claim key, salt, spent commitment)
  * `value` is absent and nothing in the message or cause carries the input's bytes.
  */
 export class SpecRangeError extends Error {

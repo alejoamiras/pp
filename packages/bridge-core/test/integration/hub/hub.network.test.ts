@@ -1,14 +1,12 @@
 /**
  * The hub on a local network: the registration a relayer sends and the depositor's claim (N1), the
  * register leaf refused a second time (N8), the ragequit and its message consumed from the real Outbox
- * (N2), each refusal reaching a wallet by name before anything is sent (N3), the same two for the
- * public exit after an unshield (N4, N5), the private exit's phase guard and its public currency
- * check (N7, N6), a transfer and a claim proven before a reverted private exit is final (N11), and
- * claims reaching their claimer: alone, two in one transaction, and found again from the keys alone (N9),
+ * (N2), each refusal reaching a wallet by name before anything is sent (N3), the private exit and its
+ * message consumed from the real Outbox (N4), its phase guard and its public currency check (N7, N6),
+ * a transfer and a claim proven before a reverted private exit is final (N11), and claims reaching their claimer: alone, two in one transaction, and found again from the keys alone (N9),
  * and beside a ragequit proven from the same state (N10). The cases share one chain and, up to N11, one
  * holder, in order.
  */
-import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { BatchCall } from "@aztec-labs/aztec.js/contracts"
 import { getPublicEvents } from "@aztec-labs/aztec.js/events"
 import { Fr } from "@aztec-labs/aztec.js/fields"
@@ -36,11 +34,9 @@ import {
 	newHolder,
 	postRoots,
 	proverOf,
-	publicBalance,
 	registerToken,
 	seeded,
 	sendDeposit,
-	unshield,
 	untilConsumable,
 	untilOutboxAccepts,
 	transferPrivate,
@@ -52,8 +48,6 @@ import { land, type Proven, prove, runInSetup } from "../wallet-internals"
 const PAYEE = "0x000000000000000000000000000000000000bEEF" as Address
 const BRIDGED = 100n
 const EXITED = 40n
-const UNSHIELDED = 25n
-const EXITED_PUBLICLY = 10n
 const EXITED_PRIVATELY = 15n
 const SPEND_WINDOW = 600n
 
@@ -200,58 +194,31 @@ describe("the hub on a local network", () => {
 		}
 	})
 
-	// The token's burn log names the holder, so unlike N2 this case makes no privacy claim.
-	it("N4: after an unshield, the public exit burns exactly, sends the v1 content, publishes its ticket, and the portal consumes it from the real Outbox", async () => {
+	it("N4: the private exit burns exactly, sends the v1 content, publishes its ticket, and the portal consumes it from the real Outbox", async () => {
 		roots = { pool: buildLeanImt([aspLeaf(d.label)]), birth: buildLeanImt([aspLeaf(randomField())]).root }
 		await postRoots(world, { sequence: 1n, l1Block: 1n }, roots.pool.root, roots.birth)
-		await unshield(holder, UNSHIELDED, d.label, labelPath())
-		expect(
-			await settled(
-				() => publicBalance(holder),
-				(v) => v === UNSHIELDED,
-				"the public balance after the unshield",
-			),
-		).toBe(UNSHIELDED)
-
+		const before = await labelBalance(holder, d.label)
 		const started = Date.now()
-		const sent = (await holder.hub.methods
-			.exit_public(world.token, EthAddress.fromString(PAYEE), EXITED_PUBLICLY)
-			.send(holder.opts as never)) as unknown as { receipt: { txHash: TxHash } }
+		const sent = (await exitPrivate(holder, world, EthAddress.fromString(PAYEE), EXITED_PRIVATELY, d.label, labelPath()).send(
+			holder.opts as never,
+		)) as unknown as { receipt: { txHash: TxHash } }
 		const txHash = sent.receipt.txHash
-		const left = UNSHIELDED - EXITED_PUBLICLY
+		const left = before - EXITED_PRIVATELY
 		expect(
 			await settled(
-				() => publicBalance(holder),
+				() => labelBalance(holder, d.label),
 				(v) => v === left,
-				"the public balance after the exit",
+				"the label balance after the private exit",
 			),
 		).toBe(left)
 
 		const ticket = await ticketOf(world, txHash, "PublicExitTicket")
 		expect(String(ticket.token)).toBe(world.token.toString())
 		expect(String(ticket.payee).toLowerCase()).toBe(PAYEE.toLowerCase())
-		expect(BigInt(ticket.amount as bigint)).toBe(EXITED_PUBLICLY)
+		expect(BigInt(ticket.amount as bigint)).toBe(EXITED_PRIVATELY)
 
-		const depth = await consumedFromOutbox(world, txHash, exitContentV1({ payee: PAYEE, amount: EXITED_PUBLICLY }))
-		console.log(`N4: Outbox depth ${depth}; public exit to Outbox consume ${((Date.now() - started) / 1000).toFixed(1)} s`)
-	})
-
-	it("N5: the wallet refuses each invalid public exit by name before sending it, and the public balance stays", async () => {
-		const before = await publicBalance(holder)
-		expect(before).toBeGreaterThan(0n)
-		const payee = EthAddress.fromString(PAYEE)
-		const cases: [string, AztecAddress, unknown, bigint, RegExp][] = [
-			["amount 0", world.token, payee, 0n, /AmountOutOfRange/],
-			["payee 0", world.token, EthAddress.ZERO, 1n, /ZeroPayee/],
-			["the portal", world.token, EthAddress.fromString(world.portal.account.address), 1n, /exit payee is the portal/],
-			["a payee word of 2^160", world.token, new Fr(2n ** 160n), 1n, /PayeeOutOfRange/],
-			["an unregistered token", AztecAddress.fromBigIntUnsafe(0xdeadn), payee, 1n, /uninitialized PublicImmutable/],
-		]
-		for (const [name, token, to, amount, refusal] of cases) {
-			const attempt = holder.hub.methods.exit_public(token, to, amount).send(holder.opts as never)
-			await expect(attempt, name).rejects.toThrow(refusal)
-			expect(await publicBalance(holder), name).toBe(before)
-		}
+		const depth = await consumedFromOutbox(world, txHash, exitContentV1({ payee: PAYEE, amount: EXITED_PRIVATELY }))
+		console.log(`N4: Outbox depth ${depth}; private exit to Outbox consume ${((Date.now() - started) / 1000).toFixed(1)} s`)
 	})
 
 	it('N7: the private exit simulates in the app phase, and run ahead of the sponsor it fails with "setup phase"', async () => {
@@ -259,7 +226,8 @@ describe("the hub on a local network", () => {
 		// The same call in the app phase simulates, so the phase is the only difference.
 		await exit.simulate({ from: holder.address, fee: holder.opts.fee } as never)
 		const paid = holder.opts.fee as { paymentMethod: FeePaymentMethod }
-		const app = holder.hub.methods.exit_public(world.token, EthAddress.fromString(PAYEE), 1n)
+		// Any call the app phase takes carries the setup phase's exit; this one reads a mapping.
+		const app = holder.hub.methods.portal_for(world.token)
 		await expect(
 			app.simulate({ from: holder.address, fee: { ...paid, paymentMethod: runInSetup(paid.paymentMethod, exit) } } as never),
 		).rejects.toThrow(/setup phase/)

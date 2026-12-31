@@ -20,8 +20,8 @@ pub fn bridge_content_v1(nullifier: Field, change_commitment: Field, amount: u12
     sha256_to_field(words::<4, 128>([PP_BRIDGE_IN_V1, nullifier, change_commitment, amount]))
 }
 
-/// `H(OUT_V1, payee, amount)`: the content of a screened exit's Outbox message (`exit_public` or
-/// `exit_private`).
+/// `H(OUT_V1, payee, amount)`: the content of a screened exit's Outbox message (`exit_private` or
+/// `exit_private_pair`).
 pub fn exit_content_v1(payee: EthAddress, amount: u128) -> Field {
     let payee = payee_word(payee);
     let amount = amount_word(amount);

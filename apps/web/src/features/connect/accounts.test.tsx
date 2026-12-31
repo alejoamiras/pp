@@ -3,15 +3,16 @@ import { act, cleanup, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, test } from "vitest"
 import { messageOf } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
-import { SHIELD_ELSEWHERE } from "../actions/SpendDialogs"
 import { STAGE_COPY } from "../../data/pending"
-import { labelRow, noteRow, publicNoteRow, renderApp, sections, signIn } from "../../test-utils/app"
+import type { AztecAddress } from "../../data/stack-types"
+import { labelRow, noteRow, renderApp, sections, signIn } from "../../test-utils/app"
 import { shortHex } from "../../ui"
 
 afterEach(cleanup)
 
 const A = ACCOUNTS.aztec
 const B = ACCOUNTS.aztec2
+const OTHER = `0x${"2d".repeat(32)}` as AztecAddress
 
 function tab(address: string): HTMLElement {
 	const found = screen.getAllByTestId("aztec-account").find((t) => t.dataset.address === address)
@@ -36,7 +37,6 @@ describe("several Aztec accounts", () => {
 		expect([tab(A).getAttribute("aria-pressed"), tab(B).getAttribute("aria-pressed")]).toEqual(["true", "false"])
 		const panel = screen.getByTestId("connect-panel")
 		expect(await screen.findAllByTestId("label-row")).toHaveLength(2)
-		expect(await screen.findAllByTestId("public-note-row")).toHaveLength(1)
 
 		await app.user.click(tab(B))
 		expect([panel.dataset.account, tab(B).getAttribute("aria-pressed")]).toEqual([B, "true"])
@@ -52,62 +52,6 @@ describe("several Aztec accounts", () => {
 		await connectBoth(app)
 		expect(tab(A).getAttribute("aria-pressed")).toBe("true")
 		expect(screen.getByTestId("connect-panel").dataset.account).toBe(A)
-	})
-
-	test("a shield to the other account is one tap, says what it links, adds no row here and shows among that tab's public notes", async () => {
-		const app = renderApp()
-		await connectBoth(app)
-		const rows = (await screen.findAllByTestId("label-row")).length
-		const notes = (await screen.findAllByTestId("public-note-row")).length
-		const shield = () => within(screen.getByTestId("public-row")).getByRole("button", { name: "Shield" })
-		await waitFor(() => expect(shield().getAttribute("aria-disabled")).not.toBe("true"))
-		await app.user.click(shield())
-		const dialog = within(await screen.findByTestId("action-dialog"))
-		const to = dialog.getByLabelText("To on Aztec") as HTMLInputElement
-		expect([to.value, dialog.queryByText(SHIELD_ELSEWHERE)]).toEqual([A, null])
-		await app.user.click(dialog.getByTestId("own-recipient"))
-		expect(to.value).toBe(B)
-		dialog.getByText(SHIELD_ELSEWHERE)
-		await app.user.type(dialog.getByLabelText(/Amount/), "5")
-		await app.user.click(dialog.getByRole("button", { name: "Shield" }))
-		await dialog.findByText(/^Shielded\. The recipient sees/)
-		const born = app.control.state().publicNotes.filter((b) => b.owner === B)
-		expect(born.map((b) => b.value)).toEqual(["5000000"])
-		expect(app.control.state().balances.filter((b) => b.owner === B)).toEqual([])
-
-		await app.user.click(dialog.getByRole("button", { name: "Close" }))
-		expect([screen.getAllByTestId("label-row").length, screen.getAllByTestId("public-note-row").length]).toEqual([rows, notes])
-		await app.user.click(tab(B))
-		const row = await waitFor(() => publicNoteRow(BigInt(born[0]?.label ?? "")))
-		row.getByText("5")
-		expect(row.getAllByRole("button").map((b) => b.textContent)).toEqual(["Unshield"])
-		expect(screen.queryAllByTestId("label-row")).toEqual([])
-	})
-
-	test.each([
-		["to this account shows a pending new public note and public notes total", false],
-		["to the other account shows only the public debit as pending", true],
-	])("a shield %s while the wallet holds it", async (_, other) => {
-		const app = renderApp()
-		await connectBoth(app)
-		await screen.findAllByTestId("label-row")
-		act(() => app.control.hangNext("shield"))
-		const shield = () => within(screen.getByTestId("public-row")).getByRole("button", { name: "Shield" })
-		await waitFor(() => expect(shield().getAttribute("aria-disabled")).not.toBe("true"))
-		await app.user.click(shield())
-		const dialog = within(await screen.findByTestId("action-dialog"))
-		if (other) await app.user.click(dialog.getByTestId("own-recipient"))
-		await app.user.type(dialog.getByLabelText(/Amount/), "5")
-		await app.user.click(dialog.getByRole("button", { name: "Shield" }))
-		await dialog.findByText(STAGE_COPY.wallet.title)
-		await app.user.click(dialog.getByRole("button", { name: "Close" }))
-		expect([
-			within(screen.getByTestId("public-row")).queryByText("−5 pending") !== null,
-			screen.queryByTestId("new-public-note-pending") !== null,
-			screen.queryByText(/ in public notes, pending$/) !== null,
-		]).toEqual([true, !other, !other])
-		// A shield's note is never private: the private total does not move.
-		expect(screen.queryByText(/ private, pending$/)).toBeNull()
 	})
 
 	test("a private send to the other account is one tap, and the funds show on that account's tab", async () => {
@@ -193,17 +137,18 @@ describe("several Aztec accounts", () => {
 		const app = renderApp()
 		await connectBoth(app)
 		await screen.findAllByTestId("label-row")
-		act(() => app.control.hangNext("unshield"))
-		await app.user.click(labelRow(LABELS.active).getByRole("button", { name: "Unshield" }))
+		act(() => app.control.hangNext("transferPrivate"))
+		await app.user.click(labelRow(LABELS.active).getByRole("button", { name: "Send from this label" }))
 		const dialog = within(await screen.findByTestId("action-dialog"))
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
-		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
+		await app.user.type(dialog.getByLabelText("Recipient on Aztec"), OTHER)
+		await app.user.click(dialog.getByRole("button", { name: "Send" }))
 		await dialog.findByText(STAGE_COPY.wallet.title)
 		await app.user.click(dialog.getByRole("button", { name: "Close" }))
-		const pending = () => within(screen.getByTestId("public-row")).queryByText(/pending$/)
+		const pending = () => screen.queryByText("−5 pending")
 		expect(pending()).not.toBeNull()
 		await app.user.click(tab(B))
 		expect(pending()).toBeNull()
-		expect(screen.getByTestId("tx-status").textContent).toMatch(/^Unshielding 5 USDC from Fixture account/)
+		expect(screen.getByTestId("tx-status").textContent).toMatch(/^Sending 5 USDC privately from Fixture account/)
 	})
 })

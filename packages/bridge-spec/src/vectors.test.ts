@@ -22,25 +22,6 @@ import {
 import { publicKeyToAddress } from "viem/accounts"
 import { describe, expect, it } from "vitest"
 import {
-	birthId,
-	birthLabel,
-	birthNullifier,
-	requestCompletion,
-	requestEphemeralNullifier,
-	requestKeyHash,
-	requestLabel,
-	requestNullifier,
-	requestSealedValidity,
-	requestSecret,
-	requestValidity,
-	siloedBirthNullifier,
-	siloedRequestCompletion,
-	siloedRequestEphemeralNullifier,
-	siloedRequestNullifier,
-	siloedRequestSealedValidity,
-	siloedRequestValidity,
-} from "./birth"
-import {
 	completedNoteHash,
 	labelledNoteHash,
 	messageNullifier,
@@ -101,7 +82,7 @@ const FLOORS: Record<string, number> = {
 	in: 73,
 	out: 69,
 	ragequit: 71,
-	rejections: 50,
+	rejections: 49,
 	hash1: 20,
 	hash2: 19,
 	commitment: 17,
@@ -112,9 +93,6 @@ const FLOORS: Record<string, number> = {
 	claimKey: 7,
 	claimSalt: 8,
 	claimSecretHash: 8,
-	birth: 12,
-	request: 12,
-	sealedRequest: 14,
 	noteCommitment: 18,
 	noteHash: 18,
 	messageNullifier: 14,
@@ -175,7 +153,6 @@ const REJECT: Record<string, (a: Row) => unknown> = {
 	assertLeanImtMember: (a) => assertLeanImtMember(b(a.leaf), pathOf(a), b(a.root)),
 	combineRoots: (a) => combineRoots(b(a.pool), b(a.birth)),
 	combinedPath: (a) => combinedPath(pathOf(a), a.side as Side, b(a.other)),
-	birthLabel: (a) => birthLabel({ token: aztec(a.token), owner: aztec(a.owner), amount: b(a.amount), birthSecret: b(a.birthSecret) }),
 	decodeValidityPayload: (a) => decodeValidityPayloadV1((a.payload as string[]).map(BigInt)),
 }
 
@@ -309,47 +286,6 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 			const [salt, recipient] = [new Fr(b(r.salt)), aztec(r.recipient)]
 			expect(deriveTokenClaimSecret(salt, recipient).toBigInt(), at).toBe(b(r.secret))
 			expect((await tokenClaimSecretHash(salt, recipient)).toBigInt(), at).toBe(b(r.secretHash))
-		})
-	})
-
-	it("birth", async () => {
-		await forEachRowAsync("birth", async (r, at) => {
-			const [token, owner, birthSecret] = [aztec(r.token), aztec(r.owner), b(r.birthSecret)]
-			const label = birthLabel({ token, owner, amount: b(r.amount), birthSecret })
-			expect(label, at).toBe(b(r.label))
-			expect(birthNullifier({ owner, birthSecret }), at).toBe(b(r.nullifier))
-			expect(await siloedBirthNullifier({ token, owner, birthSecret }), at).toBe(b(r.siloedNullifier))
-			expect(birthId({ label, birthSecret }), at).toBe(b(r.birthId))
-		})
-	})
-
-	it("request", async () => {
-		await forEachRowAsync("request", async (r, at) => {
-			const [token, intake, birthSecret, commitment] = [aztec(r.token), aztec(r.intake), b(r.birthSecret), b(r.commitment)]
-			const keyHash = requestKeyHash({ key: b(r.key) })
-			expect(requestLabel({ token, birthSecret }), at).toBe(b(r.label))
-			expect(requestNullifier({ birthSecret }), at).toBe(b(r.nullifier))
-			expect(await siloedRequestNullifier({ token, birthSecret }), at).toBe(b(r.siloedNullifier))
-			expect(keyHash, at).toBe(b(r.keyHash))
-			expect(requestValidity({ commitment, keyHash, intake }), at).toBe(b(r.validity))
-			expect(await siloedRequestValidity({ token, commitment, keyHash, intake }), at).toBe(b(r.siloedValidity))
-			expect(requestCompletion({ commitment }), at).toBe(b(r.completion))
-			expect(await siloedRequestCompletion({ token, commitment }), at).toBe(b(r.siloedCompletion))
-		})
-	})
-
-	it("sealedRequest", async () => {
-		await forEachRowAsync("sealedRequest", async (r, at) => {
-			const [token, intake, commitment, ephX] = [aztec(r.token), aztec(r.intake), b(r.commitment), b(r.ephX)]
-			const secret = requestSecret({ shared: b(r.shared) })
-			const keyHash = requestKeyHash({ key: b(r.key) })
-			expect(secret, at).toBe(b(r.secret))
-			expect(requestLabel({ token, birthSecret: secret }), at).toBe(b(r.label))
-			expect(keyHash, at).toBe(b(r.keyHash))
-			expect(requestSealedValidity({ commitment, keyHash, intake, ephX }), at).toBe(b(r.validity))
-			expect(await siloedRequestSealedValidity({ token, commitment, keyHash, intake, ephX }), at).toBe(b(r.siloedValidity))
-			expect(requestEphemeralNullifier({ ephX }), at).toBe(b(r.ephemeral))
-			expect(await siloedRequestEphemeralNullifier({ token, ephX }), at).toBe(b(r.siloedEphemeral))
 		})
 	})
 

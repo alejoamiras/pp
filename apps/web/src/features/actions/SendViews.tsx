@@ -88,7 +88,7 @@ export function RoomNote({ account, ...p }: RoomProps & { account: AztecAddress 
 						This account holds more labels than this page has read, so only the labels read so far pay in this{" "}
 						{(p.words ?? SEND_WORDS).noun}.
 					</p>
-					<ShowMore list="balances" account={account} />
+					<ShowMore account={account} />
 				</Callout>
 			) : null}
 			<Room {...p} />

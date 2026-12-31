@@ -1,6 +1,6 @@
 import { useApp, useSignerVerdict } from "../../app/context"
 import type { AztecAction } from "../../data/capabilities"
-import { exitNeedsSpendWallet, grantNeeds, pageOffers, sendNeedsSpendWallet } from "../../data/capabilities"
+import { exitNeedsSpendWallet, pageOffers, sendNeedsSpendWallet } from "../../data/capabilities"
 import { codeOf, pageMessageOf } from "../../data/errors"
 import { type LabelView, labelOpen } from "../../data/labels"
 import type { TxAction } from "../../data/tx"
@@ -46,38 +46,22 @@ export function useActionReason() {
  */
 export const THROUGH_SIGNER: ReadonlySet<TxAction> = new Set(["ragequit", "transferPrivate", "exitPrivate"])
 
-const isLabelSpend = (a: TxAction): a is Parameters<typeof labelOpen>[0] =>
-	a === "transferPrivate" || a === "unshield" || a === "exitPrivate"
+const isLabelSpend = (a: TxAction): a is Parameters<typeof labelOpen>[0] => a === "transferPrivate" || a === "exitPrivate"
 
 /**
- * Why the account's one-amount Unshield or Withdraw to Ethereum is closed: where the wallet seals the withdrawal, the
- * page's verdict on the enclave signer first; then the build's refusal or the grant of each call it may dispatch (the
- * one-label call and the pair), a send in flight or one from this account that may still land, then the notes read its
- * plan rests on. Each label's own state is the plan's to weigh. `undefined` when it is open.
+ * Why the account's one-amount Withdraw to Ethereum is closed: where the wallet seals it, the page's verdict on the
+ * enclave signer first; then the build's refusal or the grant of each call it may dispatch (the one-label call and the
+ * pair), a send in flight or one from this account that may still land, then the notes read its plan rests on. Each
+ * label's own state is the plan's to weigh. `undefined` when it is open.
  */
 export function useLabelsReason() {
 	const { refusal, tx, aztecAccount, source } = useApp()
 	const page = pageOffers(source.deployment)
 	const sealed = exitNeedsSpendWallet(source.deployment)
 	const signer = signerReason(useSignerVerdict().verdict)
-	return (action: "unshield" | "exitPrivate"): string | undefined => {
-		if (action === "exitPrivate" && sealed && signer !== undefined) return signer
-		const pair = action === "exitPrivate" ? "exitPrivatePair" : "unshieldPair"
-		const code = refusal(action) ?? refusal(pair) ?? tx.blocked(action, aztecAccount) ?? refusal("notes")
-		return code === null ? undefined : pageMessageOf(code, page)
-	}
-}
-
-/** Why Request a payment is closed: the opening's grant, then the read of its code, then a send in flight or held. */
-export function useRequestReason() {
-	const { refusal, tx, aztecAccount, source } = useApp()
-	const page = pageOffers(source.deployment)
 	return (): string | undefined => {
-		const refused =
-			grantNeeds("openRequest")
-				.map((a) => refusal(a))
-				.find((r) => r !== null) ?? null
-		const code = refused ?? tx.blocked("openRequest", aztecAccount)
+		if (sealed && signer !== undefined) return signer
+		const code = refusal("exitPrivate") ?? refusal("exitPrivatePair") ?? tx.blocked("exitPrivate", aztecAccount) ?? refusal("notes")
 		return code === null ? undefined : pageMessageOf(code, page)
 	}
 }

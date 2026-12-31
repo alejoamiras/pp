@@ -31,8 +31,7 @@ import { generateKey } from "../keyfile"
 import { toStackManifest } from "../manifest"
 import { remember } from "../redact"
 import { CanaryError } from "../report"
-import { tokenView } from "../token"
-import { birthShortfall, liveBirthLogs, watchFields, watchLists } from "../watch"
+import { olderGeneration, watchFields, watchLists } from "../watch"
 import type { CanaryContext } from "./context"
 import { errorName } from "../errors"
 import { remainderProblem } from "./remainder"
@@ -101,22 +100,23 @@ async function approvedNote(c: CanaryContext, s: BridgeSession) {
 	)
 }
 
-/**
- * Step 1's list watch at the tip's record: a leaf in both lists is reported; more births than shields and
- * request payments fails, and so does a history of either the node did not serve whole.
- */
+/** Step 1's list watch at the tip's record, on a file of this tree's classes only: a declared birth list fails. */
 async function watch(c: Keyless): Promise<void> {
+	const older = await olderGeneration(c.d)
+	if (older) throw new CanaryError("FAILED", "OLDER_GENERATION", older)
 	const tip = await c.spendIo.tip()
 	if (!tip) throw new CanaryError("FAILED", "RPC_EVIDENCE_MISSING", "the node serves no tip")
 	const record = await c.spendIo.record(tip.hash)
 	const snapshot = await c.spendIo.snapshot(record.sequence)
 	if (!snapshot) throw new CanaryError("FAILED", "BOT_SNAPSHOT", `the bot holds no snapshot for sequence ${record.sequence}`)
-	const w = await watchLists(liveBirthLogs(c.node, c.d.bridge.token, tip), record, tip.number, snapshot).catch((e: unknown) => {
+	let alarm: string | undefined
+	try {
+		alarm = watchLists(record, snapshot)
+	} catch (e) {
 		throw e instanceof SnapshotError ? new CanaryError("FAILED", "BOT_SNAPSHOT", e.message) : e
-	})
-	report("lists", watchFields(record, w))
-	const short = birthShortfall(record, w, tip.number)
-	if (short) throw new CanaryError("FAILED", short.kind === "over" ? "BIRTHS_OVER_SOURCES" : "BIRTH_HISTORY_MISSING", short.message)
+	}
+	report("lists", watchFields(record))
+	if (alarm) throw new CanaryError("FAILED", "BIRTH_LIST", alarm)
 }
 
 /**
@@ -156,7 +156,7 @@ async function freshHolder(c: CanaryContext): Promise<Holder> {
 	try {
 		const a = await account(d, secret)
 		report("account", { address: a.address.toString() })
-		return { device: d, account: a, token: tokenView(d.wallet, d.token, a.address) }
+		return { device: d, account: a }
 	} catch (e) {
 		await d.stop()
 		throw e
@@ -238,12 +238,11 @@ const ownerBalance = (c: CanaryContext) =>
 	c.l1.readContract({ address: c.d.pool.asset, abi: erc20Abi, functionName: "balanceOf", args: [c.payee] })
 
 /** The burns against the bridge, then the tickets, the epoch proof and the settles, then the owner's balance delta. */
-export async function exitAll(c: CanaryContext, h: Holder, bridged: bigint): Promise<void> {
+export async function exitAll(c: CanaryContext, bridged: bigint): Promise<void> {
 	const burned = total(c.burns.map((b) => b.amount ?? 0n))
 	// Hardening: the holder is fresh and its two burns spend its one note to zero, so they carry exactly what was
-	// bridged and nothing is public; anything else is value left behind. Checked before the settles, so it holds even
-	// when a settle cannot run.
-	const problem = remainderProblem({ bridged, burned, publicLeft: await h.token.publicBalance() })
+	// bridged; anything else is value left behind. Checked before the settles, so it holds even when a settle cannot run.
+	const problem = remainderProblem({ bridged, burned })
 	if (problem) throw new CanaryError("FAILED", problem.code, problem.detail)
 	// Read before any ticket can be settled: none is until its epoch is proven.
 	const before = await ownerBalance(c)
@@ -277,7 +276,7 @@ export async function runCanary(c: CanaryContext): Promise<void> {
 		gateBurns(c.until, 2)
 		const change = await c.report.step("screenedExit", () => screenedExitWithS1(c, h, claimed))
 		await c.report.step("ragequit", () => ragequitWithS1(c, h, change))
-		await exitAll(c, h, bridged.receipt.amount)
+		await exitAll(c, bridged.receipt.amount)
 	} finally {
 		stopFinality()
 		await h.device.stop()
