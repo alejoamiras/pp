@@ -33,6 +33,8 @@ async function generation(deployerIndex: number, dataDir: string) {
 		chainId: m.chainId,
 		pool: { poolVault: m.pool.poolVault, asset: m.pool.asset },
 		teeRegistry: await deployLocalTeeRegistry(chain),
+		// Checked, so the deploy reads the registry's recipient on L1 and the hub's pair back on L2, and the open re-derives it.
+		hubTee: "checked" as const,
 		factoryBytecode: builtFactoryBytecode(),
 		dataDir,
 	}

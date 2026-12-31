@@ -3,9 +3,11 @@ import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { OUTPUT_SEED_SLOT } from "@pp/bridge-core"
+import { NO_HUB_TEE } from "@pp/bridge-spec/aztec/hub-address"
 import { BIRTH_INTAKE_SLOT } from "@pp/label-paths"
 import { describe, expect, test, vi } from "vitest"
 import { caughtUp } from "../../test-utils/caught-up"
+import { hubStorage } from "../../test-utils/hub-tee"
 import { withRoot } from "../../test-utils/record"
 import { kitNotMember, NOT_MEMBER_MESSAGE } from "../../test-utils/wallet-errors"
 import { stageManifest } from "../capabilities"
@@ -64,7 +66,13 @@ function rig(stage: Stage = "2b", kind: WalletKind = "web") {
 		/** The registry's birth intake: set unless a test pauses it. */
 		getPublicStorageAt: vi.fn(async (_block: unknown, _contract: unknown, _slot: Fr) => new Fr(0x1eaen)),
 	}
-	const aztec: AztecDeps = { deployment: { hub: HUB, token: TOKEN, chainId: 31337 }, node: node as never, current: () => live }
+	const aztec: AztecDeps = {
+		deployment: { hub: HUB, token: TOKEN, chainId: 31337 },
+		// The hub's reads answer an unchecked hub, so `node.getPublicStorageAt` sees only the registry's.
+		node: { ...node, getPublicStorageAt: hubStorage(HUB, node.getPublicStorageAt) } as never,
+		current: () => live,
+		hubTee: NO_HUB_TEE,
+	}
 	let release: (c: LabelCheck) => void = () => {}
 	const checked = new Promise<LabelCheck>((r) => {
 		release = r

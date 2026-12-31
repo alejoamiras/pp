@@ -22,7 +22,7 @@ import type {
 	SignedAspRecordV1,
 	StaleRootCode,
 } from "./stack-types"
-import type { PinPolicy } from "./capabilities"
+import type { CheckedHubPolicy } from "./capabilities"
 import type { PagesRead } from "./paging"
 import type { AllowListCode, UiCode } from "./errors"
 import type { ReceiptId } from "./receipt"
@@ -114,12 +114,18 @@ export interface WalletPort {
 	onDisconnect(f: () => void): () => void
 }
 
+/** Which sign-in signature a prompt asks for: the pool's own, then the one that roots the bridge's keys. */
+export type SignStep = "pool" | "bridge"
+
 export interface SessionPort {
-	/** Asks `sign` for the secret-derivation signature, which stays inside the session. */
-	open(a: { owner: Address; sign(td: TypedDataDefinition): Promise<Hex> }): Promise<Session>
+	/**
+	 * Asks `sign` for the pool's sign-in signature, checks it, then asks for the bridge-keys signature; both stay
+	 * inside the session. A signature the pool's check refuses is never followed by the second prompt.
+	 */
+	open(a: { owner: Address; sign(td: TypedDataDefinition, step: SignStep): Promise<Hex> }): Promise<Session>
 	/**
 	 * Deletes every bridge record this device keeps, and the seed and anchor kept for each claim that did not land. A
-	 * bridge already mined stays recoverable from the signature and the chain (`recover`); an unmined one is forgotten,
+	 * bridge already mined stays recoverable from the bridge-keys signature and the chain (`recover`); an unmined one is forgotten,
 	 * so its note bridges again with no override.
 	 */
 	forget(): Promise<void>
@@ -776,8 +782,8 @@ export interface Deployment {
 	readonly symbol: string
 	/** Its claims publish an S1 the page seals to the enclave signer; absent where they publish none. */
 	readonly claimS1?: true
-	/** The wallet's discovery is pinned to S1s; absent where it is not. */
-	readonly pin?: PinPolicy
+	/** Its hub is checked, so the token's discovery stores a protected output only under an S1; absent where it is not. */
+	readonly checkedHub?: CheckedHubPolicy
 	/** The build bundles no exit co-signer, so it refuses every exit; absent where it bundles one. */
 	readonly noExitCosigner?: true
 }

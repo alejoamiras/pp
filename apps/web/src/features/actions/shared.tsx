@@ -566,7 +566,7 @@ export function ActionShell({ title, description, action, state, onClose, done, 
 }
 
 /** What a landed unshield says next: withdraw from the public balance, or, where the build refuses that, what is left. */
-export const unshieldDone = (d: Pick<Deployment, "pin" | "noExitCosigner">): string =>
+export const unshieldDone = (d: Pick<Deployment, "checkedHub" | "noExitCosigner">): string =>
 	offersExits(d)
 		? "Unshielded. The amount is in your public balance; withdraw it to Ethereum from there."
 		: "Unshielded. The amount is in your public balance on Aztec, where you can shield it again or pay a request with it."

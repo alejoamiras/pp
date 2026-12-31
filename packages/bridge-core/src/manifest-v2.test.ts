@@ -1,12 +1,12 @@
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { describe, expect, it } from "vitest"
-import { hubInstance } from "@pp/bridge-spec/aztec"
+import { hubInstance, NO_HUB_TEE } from "@pp/bridge-spec/aztec"
 import { tokenBridgeHubArtifact } from "./artifacts"
 import { deriveHubTokenInstance } from "./hub-token"
 import { assertManifestTokensDerive, manifestToken, parseManifestV2, parseManifestV2Strict } from "./manifest-v2"
 import { predictPortal } from "./portal-address"
 
-const TOKEN_CLASS_ID = "0x25ea6a316a4b471c2ec45fe8e77946ffed50ab97501a38363325c287e7c4e04f"
+const TOKEN_CLASS_ID = "0x01695c936c8815f0beec3e760446468d2ddf0c74485f78202389a917dcf7b804"
 const FACTORY = "0x3333333333333333333333333333333333333333"
 const IMPL = "0x1111111111111111111111111111111111111111"
 const ERC20 = "0x00000000000000000000000000000000000e2c20"
@@ -15,18 +15,27 @@ const NAME_WORD = "0x005465737420546f6b656e0000000000000000000000000000000000000
 const SYMBOL_WORD = "0x0054535400000000000000000000000000000000000000000000000000000000"
 /** A generation with no ASP registry binds the zero address, which the schema accepts. */
 const NO_REGISTRY = `0x${"0".repeat(64)}`
-const hubRecord = (registry: string) => ({
+type Tee = { registry: string; l2Recipient: string } | null
+/** A checked hub's pair, as a deploy records it. */
+const TEE = { registry: "0x7e00000000000000000000000000000000000007", l2Recipient: `0x${"11".repeat(32)}` }
+const pairOf = (tee: Tee) => ({
+	teeRegistry: tee?.registry ?? NO_HUB_TEE.teeRegistry,
+	teeL2Recipient: tee?.l2Recipient ?? NO_HUB_TEE.teeL2Recipient,
+})
+const hubRecord = (registry: string, tee: Tee) => ({
 	salt: `0x${"0".repeat(24)}${FACTORY.slice(2)}`,
 	constructorArtifact: "constructor",
-	constructorArgs: [TOKEN_CLASS_ID, FACTORY, registry],
+	constructorArgs: [TOKEN_CLASS_ID, FACTORY, registry, pairOf(tee).teeRegistry, pairOf(tee).teeL2Recipient],
 })
 /** Derived as a deploy derives it (`hubInstance`), apart from the `deriveManifestHub` that strict parsing checks against. */
-const hubAt = async (registry: string) =>
-	(await hubInstance(tokenBridgeHubArtifact, { tokenClassId: TOKEN_CLASS_ID, factory: FACTORY, registry })).address.toString()
+const hubAt = async (registry: string, tee: Tee = null) =>
+	(
+		await hubInstance(tokenBridgeHubArtifact, { tokenClassId: TOKEN_CLASS_ID, factory: FACTORY, registry, ...pairOf(tee) })
+	).address.toString()
 const HUB = await hubAt(ASP_REGISTRY)
 
-async function fixture(registry = ASP_REGISTRY) {
-	const hub = registry === ASP_REGISTRY ? HUB : await hubAt(registry)
+async function fixture(registry = ASP_REGISTRY, tee: Tee = null) {
+	const hub = registry === ASP_REGISTRY && tee === null ? HUB : await hubAt(registry, tee)
 	const inst = await deriveHubTokenInstance(
 		AztecAddress.fromStringUnsafe(hub),
 		ERC20,
@@ -47,8 +56,9 @@ async function fixture(registry = ASP_REGISTRY) {
 				guardian: "0x0000000000000000000000000000000000000002",
 			},
 			l2: {
-				hub: { ...hubRecord(registry), address: hub },
+				hub: { ...hubRecord(registry, tee), address: hub },
 				aspRegistry: registry,
+				tee,
 				tokenClassId: TOKEN_CLASS_ID,
 				tokenArtifactSha256: "a".repeat(64),
 			},
@@ -118,15 +128,39 @@ describe("manifest v2 (strict, self-deriving)", () => {
 
 	it("rejects hub constructor args that disagree with the manifest", async () => {
 		const raw = await fixture()
-		raw.bridge.l2.hub.constructorArgs = [TOKEN_CLASS_ID, "0x0000000000000000000000000000000000000009", ASP_REGISTRY]
-		expect(() => parseManifestV2(raw)).toThrow(/hub constructorArgs must be \[tokenClassId, factory, aspRegistry\]/)
+		raw.bridge.l2.hub.constructorArgs = [
+			TOKEN_CLASS_ID,
+			"0x0000000000000000000000000000000000000009",
+			ASP_REGISTRY,
+			...Object.values(NO_HUB_TEE),
+		]
+		expect(() => parseManifestV2(raw)).toThrow(
+			/hub constructorArgs must be \[tokenClassId, factory, aspRegistry, tee\.registry, tee\.l2Recipient\]/,
+		)
+	})
+
+	it("derives a checked hub from its pair, and refuses a record without tee, a pair its args do not carry, and a half pair", async () => {
+		const checked = await parseManifestV2Strict(await fixture(ASP_REGISTRY, TEE))
+		expect(checked.bridge?.l2.tee).toEqual(TEE)
+		expect(checked.bridge?.l2.hub.address).not.toBe(HUB)
+		const older = await fixture()
+		const { tee: _, ...l2 } = older.bridge.l2
+		expect(() => parseManifestV2({ ...older, bridge: { ...older.bridge, l2 } })).toThrow(/bridge\.l2\.tee: /)
+		const unchecked = await fixture(ASP_REGISTRY, TEE)
+		unchecked.bridge.l2.tee = null
+		expect(() => parseManifestV2(unchecked)).toThrow(/hub constructorArgs must be/)
+		const half = await fixture()
+		half.bridge.l2.tee = { registry: TEE.registry, l2Recipient: NO_HUB_TEE.teeL2Recipient }
+		expect(() => parseManifestV2(half)).toThrow(/both non-zero/)
 	})
 
 	it("rejects hub constructor args that differ in the class id, the registry or the count, and another constructor", async () => {
+		const zero = Object.values(NO_HUB_TEE)
 		for (const args of [
-			[ASP_REGISTRY, FACTORY, ASP_REGISTRY],
-			[TOKEN_CLASS_ID, FACTORY, TOKEN_CLASS_ID],
-			[TOKEN_CLASS_ID, FACTORY, ASP_REGISTRY, ASP_REGISTRY],
+			[ASP_REGISTRY, FACTORY, ASP_REGISTRY, ...zero],
+			[TOKEN_CLASS_ID, FACTORY, TOKEN_CLASS_ID, ...zero],
+			[TOKEN_CLASS_ID, FACTORY, ASP_REGISTRY],
+			[TOKEN_CLASS_ID, FACTORY, ASP_REGISTRY, ...zero, ASP_REGISTRY],
 		]) {
 			const raw = await fixture()
 			raw.bridge.l2.hub.constructorArgs = args

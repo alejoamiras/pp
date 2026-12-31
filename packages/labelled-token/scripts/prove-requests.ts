@@ -26,7 +26,7 @@ import {
 import { labelledTokenArtifact } from "../src/index"
 import { prove } from "../test/net/internals"
 import { deployRegistry, tree } from "../test/net/registry"
-import { balance, type Device, deployOpts, publicBalance, seeded, sendOpts, stubArtifact } from "../test/net/token"
+import { balance, type Device, deployOpts, deployStub, publicBalance, seeded, sendOpts, stubArtifact } from "../test/net/token"
 
 const SAMPLES = 5
 const L = 0x1abe1n
@@ -87,7 +87,7 @@ async function bench(nodeUrl: string, gen6: ContractArtifact) {
 	const minter: Device = { wallet: base.wallet, from: base.relayer, fee: base.fee }
 	const registry = await deployRegistry(minter, base.node)
 	const word = (s: string) => wordToNoirString(toWord(utf8(s)))
-	const stub = await Contract.deploy(base.wallet, stubArtifact, [], undefined).send(deployOpts(minter) as never)
+	const stub = { instance: await deployStub(minter) }
 	const deploy = (artifact: ContractArtifact) =>
 		Contract.deploy(
 			base.wallet,

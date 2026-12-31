@@ -9,7 +9,6 @@ import {
 	type CapabilityTargets,
 	inStage,
 	isBuildRefusal,
-	pinScopes,
 	registeredBy,
 	requiredEvents,
 	requiredScopes,
@@ -34,12 +33,11 @@ export function canDispatch(grant: Grant | null, action: AztecAction, stage: Sta
 	if (grant === null || !inStage(action, stage) || buildRefusal(action, t) !== undefined) return false
 	if (!registeredBy(action).every((c) => grant.contracts.includes(t[c]))) return false
 	if (!requiredEvents(action, t).every((c) => grant.privateEvents.includes(c))) return false
-	// Every action registers the token, which a pinned deployment pins first.
-	return [...requiredScopes(action, t), ...pinScopes(t)].every((k) => grant.scopes.has(k))
+	return requiredScopes(action, t).every((k) => grant.scopes.has(k))
 }
 
 /**
- * Why an action cannot be dispatched: the stage never requests it, the build refuses it (its pinned discovery, or no
+ * Why an action cannot be dispatched: the stage never requests it, the build refuses it (its checked hub, or no
  * exit co-signer), no Aztec wallet is connected, or its grant leaves it out.
  */
 export type Refusal = "STAGE_UNSUPPORTED" | BuildRefusal | "AZTEC_NOT_CONNECTED" | "NOT_GRANTED"

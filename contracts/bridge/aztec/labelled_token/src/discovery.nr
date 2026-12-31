@@ -1,13 +1,17 @@
-//! The token's message discovery. Without a discovery pin, the handler stores each protected output an
-//! `OUTPUT_MSG_TYPE_ID` message names, as a standard note message would. With one, it stores an output only if the S1
-//! its transaction publishes passes every `output_refusal` check against the pin, and drops it otherwise. A later spend
-//! is held to the same checks, save that it proves its key's registration with a witness of its own while discovery
-//! needs the S1 to name that registration's index. Standard and partial note messages go through the contract's own
-//! compute functions, which store only a `PublicLabelledNote` in `public_notes`.
+//! The token's message discovery. The token's minter, a `TokenBridgeHub`, names the link its protected outputs are
+//! taken under, at the storage slots `pp_hash::link` names: a TEE registry, that registry's L2 recipient, and the hub's
+//! portal for the token. Under a hub that names neither, the handler stores each protected output an
+//! `OUTPUT_MSG_TYPE_ID` message names, as a standard note message would. Otherwise it stores an output only if the S1
+//! its transaction publishes passes every `output_refusal` check against that link, and drops it otherwise. A later
+//! spend is held to the same checks, save that it proves its key's registration with a witness of its own while
+//! discovery needs the S1 to name that registration's index. Standard and partial note messages go through the
+//! contract's own compute functions, which store only a `PublicLabelledNote` in `public_notes`.
 
-use crate::{LabelledToken, note::{LabelledNote, PublicLabelledNote}, outputs::OUTPUT_MSG_TYPE_ID};
+use crate::{LabelledToken, LabelledToken::Config, note::{LabelledNote, PublicLabelledNote}, outputs::OUTPUT_MSG_TYPE_ID};
 use asp_registry::label_check::SPEND_WINDOW;
 use aztec::{
+    ephemeral::EphemeralArray,
+    history::storage::public_storage_historical_read,
     messages::{
         discovery::private_notes::process_private_note_msg, encoding::MAX_MESSAGE_CONTENT_LEN,
         logs::note::MAX_NOTE_PACKED_LEN, processing::ResolvedTx,
@@ -16,26 +20,88 @@ use aztec::{
     oracle::{
         execution::get_utility_context, get_l1_to_l2_membership_witness::try_get_l1_to_l2_membership_witness,
         get_membership_witness::get_maybe_block_hash_membership_witness, message_processing::get_tx_effect,
+        storage::storage_read,
     },
     protocol::{
         abis::block_header::BlockHeader,
-        address::AztecAddress,
+        address::{AztecAddress, EthAddress},
         constants::ARCHIVE_HEIGHT,
-        hash::{compute_siloed_note_hash, compute_siloed_private_log_first_field},
+        hash::{compute_siloed_note_hash, compute_siloed_private_log_first_field, poseidon2_hash, sha256_to_field},
         merkle_tree::root::root_from_sibling_path,
+        storage::map::derive_storage_slot_in_map,
         traits::{FromField, Hash, Packable, ToField},
     },
     utils::array::{subarray, subbvec},
 };
-use crate::discovery_pin::{load_discovery_pin, note_unpinned_discovery};
 use aztec::protocol::logging::warn_log_format;
 use pp_hash::{
+    link::{HUB_PORTAL_OF_SLOT, HUB_TEE_L2_RECIPIENT_SLOT, HUB_TEE_REGISTRY_SLOT, link_hash_v1},
     validity::{
-        ChainView, DiscoveryPin, OUTPUT_TAKEN, output_refusal, REFUSED_ANCHOR, REFUSED_DA, REFUSED_EXPIRED,
+        ChainView, DiscoveryLink, OUTPUT_TAKEN, output_refusal, REFUSED_ANCHOR, REFUSED_DA, REFUSED_EXPIRED,
         REFUSED_HELD, REFUSED_LINK, REFUSED_LISTING, REFUSED_NULLIFIERS, REFUSED_REGISTRATION,
     },
     validity_da::VALIDITY_DA_TAG_V1,
 };
+
+/// Ephemeral slot of the sync's `minter_link`, read on the first output message the sync handles.
+global MINTER_LINK_SLOT: Field = sha256_to_field("PP_LABELLED_TOKEN::MINTER_LINK".as_bytes());
+
+/// The value a `PublicImmutable` of `address` holds at `slot` in the state `header` commits to, none if it was never
+/// written. The node serves the value; the hash beside it is read from `header`'s public data tree, so a served value
+/// that does not match it is a read that failed, and fails.
+pub(crate) unconstrained fn immutable_at<T, let M: u32>(header: BlockHeader, address: AztecAddress, slot: Field) -> Option<T>
+where
+    T: Packable<N = M>,
+{
+    let hash = public_storage_historical_read(header, slot + M as Field, address);
+    if hash == 0 {
+        Option::none()
+    } else {
+        let value: T = storage_read(header, address, slot);
+        assert(poseidon2_hash(value.pack()) == hash, "pp discovery: a public value the node served does not match its hash");
+        Option::some(value)
+    }
+}
+
+/// The link the token `token`'s minter names in the state `header` commits to, none for a minter that names neither a
+/// TEE registry nor its recipient. The values are read at the hub's slots, whatever the minter's class: a minter that
+/// holds none there, as every contract but a `TokenBridgeHub` does, fails; so does one that names one value without
+/// the other, which the hub's constructor refuses, or a registry without a portal for the token.
+pub(crate) unconstrained fn minter_link(header: BlockHeader, token: AztecAddress) -> Option<DiscoveryLink> {
+    let config: Config = immutable_at(header, token, LabelledToken::storage_layout().config.slot).expect(
+        f"pp discovery: the token holds no config",
+    );
+    let hub = config.minter;
+    let tee_registry: EthAddress = immutable_at(header, hub, HUB_TEE_REGISTRY_SLOT).expect(
+        f"pp discovery: the token's minter is not a pp hub: it holds no TEE registry",
+    );
+    let tee_l2_recipient: AztecAddress = immutable_at(header, hub, HUB_TEE_L2_RECIPIENT_SLOT).expect(
+        f"pp discovery: the token's minter is not a pp hub: it holds no TEE L2 recipient",
+    );
+    if tee_registry.is_zero() & tee_l2_recipient.is_zero() {
+        Option::none()
+    } else {
+        assert(
+            !tee_registry.is_zero() & !tee_l2_recipient.is_zero(),
+            "pp discovery: the token's minter names a TEE registry or recipient without the other",
+        );
+        let portal: EthAddress = immutable_at(header, hub, derive_storage_slot_in_map(HUB_PORTAL_OF_SLOT, token)).expect(
+            f"pp discovery: the token's minter holds no portal for it",
+        );
+        let link_hash =
+            link_hash_v1(header.chain_id(), header.version(), tee_registry, tee_l2_recipient, hub, token, portal);
+        Option::some(DiscoveryLink { tee_registry, tee_l2_recipient, link_hash })
+    }
+}
+
+/// `minter_link`, read once per sync: every message a sync handles is read against one header.
+pub(crate) unconstrained fn sync_link(header: BlockHeader, token: AztecAddress) -> Option<DiscoveryLink> {
+    let cached: EphemeralArray<Option<DiscoveryLink>> = EphemeralArray::at(MINTER_LINK_SLOT);
+    if cached.len() == 0 {
+        cached.push(minter_link(header, token));
+    }
+    cached.get(0)
+}
 
 /// The note an output message carries, if it is a `LabelledNote` in `private_balances`: both fields come from the
 /// sender, so either alone would let a message place a note elsewhere.
@@ -181,23 +247,23 @@ pub(crate) unconstrained fn block_time(number: u32, block_hash: Field) -> u64 {
     header.timestamp()
 }
 
-/// `output_refusal` of the output with siloed note hash `siloed_note_hash` in transaction `tx`, against this PXE's
-/// synced header, its L1→L2 tree and its archive. The PXE resolved `tx` at or below that header, from a log or a
-/// receipt, so an effect the node does not return is a read that failed, and fails: a node whose receipts lag its
-/// logs, or a reorg between the two reads, would otherwise drop the output for good once the PXE stops re-reading
-/// its log.
+/// `output_refusal` of the output with siloed note hash `siloed_note_hash` in transaction `tx` against `link`, this
+/// PXE's synced `header`, its L1→L2 tree and its archive. The PXE resolved `tx` at or below that header, from a log or
+/// a receipt, so an effect the node does not return is a read that failed, and fails: a node whose receipts lag its
+/// logs, or a reorg between the two reads, would otherwise drop the output for good once the PXE stops re-reading its
+/// log.
 pub(crate) unconstrained fn output_verdict(
     token: AztecAddress,
-    pin: DiscoveryPin,
+    header: BlockHeader,
+    link: DiscoveryLink,
     tx: ResolvedTx,
     siloed_note_hash: Field,
 ) -> u8 {
     let effect = get_tx_effect(tx.tx_hash).expect(
         f"pp discovery: the node returned no effect of a resolved transaction",
     );
-    let header = get_utility_context().block_header();
     output_refusal(
-        pin,
+        link,
         siloed_note_hash,
         effect,
         compute_siloed_private_log_first_field(token, VALIDITY_DA_TAG_V1),
@@ -238,11 +304,12 @@ unconstrained fn warn_dropped(verdict: u8, tx_hash: Field, siloed_note_hash: Fie
     }
 }
 
-/// Whether the pinned checks take the output an `OUTPUT_MSG_TYPE_ID` message carries. A message that carries none is
-/// let through: `process_private_note_msg` stores nothing for it.
+/// Whether the checks against `link` take the output an `OUTPUT_MSG_TYPE_ID` message carries. A message that carries
+/// none is let through: `process_private_note_msg` stores nothing for it.
 unconstrained fn output_taken(
     token: AztecAddress,
-    pin: DiscoveryPin,
+    header: BlockHeader,
+    link: DiscoveryLink,
     tx: ResolvedTx,
     msg_metadata: u64,
     msg_content: BoundedVec<Field, MAX_MESSAGE_CONTENT_LEN>,
@@ -251,7 +318,7 @@ unconstrained fn output_taken(
     if siloed.is_none() {
         true
     } else {
-        let verdict = output_verdict(token, pin, tx, siloed.unwrap_unchecked());
+        let verdict = output_verdict(token, header, link, tx, siloed.unwrap_unchecked());
         if verdict != OUTPUT_TAKEN {
             warn_dropped(verdict, tx.tx_hash, siloed.unwrap_unchecked());
         }
@@ -269,8 +336,9 @@ unconstrained fn names_another_owner(
 }
 
 /// Every check refuses by returning, so one hostile transaction cannot stop a sync. A read of this PXE's own chain
-/// that fails (no header, no effect of a resolved transaction, a witness that does not fold) fails the sync instead,
-/// which the next sync retries: taking it for a refusal would drop a valid output for good.
+/// that fails (no header, no effect of a resolved transaction, a witness that does not fold, a minter that holds no
+/// link) fails the sync instead, which the next sync retries: taking it for a refusal would drop a valid output for
+/// good.
 pub unconstrained fn handle_message(
     contract_address: AztecAddress,
     msg_type_id: u64,
@@ -280,12 +348,12 @@ pub unconstrained fn handle_message(
     scope: AztecAddress,
 ) {
     if (msg_type_id == OUTPUT_MSG_TYPE_ID) & !names_another_owner(msg_content, scope) {
-        let pin = load_discovery_pin(contract_address);
-        let taken = if pin.is_none() {
-            note_unpinned_discovery(contract_address);
+        let header = get_utility_context().block_header();
+        let link = sync_link(header, contract_address);
+        let taken = if link.is_none() {
             true
         } else {
-            output_taken(contract_address, pin.unwrap_unchecked(), resolved_tx, msg_metadata, msg_content)
+            output_taken(contract_address, header, link.unwrap_unchecked(), resolved_tx, msg_metadata, msg_content)
         };
         if taken {
             process_private_note_msg(

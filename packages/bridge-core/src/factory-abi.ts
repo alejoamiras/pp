@@ -256,8 +256,12 @@ export const PROCESSOR_PORTAL_ABI = [
 	{ type: "error", name: "ECDSAInvalidSignatureS", inputs: [{ name: "s", type: "bytes32" }] },
 ] as const
 
-/** The enclave registry's reads a deploy makes: the keys it logged, and whether it still holds one. */
+/**
+ * The enclave registry's reads a deploy makes: the keys it logged, whether it still holds one, and the L2 recipient its
+ * `register_signer` messages name.
+ */
 export const TEE_REGISTRY_ABI = [
+	{ type: "function", name: "L2_RECIPIENT", stateMutability: "view", inputs: [], outputs: [{ name: "", type: "bytes32" }] },
 	{
 		type: "function",
 		name: "isTeeRegistered",

@@ -89,6 +89,8 @@ export async function deployEverything(net: { anvilUrl: string; nodeUrl: string 
 			guardianL1: l1.account.address,
 			aspRegistry: await ensureSandboxAspRegistry(l2),
 			teeRegistry,
+			// No sandbox page seals an S1, so its claims and sends must reach their recipients' discovery without one.
+			hubTee: "unchecked",
 			factoryBytecode: builtFactoryBytecode(),
 		},
 		journal,

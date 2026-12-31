@@ -30,7 +30,9 @@ behind its local host (`@pp/bridge-core/stack-signer`). The enclave runs in a pr
 gets a loopback HTTP front on a port claimed as `<runId>-signer`, which admits that one page origin. The step registers
 the enclave's own key on that registry, which the generation then binds, and the manifest names the front's origin as
 `bridge.signer.url`. The generation deploys only onto a registry that holds a key, and this one holds the signer's
-alone, so no co-signer that skips the policy is taken. It refuses any chain but 31337. Without the flag nothing changes: `src/manifest-default.test.ts` pins the default
+alone, so no co-signer that skips the policy is taken. Its hub is checked: it names that registry and its L2
+recipient, so the token's discovery takes a protected output only under an S1 of the generation's link. Without the
+flag the hub is unchecked, and the token stores every protected output as a note. It refuses any chain but 31337. Without the flag nothing changes: `src/manifest-default.test.ts` pins the default
 manifest byte for byte, and `src/steps.test.ts` pins the step list. The `bot` step starts `@pp/asp-bot` as
 `<runId>-bot` on the bridge's ASP registry, whose poster and intake it derives from the run id, and
 approves the births of the bridge's labelled token. It finishes only once the first post has

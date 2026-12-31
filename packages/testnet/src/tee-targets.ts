@@ -18,6 +18,7 @@ export const TEE_REGISTRY_ABI = parseAbi([
 	"function TEE_NITRO_VALIDATOR() view returns (address)",
 	"function INBOX() view returns (address)",
 	"function PCR0_HASH() view returns (bytes32)",
+	"function L2_RECIPIENT() view returns (bytes32)",
 	"function isTeeRegistered(address tee) view returns (bool)",
 	"function verifyTeeCACert(bytes cert, bytes32 parentCertHash) returns (bytes32)",
 	"function verifyTeeClientCert(bytes cert, bytes32 parentCertHash) returns (bytes32)",
@@ -146,6 +147,32 @@ export async function checkedRegistry(
 	return checkedRegistryPinning(l1, n, at, l2Recipient, pcr0Hash(pcr0), blockHash, pollMs)
 }
 
+/**
+ * A rehearsal's pin of its stack's own registry, whose `L2_RECIPIENT` and `PCR0_HASH` must be the pin's.
+ * @throws GuardError `pins`
+ */
+export async function stackRegistryPin(l1: Reader, registry: Address, pcr0HashWord: Hex, teeL2Recipient: Hex) {
+	const read = <F extends "L2_RECIPIENT" | "PCR0_HASH" | "TEE_CERT_MANAGER" | "TEE_NITRO_VALIDATOR">(functionName: F) =>
+		l1.readContract({ address: registry, abi: TEE_REGISTRY_ABI, functionName })
+	const [recipient, hash, certManager, nitroValidator] = await Promise.all([
+		read("L2_RECIPIENT"),
+		read("PCR0_HASH"),
+		read("TEE_CERT_MANAGER"),
+		read("TEE_NITRO_VALIDATOR"),
+	])
+	if (recipient.toLowerCase() !== teeL2Recipient.toLowerCase())
+		refuse(`the stack's registry ${registry} names L2_RECIPIENT ${recipient}, the bridge pins ${teeL2Recipient}`)
+	if (hash.toLowerCase() !== pcr0HashWord.toLowerCase())
+		refuse(`the stack's registry ${registry} pins PCR0_HASH ${hash}, the bridge pins ${pcr0HashWord}`)
+	return {
+		registry,
+		certManager: certManager as Address,
+		nitroValidator: nitroValidator as Address,
+		pcr0Hash: pcr0HashWord,
+		teeL2Recipient,
+	}
+}
+
 /** {@link checkedRegistry} against a `PCR0_HASH` word rather than the PCR0 it hashes. */
 async function checkedRegistryPinning(
 	l1: Reader,
@@ -193,8 +220,9 @@ export async function registrationTargets(
 }
 
 /**
- * The standalone registry a bridge pins, held to that pin: its TeeRegistry, CertManager and NitroValidator on their
- * code, with the pinned recipient and PCR0 hash, which off the local chain may be no TEST-ONLY image's. That the
+ * The registry a bridge pins, held to that pin: a standalone one's TeeRegistry, CertManager and NitroValidator on their
+ * code, with the pinned recipient and PCR0 hash, which off the local chain may be no TEST-ONLY image's; on the local
+ * chain without a `tee` section, the stack's own registry, whose recipient and PCR0 hash must be the pin's. That the
  * implementation binds this registry is `checkBeforeOpen`'s check, through `openContextOf`. Returns the targets and the
  * pin; `undefined`, with no read, for a bridge without a pin.
  * @throws GuardError `pins`
@@ -202,7 +230,10 @@ export async function registrationTargets(
 export async function checkedTeePin(l1: Reader, d: Full): Promise<(RegistryTargets & { pcr0Hash: Hex; teeL2Recipient: Hex }) | undefined> {
 	const { teeRegistry, pcr0Hash: hash, teeL2Recipient } = d.bridge
 	if (teeRegistry === undefined || hash === undefined || teeL2Recipient === undefined) return undefined
-	if (!d.tee) return refuse("the bridge pins a standalone registry the file has no tee section for")
+	if (!d.tee) {
+		if (d.network.l1ChainId !== LOCAL) return refuse("the bridge pins a standalone registry the file has no tee section for")
+		return stackRegistryPin(l1, teeRegistry, hash, teeL2Recipient)
+	}
 	if (d.network.l1ChainId !== LOCAL && TEST_ONLY_PCR0_HASHES.includes(hash.toLowerCase() as Hex))
 		refuse(`the bridge pins PCR0 hash ${hash}, a TEST-ONLY image's, on chain ${d.network.l1ChainId}`)
 	const { certManager, nitroValidator } = d.tee

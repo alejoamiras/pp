@@ -1,7 +1,9 @@
 import { readdirSync, readFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { describe, expect, test } from "vitest"
-import { classPinsProblem, treeHub, treeTokenClassId } from "./class-pins"
+import { hubInstance, NO_HUB_TEE } from "@pp/bridge-spec/aztec/hub-address"
+import { tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
+import { classPinsProblem, hubTeeOf, treeHub, treeTokenClassId } from "./class-pins"
 import { parseDeployment, requireSections } from "./schema"
 
 const DIR = resolve(import.meta.dirname, "../deployments")
@@ -40,7 +42,7 @@ describe("class pins", () => {
 		const hub = await treeHub(d.bridge)
 		const other = `0x${"1".repeat(64)}` as const
 		expect(await classPinsProblem({ ...d, bridge: { ...d.bridge, hub: other } })).toBe(
-			`bridge.hub ${other} is not the hub of this tree's TokenBridgeHub class ${hub.currentContractClassId.toString()} for bridge.factory, bridge.registry and that token class, which is ${hub.address.toString()}; build it from a commit whose bridge contracts made it`,
+			`bridge.hub ${other} is not the hub of this tree's TokenBridgeHub class ${hub.currentContractClassId.toString()} for bridge.factory, bridge.registry, the bridge's TEE pin and that token class, which is ${hub.address.toString()}; build it from a commit whose bridge contracts made it`,
 		)
 		for (const edit of [{ factory: "0x2000000000000000000000000000000000000001" as const }, { registry: other }])
 			expect(await classPinsProblem({ ...d, bridge: { ...d.bridge, ...edit } }), Object.keys(edit)[0]).toMatch(
@@ -50,5 +52,24 @@ describe("class pins", () => {
 		expect(await classPinsProblem({ ...d, bridge: { ...d.bridge, registry: outside } })).toMatch(
 			/^the hub pins derive no hub: .*field modulus/,
 		)
+	})
+
+	// Fails if a generation whose bridge pins a TEE registry, the one its portals take co-signatures from, passes with
+	// an unchecked hub, for which the enclave signs nothing and no exit pays.
+	test("a bridge with a TEE pin is held to the checked hub of that pin, and the unchecked one is refused", async () => {
+		const d = await madeHere("testnet-own-g8.json")
+		const pin = hubTeeOf(d.bridge)
+		expect(pin).toEqual({ teeRegistry: d.bridge.teeRegistry, teeL2Recipient: d.bridge.teeL2Recipient })
+		expect(await classPinsProblem(d)).toBeUndefined()
+		const unchecked = await hubInstance(tokenBridgeHubArtifact, {
+			tokenClassId: d.expected.tokenClassId,
+			factory: d.bridge.factory,
+			registry: d.bridge.registry,
+			...NO_HUB_TEE,
+		})
+		expect(await classPinsProblem({ ...d, bridge: { ...d.bridge, hub: unchecked.address.toString() as `0x${string}` } })).toMatch(
+			/^bridge\.hub .* is not the hub of this tree's/,
+		)
+		expect(hubTeeOf({ teeRegistry: undefined, teeL2Recipient: undefined })).toEqual(NO_HUB_TEE)
 	})
 })

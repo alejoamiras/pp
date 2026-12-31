@@ -2,7 +2,8 @@ use aztec::macros::aztec;
 
 /// The bridge hub's stand-in in the token's tests: it is the token's minter, and it burns for its own
 /// caller, as the hub does. Tests that call the token directly as the minter would pass in the TXE's
-/// shared key store where the network would reject them.
+/// shared key store where the network would reject them. It holds the hub's link values where the hub
+/// holds them, so the token's discovery reads it as a hub, and a test can rewrite them.
 #[aztec]
 pub contract BridgeStub {
     use aztec::{
@@ -11,11 +12,17 @@ pub contract BridgeStub {
         messages::delivery::MessageDelivery,
         protocol::{
             abis::function_selector::FunctionSelector,
-            address::AztecAddress,
+            address::{AztecAddress, EthAddress},
+            storage::map::derive_storage_slot_in_map,
             traits::{Serialize, ToField},
         },
+        utils::WithHash,
     };
-    use pp_hash::{LabelPath, MAX_DEPTH};
+    use pp_hash::{
+        LabelPath,
+        link::{HUB_PORTAL_OF_SLOT, HUB_TEE_L2_RECIPIENT_SLOT, HUB_TEE_REGISTRY_SLOT},
+        MAX_DEPTH,
+    };
 
     // Raw selectors: the token's tests import this contract, so it cannot import the token. A test in
     // `@pp/labelled-token` pins each signature to the token's ABI.
@@ -33,6 +40,19 @@ pub contract BridgeStub {
     #[event]
     struct HandshakeProbe {
         value: Field,
+    }
+
+    /// The hub's `tee_registry` and `tee_l2_recipient`, any pair, zero included.
+    #[external("public")]
+    fn set_tee(tee_registry: EthAddress, tee_l2_recipient: AztecAddress) {
+        self.context.storage_write(HUB_TEE_REGISTRY_SLOT, WithHash::new(tee_registry));
+        self.context.storage_write(HUB_TEE_L2_RECIPIENT_SLOT, WithHash::new(tee_l2_recipient));
+    }
+
+    /// The hub's `portal_of` entry for `token`.
+    #[external("public")]
+    fn set_portal(token: AztecAddress, portal: EthAddress) {
+        self.context.storage_write(derive_storage_slot_in_map(HUB_PORTAL_OF_SLOT, token), WithHash::new(portal));
     }
 
     #[external("private")]

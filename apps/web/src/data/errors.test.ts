@@ -180,7 +180,7 @@ describe("the page's sentences", () => {
 	})
 
 	// Fails if a sentence names an action the page refuses as one that waits or still works: Send, Unshield and Request
-	// a payment on a pinned page, Unshield where the wallet seals Send, Withdraw from a label on a page without exits.
+	// a payment on a checked hub's page, Unshield where the wallet seals Send, Withdraw from a label on a page without exits.
 	test.each([
 		{
 			page: { exits: true, privateExits: true, ragequit: true, send: true, unshield: true, requests: true },

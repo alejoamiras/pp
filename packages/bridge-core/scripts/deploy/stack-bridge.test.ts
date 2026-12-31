@@ -55,6 +55,7 @@ describe("deployBridgeGeneration", () => {
 			pool: { poolVault: `0x${"11".repeat(20)}`, asset: `0x${"12".repeat(20)}` },
 			deployerKey: `0x${"01".repeat(32)}`,
 			teeRegistry: `0x${"7e".repeat(20)}`,
+			hubTee: "unchecked",
 			factoryBytecode: "0xfac7041e",
 			dataDir: "/nonexistent",
 		} as const
@@ -128,6 +129,7 @@ describe("deployBridgeGeneration with an approved rollup", () => {
 			pool: { poolVault: `0x${"11".repeat(20)}`, asset: `0x${"12".repeat(20)}` },
 			deployerKey: `0x${"01".repeat(32)}`,
 			teeRegistry: `0x${"7e".repeat(20)}`,
+			hubTee: "unchecked",
 			factoryBytecode: "0xfac7041e",
 			teeKey: "optional",
 			expectedRollup: approved,

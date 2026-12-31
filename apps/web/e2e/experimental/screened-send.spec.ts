@@ -5,15 +5,15 @@
  * the background under its CSP and CORS, never at Send; the send takes the last record read, the wallet builds and
  * seals the labels' `transfer_private_labels` under it, the page relays the sealed request to the stack's enclave
  * signer through the front and its sealed answer back to the wallet, which opens it, checks the S1 and sends the spend
- * once (`sendSealedSpend`); the other account's tab then reads both parts, which its pinned wallet stores only under
- * that S1. The mined transaction carries the enclave's screened S1, and the same handle again answers the same
- * transaction with nothing more sent. The panel's Withdraw to Ethereum then sends what the send left to a fresh payee in one
+ * once (`sendSealedSpend`); the other account's tab then reads both parts, which its wallet's discovery under the
+ * checked hub stores only under that S1. The mined transaction carries the enclave's screened S1, and the same handle
+ * again answers the same transaction with nothing more sent. The panel's Withdraw to Ethereum then sends what the send left to a fresh payee in one
  * `exit_private`, which the wallet seals from the page's `screened-exit` intent as it sealed the send; the mined exit
  * carries the enclave's screened S1 for its one message, and the payee holds one ticket for it. First, a record with
  * one signature digit changed, served to the page's background read, stops the send with no seal, consent or send in
  * the wallet. No cheaper layer shows these: the bot's real record read by the bundled page, the SDK's iframe transport
  * carrying both intents and their answers, the enclave's record checks against a real record, and the recipient's
- * pinned wallet keeping both notes. Payer: anvil's dev accounts and the SponsoredFPC. Its own pool user, so the seeded
+ * wallet keeping both notes under the checked hub. Payer: anvil's dev accounts and the SponsoredFPC. Its own pool user, so the seeded
  * notes other specs pin stay as they are. Measured 2.7 min on CI's local stack (29 Dec 2026) without the withdrawal,
  * the stack's boot aside; the send, with its wait for the page's next background read, took 73 s. The withdrawal waits
  * on no read and is estimated at 40 s more.
@@ -147,8 +147,8 @@ async function serveRecord(page: Page, s: Seeded, text: string): Promise<() => P
 // Fails if the page cannot read the bot's record under its CSP and CORS, has the wallet seal, approve or send anything
 // under a record the ASP's key did not sign, cannot have the wallet build and seal a screened transfer or a screened
 // exit through the SDK's transport, sends either more than once, publishes an S1 other than the enclave's screened one
-// for either, pays the payee other than one ticket for the exit, or if the recipient's pinned wallet does not keep the
-// note.
+// for either, pays the payee other than one ticket for the exit, or if the recipient's wallet does not keep the note
+// under the checked hub.
 test("sends from two bridged labels in one transaction to the other account under the ASP's signed record, after a record the ASP did not sign stopped it, then withdraws the rest", async ({
 	page,
 	run,

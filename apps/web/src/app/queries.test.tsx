@@ -8,6 +8,7 @@ import { AllowListError, StatusLimitReached } from "../data/errors"
 import { createFixtureSource } from "../data/fixtures"
 import { labelStateOf } from "../features/balances/label-state"
 import type { BridgeClient, ExitTicket as CoreExitTicket, TicketEvent } from "@pp/bridge-core"
+import { NO_HUB_TEE } from "@pp/bridge-spec/aztec/hub-address"
 import { stackExits } from "../data/adapters/exits"
 import { joinedReports } from "../data/read-limiter"
 import type { AllowListView, ExitRow, ListLoad, RequestStatus } from "../data/ports"
@@ -790,7 +791,12 @@ describe("a payee's exits", () => {
 		const exits = stackExits({
 			manifest: {} as never,
 			deployment: { id: "d" },
-			aztec: { deployment: { hub: TOKEN as never, token: TOKEN as never, chainId: 31337 }, node: {} as never, current: () => null },
+			aztec: {
+				deployment: { hub: TOKEN as never, token: TOKEN as never, chainId: 31337 },
+				node: {} as never,
+				current: () => null,
+				hubTee: NO_HUB_TEE,
+			},
 			notes: async () => [],
 			l1: { settleWallet: vi.fn() } as never,
 			client: bridge as unknown as BridgeClient,

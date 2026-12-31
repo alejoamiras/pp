@@ -5,7 +5,7 @@ import { messageOf, pageMessageOf } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import { STAGE_COPY } from "../../data/pending"
 import type { AztecPort } from "../../data/ports"
-import { PIN_POLICY } from "../../data/adapters/discovery-pin"
+import { CHECKED_HUB } from "../../data/adapters/checked-hub"
 import { connectAztec, FIXTURE_PAGE, labelRow, receiptsReading, renderApp, signIn } from "../../test-utils/app"
 import { REPEAT_EXIT_LINE } from "./ExitDialogs"
 import { EXIT_WINDOW_LINE, REPEAT_SEND_LINE } from "./shared"
@@ -49,7 +49,7 @@ describe("the label's withdrawal where the wallet seals it", () => {
 		const exitSeed = { forget: vi.fn(), attempt: vi.fn(() => () => holding) }
 		let live: (() => boolean) | undefined
 		const app = renderApp({
-			build: { pin: PIN_POLICY, claimS1: true },
+			build: { checkedHub: CHECKED_HUB, claimS1: true },
 			patch: (s) => ({
 				...s,
 				exitSeed,

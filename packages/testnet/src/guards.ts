@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process"
 import { homedir } from "node:os"
 import { dirname } from "node:path"
 import { PORTAL_FACTORY_ABI, PROCESSOR_PORTAL_ABI, parseStackManifest, registeredTee, type TeeRegistryReader } from "@pp/bridge-core"
+import { teePinOf } from "@pp/bridge-core/tee-pin"
 import { type SigningSchedule, scheduleSec, standaloneSchedule } from "@pp/asp-bot/schedule"
 import { ASP_RECORD_MARGIN_SEC } from "@pp/bridge-core/asp-record"
 import { ANVIL_CLIENT_VERSION } from "@pp/sepolia-fork/anvil"
@@ -16,7 +17,7 @@ import { isLoopbackUrl, isPinned, LOCAL, MAINNET, SEPOLIA } from "./network"
 import { remember } from "./redact"
 import { generationName, LOCAL_ASP_SIGNER, type TestnetDeployment } from "./schema"
 import { pcr0Hash, TEST_ONLY_PCR0S } from "./tee-pins"
-import { checkedRegistry } from "./tee-targets"
+import { checkedRegistry, stackRegistryPin } from "./tee-targets"
 
 export { GuardError } from "./errors"
 export { TEST_ONLY_PCR0S } from "./tee-pins"
@@ -213,10 +214,11 @@ export function assertDeployable(d: { bridge?: unknown; network: { l1ChainId: nu
 }
 
 /**
- * The registry a generation binds, whether `deploy` must find a key on it before any send, and for a standalone
- * registry the pin the bridge section records for the web's validity link.
+ * The registry a generation binds, whether `deploy` must find a key on it before any send, and the pin the bridge
+ * section records for it: the hub is deployed with the pin's registry and recipient (`hubTeeOf`), and the web's
+ * validity link reads the pin.
  */
-export type TeeBinding = { registry: Address; keyRequired: boolean; pin?: { teeRegistry: Address; pcr0Hash: Hex; teeL2Recipient: Hex } }
+export type TeeBinding = { registry: Address; keyRequired: boolean; pin: { teeRegistry: Address; pcr0Hash: Hex; teeL2Recipient: Hex } }
 
 /**
  * The enclave registry a generation's portals take exit co-signatures from.
@@ -225,8 +227,9 @@ export type TeeBinding = { registry: Address; keyRequired: boolean; pin?: { teeR
  *   `measured`, the image's PCR0. It need hold no key yet: on Sepolia an enclave's key lives as long as its instance,
  *   so the run that co-signs an exit registers its own, and until then every exit of the generation, a ragequit
  *   included, waits.
- * - A `--rehearse` run binds the one the stack's own generation binds, read from that generation's implementation, and
- *   refuses it when it holds no key, as before. It refuses a file with a `tee` section, which its bridge could not pin.
+ * - A `--rehearse` run binds the one the stack's own generation binds, read from that generation's implementation,
+ *   under the pin the stack's manifest records for it, and refuses it when it holds no key. It refuses a file with a
+ *   `tee` section.
  * Either way this CLI never deploys a registry or a key of its own.
  * @throws GuardError `enclave`; GuardError `pins` for a standalone registry off its pins
  */
@@ -260,7 +263,8 @@ export async function teeRegistryFor(
 			"enclave",
 			"a local-stack rehearsal binds its stack's own registry, and a file with a standalone tee section deploys only on Sepolia or a fork of it",
 		)
-	const bridge = parseStackManifest(JSON.parse(readFileSync(mode.manifest, "utf8"))).bridge
+	const stack = parseStackManifest(JSON.parse(readFileSync(mode.manifest, "utf8")))
+	const bridge = stack.bridge
 	if (!bridge) throw new GuardError("enclave", `the stack manifest ${mode.manifest} has no generation whose enclave registry to bind`)
 	const implementation = await l1.readContract({ address: bridge.factory, abi: PORTAL_FACTORY_ABI, functionName: "IMPLEMENTATION" })
 	const registry = await l1.readContract({ address: implementation, abi: PROCESSOR_PORTAL_ABI, functionName: "TEE_REGISTRY" })
@@ -269,7 +273,12 @@ export async function teeRegistryFor(
 	} catch (e) {
 		throw new GuardError("enclave", firstLine(e))
 	}
-	return { registry, keyRequired: true }
+	const pin = teePinOf(stack)?.pin
+	if (!pin) throw new GuardError("enclave", `the stack manifest ${mode.manifest} records no pin for its enclave registry`)
+	if (!isAddressEqual(pin.teeRegistry, registry))
+		throw new GuardError("enclave", `the stack manifest pins ${pin.teeRegistry}, its generation's portals bind ${registry}`)
+	await stackRegistryPin(l1, registry, pin.pcr0Hash, pin.teeL2Recipient)
+	return { registry, keyRequired: true, pin }
 }
 
 const PCR0 = /^0x[0-9a-fA-F]{96}$/

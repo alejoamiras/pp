@@ -27,9 +27,9 @@ import {
 } from "./src/build/plugins.ts"
 import { sponsoredFpcAddress } from "./src/build/sponsored-fpc.ts"
 import {
+	checkedHubModule,
 	claimS1Module,
 	demoSenderModule,
-	discoveryPinModule,
 	exitCosignerModule,
 	parseDataMode,
 	ragequitS1Module,
@@ -92,7 +92,7 @@ export default defineConfig(async ({ mode, isPreview }): Promise<UserConfig> => 
 				{ find: /^#ragequit-s1$/, replacement: join(root, "src", "data", "adapters", ragequitS1Module(target)) },
 				{ find: /^#screened-s1$/, replacement: join(root, "src", "data", "adapters", screenedS1Module(target)) },
 				{ find: /^#screened-exit-s1$/, replacement: join(root, "src", "data", "adapters", screenedExitS1Module(target)) },
-				{ find: /^#discovery-pin$/, replacement: join(root, "src", "data", "adapters", discoveryPinModule(target)) },
+				{ find: /^#checked-hub$/, replacement: join(root, "src", "data", "adapters", checkedHubModule(target)) },
 				// Every module's "zod", dependencies included, is the setup, which runs before its importer in
 				// whatever chunk either lands; the setup itself reaches zod through "zod/v4".
 				{ find: /^zod$/, replacement: join(root, "src", "zod-setup.ts") },

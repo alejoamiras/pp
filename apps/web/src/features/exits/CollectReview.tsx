@@ -29,7 +29,7 @@ export const linksOwner = (owner: Address | null, sender: Address | null, payees
 export const DEMO_NOTE = "Sent from the local demo's dev account, with no wallet prompt."
 
 /** Why this page offers no Collect at all: where it offers no exit, it holds no co-signer its registry accepts. */
-export const cannotCollect = (d: Pick<Deployment, "pin" | "noExitCosigner">): string | undefined =>
+export const cannotCollect = (d: Pick<Deployment, "checkedHub" | "noExitCosigner">): string | undefined =>
 	offersCollect(d) ? undefined : messageOf("COSIGNER_MISSING")
 
 /**

@@ -21,6 +21,7 @@ import {
 	SpendIntentV1Schema,
 } from "@pp/bridge-core/wallet-schema"
 import { aspLeaf, buildLeanImt, combineRoots } from "@pp/bridge-spec"
+import { NO_HUB_TEE } from "@pp/bridge-spec/aztec/hub-address"
 import type { LabelState } from "@pp/label-paths"
 import type { Hex, PublicClient } from "viem"
 import { expect, vi } from "vitest"
@@ -42,6 +43,7 @@ import { parseGrant } from "../data/wallet/grant"
 import type { Grant } from "../data/wallet/types"
 import { ASP_KEY, BINDING, RECORD, served, TIP, TRUST, WINDOW } from "./asp-record"
 import { registryReads, treeState } from "./enclave-registration"
+import { hubStorage } from "./hub-tee"
 import { virtualTimer } from "./timer"
 
 export const PIN = { teeRegistry: A20("1e"), pcr0Hash: A32("3c"), teeL2Recipient: A32("1d") }
@@ -301,8 +303,9 @@ export function spendRig(o: RigOptions = {}) {
 		sealer,
 		aztec: {
 			deployment: { hub: TARGETS.hub, token: TARGETS.token, chainId: 31337 },
-			node: node as never,
+			node: { ...node, getPublicStorageAt: hubStorage(TARGETS.hub, node.getPublicStorageAt) } as never,
 			current: log("epoch", held),
+			hubTee: NO_HUB_TEE,
 		},
 		targets: TARGETS,
 		notes: log("notes", async (_from: AztecAddress, label: bigint) => o.notesOf?.(label) ?? o.notes ?? NOTES),

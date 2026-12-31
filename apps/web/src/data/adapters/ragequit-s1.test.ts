@@ -10,6 +10,7 @@ import { ragequitCalls } from "@pp/bridge-core/ragequit-payload"
 import type { TeePinResult } from "@pp/bridge-core/tee-pin"
 import { type ValidityLink, ValidityRequestError } from "@pp/bridge-core/validity-request"
 import { SealSpendResultSchema, SPEND_WALLET_REFUSALS, SpendIntentV1Schema } from "@pp/bridge-core/wallet-schema"
+import { NO_HUB_TEE } from "@pp/bridge-spec/aztec/hub-address"
 import type { Address, Hex, PublicClient } from "viem"
 import { describe, expect, onTestFinished, test, vi } from "vitest"
 import { A20, A32, MANIFEST } from "../../build/fixtures/stack-manifest"
@@ -26,6 +27,7 @@ import { relaySealed } from "./spend-s1"
 import { handled } from "../../test-utils/handled"
 import { REGISTRATION_LEAF, registryReads, treeState } from "../../test-utils/enclave-registration"
 import { clear, fronting, HANDLE, inClear, SEALED, throughWallet, walletRefusing, walletSend } from "../../test-utils/screened-spend"
+import { hubStorage } from "../../test-utils/hub-tee"
 
 const PIN = { teeRegistry: A20("1e"), pcr0Hash: A32("3c"), teeL2Recipient: A32("1d") }
 const REGISTRY_ARGS = { admin: A32("1a"), poster: A32("1b"), birthIntake: A32("1c"), aspSigner: A20("1f"), aspWindowSec: 900 }
@@ -195,8 +197,9 @@ function rig(o: RigOptions = {}) {
 			sealer,
 			aztec: {
 				deployment: { hub: TARGETS.hub, token: TARGETS.token, chainId: 31337 },
-				node: node as never,
+				node: { ...node, getPublicStorageAt: hubStorage(TARGETS.hub, node.getPublicStorageAt) } as never,
 				current: log("epoch", held),
+				hubTee: NO_HUB_TEE,
 			},
 			targets: TARGETS,
 			notes: log("notes", async () => o.notes ?? [EXIT.amount]),

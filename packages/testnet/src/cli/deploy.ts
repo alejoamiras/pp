@@ -11,7 +11,7 @@ import { SANDBOX_ACTOR_SALT } from "@pp/bridge-core/sandbox"
 import { journalTo } from "@pp/pp-env/send-log"
 import { isAddressEqual } from "viem"
 import { l1AddressOf, l2AddressOf } from "../accounts"
-import { tokenClassProblem } from "../class-pins"
+import { tokenClassProblem, treeHub } from "../class-pins"
 import { deployBuild } from "../creation"
 import { assertDeployable, GuardError, readKeys, teeRegistryFor } from "../guards"
 import { RUN_KEYS } from "../keys"
@@ -83,6 +83,9 @@ await main(async () => {
 		registry: { poster: d.expected.botPoster, birthIntake: d.expected.birthIntake, ...asp },
 		teeRegistry: tee.registry,
 		teeKey: tee.keyRequired ? "required" : "optional",
+		// Every exit needs the bound registry's co-signature, and its enclave signs only for a hub that holds that registry
+		// and its recipient: the hub is checked, with the pair the bridge's pin records.
+		hubTee: "checked",
 		factoryBytecode: build.factory,
 		dataDir,
 		l2Deployer: { secret: l2Secret, salt: SANDBOX_ACTOR_SALT },
@@ -94,6 +97,9 @@ await main(async () => {
 		const step = readDeployJournal(journalPath).find((s) => s.kind === "factory-deployed")
 		const factoryTx = step && "txHash" in step ? step.txHash : undefined
 		if (!factoryTx) throw new Error(`${journalPath} has no factory creation transaction`)
+		const pinned = (await treeHub({ ...u.block, ...tee.pin })).address.toString()
+		if (BigInt(pinned) !== BigInt(u.block.hub))
+			throw new Error(`the deployed hub ${u.block.hub} is not ${pinned}, the hub of the pin the bridge records — STOP`)
 		const path = writeCandidate(runDir(d, "deploy", mode), "bridge", { ...u.block, factoryTx, ...tee.pin }, BRIDGE_FIELDS)
 		report("deployed", {
 			factory: u.block.factory,

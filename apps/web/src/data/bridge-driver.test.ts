@@ -18,7 +18,7 @@ import { BridgeFailure, messageOf, ProviderError, type UiCode } from "./errors"
 import { bridgeView } from "./model"
 import { screenMode } from "./screen"
 import { FIXTURE_PAGE } from "../test-utils/page"
-import type { ClaimHooks, L1Port, Proved, Sent, Session, SessionPort } from "./ports"
+import type { ClaimHooks, L1Port, Proved, Sent, Session, SessionPort, SignStep } from "./ports"
 import { type Eip1193Provider, guardedProvider } from "./wallet/guarded-provider"
 import { virtualTimer } from "../test-utils/timer"
 import { createSendLock } from "./send-lock"
@@ -330,7 +330,7 @@ describe("each refusal sends nothing", () => {
 		expect(h.session.submit).not.toHaveBeenCalled()
 	})
 
-	test("a wallet on another chain is never asked for the derivation signature", async () => {
+	test("a wallet on another chain is never asked for either sign-in signature", async () => {
 		const signTypedData = vi.fn(async () => "0x00" as const)
 		const l1 = { accounts: async () => [OWNER], chainId: async () => 1, signTypedData } as unknown as L1Port
 		const open = vi.fn()
@@ -347,8 +347,8 @@ describe("each refusal sends nothing", () => {
 		const signTypedData = vi.fn(async () => "0x00" as const)
 		const l1 = { accounts: async () => [OWNER], chainId: async () => chains.shift() ?? 1, signTypedData } as unknown as L1Port
 		const sessions = {
-			open: async (a: { sign(td: TypedDataDefinition): Promise<Hex> }) => {
-				await a.sign({} as TypedDataDefinition)
+			open: async (a: { sign(td: TypedDataDefinition, step: SignStep): Promise<Hex> }) => {
+				await a.sign({} as TypedDataDefinition, "pool")
 				return {} as Session
 			},
 		} as unknown as SessionPort
@@ -372,8 +372,8 @@ describe("each refusal sends nothing", () => {
 			signTypedData,
 		} as unknown as L1Port
 		const sessions = {
-			open: async (a: { sign(td: TypedDataDefinition): Promise<Hex> }) => {
-				await a.sign({} as TypedDataDefinition)
+			open: async (a: { sign(td: TypedDataDefinition, step: SignStep): Promise<Hex> }) => {
+				await a.sign({} as TypedDataDefinition, "pool")
 				return {} as Session
 			},
 		} as unknown as SessionPort
@@ -934,9 +934,9 @@ describe("the bridge driver", () => {
 		}
 	})
 
-	// Fails if a preflight whose session call outlasts bridge-core's answer (the session pins the wallet after it) is
-	// taken as younger than bridge-core's entry, so a Submit after proving meets PREFLIGHT_REQUIRED.
-	test("a preflight's age counts from before the session's call, which pins the wallet after bridge-core answers", async () => {
+	// Fails if a preflight whose session call outlasts bridge-core's answer is taken as younger than bridge-core's
+	// entry, so a Submit after proving meets PREFLIGHT_REQUIRED.
+	test("a preflight's age counts from before the session's call, which can end after bridge-core answers", async () => {
 		const h = harness()
 		const answered = h.session.preflight
 		h.session.preflight = async (r, e) => {

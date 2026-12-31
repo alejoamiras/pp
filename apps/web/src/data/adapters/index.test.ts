@@ -49,6 +49,8 @@ vi.mock("./token", () => ({ readToken }))
 let buildFailure: Error | null = null
 /** The live wallet the adapters read, as index.ts hands it to the aztec chunk; and what the connector holds. */
 let liveWallet: (() => unknown) | null = null
+/** The TEE pair index.ts hands the aztec chunk for the hub the token is registered under. */
+let hubTeeSeen: unknown
 let heldWallet: unknown = null
 /** What the send chunk's `transferBatch` was handed. */
 let batchSeen: unknown = null
@@ -79,8 +81,9 @@ const CHUNKS: Record<string, { path: string; module: Record<string, unknown> }> 
 	aztec: {
 		path: "./aztec",
 		module: {
-			aztecDeps: (_node: string, _deployment: unknown, current: () => unknown) => {
+			aztecDeps: (_node: string, _deployment: unknown, current: () => unknown, hubTee: unknown) => {
 				liveWallet = current
+				hubTeeSeen = hubTee
 				const err = buildFailure
 				buildFailure = null
 				if (err) throw err
@@ -206,6 +209,7 @@ beforeEach(() => {
 	mocked.exitsCosigned = false
 	mocked.claimsPublishS1 = false
 	liveWallet = null
+	hubTeeSeen = undefined
 	heldWallet = null
 	allowProgress = null
 	allowCalls.length = 0
@@ -288,6 +292,34 @@ test("the token's read is held to the manifest's portal and pins", async () => {
 	})
 })
 
+const SIGNER = { signer: { url: "http://127.0.0.1:9" }, teeRegistry: `0x${"1e".repeat(20)}`, teeL2Recipient: `0x${"1d".repeat(32)}` }
+
+// Fails if a build registers the token expecting a hub of the other kind than its manifest's: the manifest's TEE pair
+// where it names the enclave signer, an unchecked hub on every other build that sends; or if a build without an exit
+// co-signer, which sends nothing, refuses a hub of either kind, as a read-only page over a checked hub would.
+test.each([
+	{ build: "names no enclave signer", fields: {}, cosigned: true, expects: null },
+	{
+		build: "names the enclave signer",
+		fields: SIGNER,
+		cosigned: true,
+		expects: { teeRegistry: `0x${"1e".repeat(20)}`, teeL2Recipient: `0x${"1d".repeat(32)}` },
+	},
+	{ build: "bundles no exit co-signer", fields: {}, cosigned: false, expects: "either" },
+	{ build: "names the enclave signer and bundles no exit co-signer", fields: SIGNER, cosigned: false, expects: "either" },
+])("a manifest that $build sets the hub the token registers under", async ({ fields, cosigned, expects }) => {
+	const stack = mocked.target.stack as { manifest: { bridge: object } }
+	const bridge = stack.manifest.bridge
+	mocked.exitsCosigned = cosigned
+	try {
+		stack.manifest.bridge = { ...bridge, ...fields }
+		await (await (await import("./index")).loadSource()).aztec.notesByLabel(OWNER, 1n)
+		expect(hubTeeSeen).toEqual(expects)
+	} finally {
+		stack.manifest.bridge = bridge
+	}
+})
+
 test("a stack build refuses a registration whose decimals or either word differ from the manifest's, and takes one that matches", async () => {
 	const { readToken: actual, REGISTRATION_OF } = await vi.importActual<typeof import("./token")>("./token")
 	const pins = {
@@ -355,8 +387,8 @@ test.each([
 	{ cosigned: true, flag: undefined, sent: ["ragequit"] },
 ])("a build whose exit co-signer is bundled: $cosigned; its ragequit reaches the exits: $sent", async ({ cosigned, flag, sent }) => {
 	mocked.exitsCosigned = cosigned
-	// Unpinned, as every build without the enclave signer: the pin refuses exits on its own.
-	vi.doMock("./discovery-pin", () => import("./discovery-pin.stub"))
+	// An unchecked hub, as every build without the enclave signer has: a checked one refuses exits on its own.
+	vi.doMock("./checked-hub", () => import("./checked-hub.stub"))
 	const source = await (await import("./index")).loadSource()
 	const d = source.deployment
 	expect(d.noExitCosigner).toBe(flag)
@@ -396,7 +428,7 @@ test.each(["ragequitSeed", "sendSeed", "exitSeed"] as const)(
 )
 
 // Fails if a build whose claims publish an S1 sends privately through the token sends, whose transaction publishes none
-// and whose outputs a pinned wallet never stores, or another build through the wallet's seal; if a drop of the seed
+// and whose outputs a checked hub's token never stores, or another build through the wallet's seal; if a drop of the seed
 // after the sealed send loads does not reach it; if the sealed send checks under another allow list; if a build
 // without it reads the ASP's record, or one with it has no background read for its send to take, reads another bot, or
 // hands its send anything but the last record its one feed read, as a send that reads the bot itself.

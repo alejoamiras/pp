@@ -255,6 +255,8 @@ async function bridgeStep(
 		chainId: STACK_CHAIN_ID,
 		pool: { poolVault: b.pool.deployment.pool, asset: b.pool.asset },
 		teeRegistry,
+		// A page seals S1s only to a signer, so only a signed stack's tokens take protected outputs under its link.
+		hubTee: signed ? "checked" : "unchecked",
 		factoryBytecode: builtFactoryBytecode(),
 		forceBlock: async () => {
 			await mineBlock(b.net.nodeUrl, o.signal)

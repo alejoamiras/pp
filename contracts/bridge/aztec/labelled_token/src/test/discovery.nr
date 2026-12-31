@@ -1,14 +1,17 @@
-// Discovery under a pin: the writer's refusals, and what the handler stores. Every check's verdict on a crafted S1 is
-// pinned by keystone's `v1_validity_discovery`; these tests run the handler and its oracles against real transactions.
+// Discovery under the minter's link: what the handler stores, and the minter reads that fail the sync. Every check's
+// verdict on a crafted S1 is pinned by keystone's `v1_validity_discovery`; these tests run the handler and its oracles
+// against real transactions.
 use crate::{
-    discovery::{archived_block, block_time, handle_message, output_verdict},
-    discovery_pin::unpinned_discovery_ran,
+    discovery::{archived_block, block_time, handle_message, minter_link, output_verdict, sync_link},
     LabelledToken,
     note::LabelledNote,
     outputs::{DOM_SEP__PP_OUTPUT_RANDOMNESS, OUTPUT_MSG_TYPE_ID},
     test::{
         paths::{BIRTH_ROOT, POOL_PATHS, POOL_ROOT},
-        utils::{balance, L, mint, post_now, public_note_balance, ragequit, SEED, setup, Setup, unshield},
+        utils::{
+            balance, DECIMALS, L, mint, NAME, post_now, public_note_balance, SEED, setup, Setup, store_seed, SYMBOL,
+            unshield,
+        },
     },
     validity::{VALIDITY_ANCHOR_CAPSULE, VALIDITY_PAYLOAD_CAPSULE},
 };
@@ -28,18 +31,20 @@ use aztec::{
             poseidon2_hash_with_separator,
         },
         merkle_tree::{MembershipWitness, root::root_from_sibling_path},
+        storage::map::derive_storage_slot_in_map,
         traits::{Empty, FromField, Hash, Packable, ToField},
     },
     test::helpers::txe_oracles::get_last_tx_effects,
+    utils::WithHash,
 };
 use bridge_stub::BridgeStub;
 use std::test::OracleMock;
 use pp_hash::{
-    validity::{decode_validity_payload, DiscoveryPin, OUTPUT_TAKEN, register_signer_content, validity_digest_v1},
+    link::{HUB_PORTAL_OF_SLOT, HUB_TEE_L2_RECIPIENT_SLOT, HUB_TEE_REGISTRY_SLOT, link_hash_v1},
+    validity::{decode_validity_payload, OUTPUT_TAKEN, register_signer_content, validity_digest_v1},
     validity_da::{MAX_VALIDITY_PAYLOAD, VALIDITY_KIND_SCREENED},
 };
 
-global LINK: [Field; 2] = [0x11, 0x22];
 /// Anvil's first key, as 128-bit halves `x` high, `x` low, `y` high, `y` low. Every local toolchain publishes its
 /// private key, `d`, which `sign` uses.
 global KEY: [Field; 4] = [
@@ -127,12 +132,23 @@ unconstrained fn recipient() -> AztecAddress {
     AztecAddress::from_field(0x7e62)
 }
 
-unconstrained fn pin_of(link: [Field; 2]) -> DiscoveryPin {
-    DiscoveryPin { tee_registry: registry(), tee_l2_recipient: recipient(), link_hash: link }
+unconstrained fn portal() -> EthAddress {
+    EthAddress::from_field(0x7e63)
 }
 
-unconstrained fn pin(s: Setup, link: [Field; 2]) {
-    s.env.execute_utility(LabelledToken::at(s.token).store_discovery_pin(registry(), recipient(), link));
+/// Gives the minter `registry()`, `recipient()` and `portal()` for the token, as a hub of a checked link holds them.
+unconstrained fn link(s: Setup) {
+    s.env.call_public(s.admin, BridgeStub::at(s.stub).set_tee(registry(), recipient()));
+    s.env.call_public(s.admin, BridgeStub::at(s.stub).set_portal(s.token, portal()));
+}
+
+/// The link hash of `link`'s values with the token's portal `portal`, on the TXE's chain.
+unconstrained fn link_hash(s: Setup, portal: EthAddress) -> [Field; 2] {
+    let (stub, token) = (s.stub, s.token);
+    s.env.utility_context(|context| {
+        let header = context.block_header();
+        link_hash_v1(header.chain_id(), header.version(), registry(), recipient(), stub, token, portal)
+    })
 }
 
 /// The siloed hash of the transaction's `k`-th protected output, `value` of label `L` to `owner`.
@@ -147,24 +163,25 @@ unconstrained fn first_output(s: Setup, owner: AztecAddress, value: u128) -> Fie
 }
 
 #[test]
-unconstrained fn unpinned_discovery_stores_an_output_without_an_s1() {
+unconstrained fn discovery_under_a_hub_with_no_tee_stores_an_output_without_an_s1() {
     let s = setup();
     mint(s, s.user, 10, L);
     assert_eq(balance(s, s.user), 10);
 }
 
 #[test]
-unconstrained fn pinned_discovery_drops_an_output_without_an_s1() {
+unconstrained fn discovery_under_a_linked_hub_drops_an_output_without_an_s1() {
     let s = setup();
-    pin(s, LINK);
+    link(s);
     mint(s, s.user, 10, L);
     assert_eq(balance(s, s.user), 0);
 }
 
-/// The S1 of `kind` under `LINK` and `KEY`, registered at `index`, anchored at `anchor`, requiring `required` and
-/// listing `listed`. Signed by `KEY` when `signed`; otherwise it carries `r = s = 1`, canonical and no signature under
-/// `KEY`.
+/// The S1 of `kind` under the link with hash `link` and `KEY`, registered at `index`, anchored at `anchor`, requiring
+/// `required` and listing `listed`. Signed by `KEY` when `signed`; otherwise it carries `r = s = 1`, canonical and no
+/// signature under `KEY`.
 unconstrained fn s1_payload(
+    link: [Field; 2],
     kind: Field,
     anchor: Field,
     index: Field,
@@ -174,7 +191,7 @@ unconstrained fn s1_payload(
 ) -> BoundedVec<Field, MAX_VALIDITY_PAYLOAD> {
     let s1 = |r: [Field; 2], sv: [Field; 2], v: Field| -> BoundedVec<Field, MAX_VALIDITY_PAYLOAD> {
         BoundedVec::from_array([
-            LINK[0], LINK[1], anchor, kind, KEY[0], KEY[1], KEY[2], KEY[3], index, r[0], r[1], sv[0], sv[1], v, 1,
+            link[0], link[1], anchor, kind, KEY[0], KEY[1], KEY[2], KEY[3], index, r[0], r[1], sv[0], sv[1], v, 1,
             required, 1, listed, 0,
         ])
     };
@@ -195,17 +212,18 @@ unconstrained fn latest(s: Setup) -> (u32, Field, u64) {
     })
 }
 
-/// Registers `KEY` with `recipient()` under `registry()`, pins `LINK` with `pinned`, then mints 10 of `L` to the user
-/// in a transaction whose S1, anchored at the latest block, lists that output and requires the nullifier the stub
-/// pushes. Signed by `KEY` when `signed`; otherwise it carries `r = s = 1`, canonical and no signature under `KEY`.
-unconstrained fn mint_under_s1(s: Setup, pinned: AztecAddress, signed: bool) {
-    let index = s.env.send_l1_to_l2_message(register_signer_content(KEY), 0, registry(), recipient());
-    s.env.execute_utility(LabelledToken::at(s.token).store_discovery_pin(registry(), pinned, LINK));
+/// Links the minter, registers `KEY` under `registry()` with `registered`, then mints 10 of `L` to the user in a
+/// transaction whose S1, of the link with portal `portal`, anchored at the latest block, lists that output and requires
+/// the nullifier the stub pushes. Signed by `KEY` when `signed`; otherwise it carries `r = s = 1`, canonical and no
+/// signature under `KEY`.
+unconstrained fn mint_under_s1(s: Setup, registered: AztecAddress, portal: EthAddress, signed: bool) {
+    link(s);
+    let index = s.env.send_l1_to_l2_message(register_signer_content(KEY), 0, registry(), registered);
     let nullifier = 0x5e1f;
     let required = compute_siloed_nullifier(s.stub, nullifier);
     let listed = first_output(s, s.user, 10);
     let (number, anchor, _) = latest(s);
-    let payload = s1_payload(VALIDITY_KIND_SCREENED, anchor, index, required, listed, signed);
+    let payload = s1_payload(link_hash(s, portal), VALIDITY_KIND_SCREENED, anchor, index, required, listed, signed);
     let token = s.token;
     s.env.utility_context_at(token, |_| {
         capsules::store(token, VALIDITY_PAYLOAD_CAPSULE, payload, AztecAddress::zero());
@@ -215,25 +233,33 @@ unconstrained fn mint_under_s1(s: Setup, pinned: AztecAddress, signed: bool) {
 }
 
 #[test]
-unconstrained fn pinned_discovery_takes_an_output_its_s1_vouches_for() {
+unconstrained fn discovery_under_a_linked_hub_takes_an_output_its_s1_vouches_for() {
     let s = setup();
-    mint_under_s1(s, recipient(), true);
+    mint_under_s1(s, recipient(), portal(), true);
     assert_eq(balance(s, s.user), 10);
 }
 
 #[test]
-unconstrained fn pinned_discovery_drops_an_output_whose_s1_signature_fails() {
+unconstrained fn discovery_under_a_linked_hub_drops_an_output_whose_s1_signature_fails() {
     let s = setup();
-    mint_under_s1(s, recipient(), false);
+    mint_under_s1(s, recipient(), portal(), false);
     assert_eq(balance(s, s.user), 0);
 }
 
-/// The registry registered `KEY` with another recipient than the pinned one.
+/// The registry registered `KEY` with another recipient than the hub's.
 #[test]
-unconstrained fn pinned_discovery_drops_an_output_whose_s1_key_the_pin_does_not_register() {
+unconstrained fn discovery_under_a_linked_hub_drops_an_output_whose_s1_key_is_registered_elsewhere() {
     let mut s = setup();
     let elsewhere = s.env.create_light_account();
-    mint_under_s1(s, elsewhere, true);
+    mint_under_s1(s, elsewhere, portal(), true);
+    assert_eq(balance(s, s.user), 0);
+}
+
+/// The S1 is signed for the link of another portal than the one the hub holds for this token.
+#[test]
+unconstrained fn discovery_under_a_linked_hub_drops_an_output_whose_s1_names_another_portal() {
+    let s = setup();
+    mint_under_s1(s, recipient(), EthAddress::from_field(0x7e64), true);
     assert_eq(balance(s, s.user), 0);
 }
 
@@ -256,12 +282,14 @@ unconstrained fn landed_output(s: Setup) -> (ResolvedTx, Field) {
 #[test(should_fail_with = "pp discovery: the node returned no effect of a resolved transaction")]
 unconstrained fn discovery_fails_the_sync_when_the_node_returns_no_effect_of_a_resolved_transaction() {
     let s = setup();
-    mint_under_s1(s, recipient(), true);
+    mint_under_s1(s, recipient(), portal(), true);
     let (tx, siloed) = landed_output(s);
     let token = s.token;
-    s.env.utility_context_at(token, |_| {
+    s.env.utility_context_at(token, |context| {
+        let header = context.block_header();
+        let link = minter_link(header, token).unwrap();
         let _ = OracleMock::mock("aztec_utl_getTxEffect").returns(Option::<TxEffect>::none());
-        let _ = output_verdict(token, pin_of(LINK), tx, siloed);
+        let _ = output_verdict(token, header, link, tx, siloed);
     });
 }
 
@@ -270,23 +298,24 @@ unconstrained fn discovery_fails_the_sync_when_the_node_returns_no_effect_of_a_r
 #[test]
 unconstrained fn discovery_takes_that_output_once_the_node_returns_its_effect() {
     let s = setup();
-    mint_under_s1(s, recipient(), true);
+    mint_under_s1(s, recipient(), portal(), true);
     let (tx, siloed) = landed_output(s);
     let token = s.token;
-    let verdict = s.env.utility_context_at(token, |_| {
+    let verdict = s.env.utility_context_at(token, |context| {
+        let header = context.block_header();
+        let link = minter_link(header, token).unwrap();
         let effect = get_tx_effects(EphemeralArray::from_array([tx.tx_hash])).get(0);
         assert(effect.is_some());
         let _ = OracleMock::mock("aztec_utl_getTxEffect").returns(effect);
-        output_verdict(token, pin_of(LINK), tx, siloed)
+        output_verdict(token, header, link, tx, siloed)
     });
     assert_eq(verdict, OUTPUT_TAKEN);
 }
 
-/// Registers `KEY` with `recipient()` under `registry()` and pins `LINK`; returns the registration's index.
-unconstrained fn register_and_pin(s: Setup) -> Field {
-    let index = s.env.send_l1_to_l2_message(register_signer_content(KEY), 0, registry(), recipient());
-    pin(s, LINK);
-    index
+/// Links the minter and registers `KEY` with `recipient()` under `registry()`; returns the registration's index.
+unconstrained fn register_and_link(s: Setup) -> Field {
+    link(s);
+    s.env.send_l1_to_l2_message(register_signer_content(KEY), 0, registry(), recipient())
 }
 
 /// Mints `value` of `L` to the user in a transaction whose S1 of `kind`, signed by `KEY` at `index` and anchored at
@@ -294,7 +323,8 @@ unconstrained fn register_and_pin(s: Setup) -> Field {
 unconstrained fn mint_with_s1(s: Setup, index: Field, kind: Field, number: u32, anchor: Field, value: u128) {
     let nullifier = 0x5e1f + value as Field;
     let required = compute_siloed_nullifier(s.stub, nullifier);
-    let payload = s1_payload(kind, anchor, index, required, first_output(s, s.user, value), true);
+    let link = link_hash(s, portal());
+    let payload = s1_payload(link, kind, anchor, index, required, first_output(s, s.user, value), true);
     let token = s.token;
     s.env.utility_context_at(token, |_| {
         capsules::store(token, VALIDITY_PAYLOAD_CAPSULE, payload, AztecAddress::zero());
@@ -305,9 +335,9 @@ unconstrained fn mint_with_s1(s: Setup, index: Field, kind: Field, number: u32, 
 
 /// The window's bound is inclusive: a screened S1's transaction may land exactly `SPEND_WINDOW` after its anchor.
 #[test]
-unconstrained fn pinned_discovery_takes_a_screened_output_landed_at_its_window_end() {
+unconstrained fn discovery_under_a_linked_hub_takes_a_screened_output_landed_at_its_window_end() {
     let s = setup();
-    let index = register_and_pin(s);
+    let index = register_and_link(s);
     let (number, anchor, at) = latest(s);
     s.env.set_next_block_timestamp(at + SPEND_WINDOW);
     mint_with_s1(s, index, VALIDITY_KIND_SCREENED, number, anchor, 10);
@@ -315,9 +345,9 @@ unconstrained fn pinned_discovery_takes_a_screened_output_landed_at_its_window_e
 }
 
 #[test]
-unconstrained fn pinned_discovery_drops_a_screened_output_landed_after_its_window() {
+unconstrained fn discovery_under_a_linked_hub_drops_a_screened_output_landed_after_its_window() {
     let s = setup();
-    let index = register_and_pin(s);
+    let index = register_and_link(s);
     let (number, anchor, at) = latest(s);
     s.env.set_next_block_timestamp(at + SPEND_WINDOW + 1);
     mint_with_s1(s, index, VALIDITY_KIND_SCREENED, number, anchor, 10);
@@ -327,9 +357,9 @@ unconstrained fn pinned_discovery_drops_a_screened_output_landed_after_its_windo
 /// The first sync after the S1's window, at a later block, stores the output: discovery judges it by the time of the
 /// block it landed in.
 #[test]
-unconstrained fn pinned_discovery_judges_an_output_by_its_landing_block_when_synced_after_its_window() {
+unconstrained fn discovery_under_a_linked_hub_judges_an_output_by_its_landing_block_when_synced_after_its_window() {
     let s = setup();
-    let index = register_and_pin(s);
+    let index = register_and_link(s);
     let (number, anchor, at) = latest(s);
     s.env.set_next_block_timestamp(at + SPEND_WINDOW);
     mint_with_s1(s, index, VALIDITY_KIND_SCREENED, number, anchor, 10);
@@ -344,7 +374,7 @@ unconstrained fn mint_two_listing(s: Setup, index: Field, k: Field, a: u128, b: 
     let nullifier = 0x5e1f + a as Field;
     let required = compute_siloed_nullifier(s.stub, nullifier);
     let listed = output_at(s, s.user, if k == 0 { a } else { b }, k);
-    let payload = s1_payload(VALIDITY_KIND_SCREENED, anchor, index, required, listed, true);
+    let payload = s1_payload(link_hash(s, portal()), VALIDITY_KIND_SCREENED, anchor, index, required, listed, true);
     let token = s.token;
     s.env.utility_context_at(token, |_| {
         capsules::store(token, VALIDITY_PAYLOAD_CAPSULE, payload, AztecAddress::zero());
@@ -356,9 +386,9 @@ unconstrained fn mint_two_listing(s: Setup, index: Field, k: Field, a: u128, b: 
 /// Two outputs to the user in one transaction whose S1 lists one of them: that one is stored and the other dropped,
 /// whichever comes first.
 #[test]
-unconstrained fn pinned_discovery_stores_only_the_listed_output_of_two_in_a_transaction() {
+unconstrained fn discovery_under_a_linked_hub_stores_only_the_listed_output_of_two_in_a_transaction() {
     let s = setup();
-    let index = register_and_pin(s);
+    let index = register_and_link(s);
     mint_two_listing(s, index, 0, 10, 20);
     assert_eq(balance(s, s.user), 10);
     mint_two_listing(s, index, 1, 30, 40);
@@ -367,9 +397,9 @@ unconstrained fn pinned_discovery_stores_only_the_listed_output_of_two_in_a_tran
 
 /// Only a screened S1 expires: a ragequit's (kind 2) and a claims S1 (kind 3) are taken whenever they land.
 #[test]
-unconstrained fn pinned_discovery_takes_ragequit_and_claims_outputs_landed_past_a_window() {
+unconstrained fn discovery_under_a_linked_hub_takes_ragequit_and_claims_outputs_landed_past_a_window() {
     let s = setup();
-    let index = register_and_pin(s);
+    let index = register_and_link(s);
     let (number, anchor, at) = latest(s);
     s.env.set_next_block_timestamp(at + SPEND_WINDOW + 1);
     mint_with_s1(s, index, VALIDITY_KIND_SCREENED + 1, number, anchor, 10);
@@ -378,11 +408,11 @@ unconstrained fn pinned_discovery_takes_ragequit_and_claims_outputs_landed_past_
     assert_eq(balance(s, s.user), 30);
 }
 
-/// A pin leaves public notes alone: their messages are standard note messages, which the handler never sees.
+/// A link leaves public notes alone: their messages are standard note messages, which the handler never sees.
 #[test]
-unconstrained fn pinned_discovery_still_stores_public_notes() {
+unconstrained fn discovery_under_a_linked_hub_still_stores_public_notes() {
     let s = setup();
-    mint_under_s1(s, recipient(), true);
+    mint_under_s1(s, recipient(), portal(), true);
     post_now(s, POOL_ROOT, BIRTH_ROOT);
     unshield(s, s.user, 10, L, POOL_PATHS[0]);
     s.env.call_private(s.user, LabelledToken::at(s.token).shield(s.user, 8));
@@ -390,55 +420,132 @@ unconstrained fn pinned_discovery_still_stores_public_notes() {
     assert_eq(balance(s, s.user), 0);
 }
 
-#[test(should_fail_with = "token synced before discovery pin")]
-unconstrained fn discovery_pin_refuses_after_unpinned_discovery_stored_an_output() {
-    let s = setup();
+/// A token whose minter is a stub that holds nothing: no TEE registry, no recipient, no portal.
+unconstrained fn token_of_a_bare_minter(s: &mut Setup) -> (AztecAddress, AztecAddress) {
+    let bare = s.env.deploy("@bridge_stub/BridgeStub").without_initializer();
+    let token = s.env.deploy("LabelledToken").with_public_initializer(
+        s.admin,
+        LabelledToken::interface().constructor(NAME, SYMBOL, DECIMALS, bare, s.registry),
+    );
+    store_seed(s.env, token, SEED);
+    (bare, token)
+}
+
+#[test(should_fail_with = "pp discovery: the token's minter is not a pp hub: it holds no TEE registry")]
+unconstrained fn discovery_fails_the_sync_under_a_minter_that_is_not_a_hub() {
+    let mut s = setup();
+    let (bare, token) = token_of_a_bare_minter(&mut s);
+    s.env.call_private(s.user, BridgeStub::at(bare).mint(token, s.user, 10, L));
+    let _ = s.env.execute_utility(LabelledToken::at(token).balance_of_private(s.user));
+}
+
+#[test(should_fail_with = "pp discovery: the token's minter is not a pp hub: it holds no TEE L2 recipient")]
+unconstrained fn discovery_fails_the_sync_under_a_minter_that_holds_a_registry_alone() {
+    let mut s = setup();
+    let (bare, token) = token_of_a_bare_minter(&mut s);
+    s.env.public_context_at(bare, |context| context.storage_write(HUB_TEE_REGISTRY_SLOT, WithHash::new(registry())));
+    s.env.call_private(s.user, BridgeStub::at(bare).mint(token, s.user, 10, L));
+    let _ = s.env.execute_utility(LabelledToken::at(token).balance_of_private(s.user));
+}
+
+/// Gives the minter `tee_registry` and `tee_l2_recipient`, and no portal, mints an output and syncs.
+unconstrained fn sync_under_tee(s: Setup, tee_registry: EthAddress, tee_l2_recipient: AztecAddress) {
+    s.env.call_public(s.admin, BridgeStub::at(s.stub).set_tee(tee_registry, tee_l2_recipient));
     mint(s, s.user, 10, L);
-    pin(s, LINK);
+    let _ = balance(s, s.user);
 }
 
-/// Spending every output leaves no note, but the outputs were still handled without a pin.
-#[test(should_fail_with = "token synced before discovery pin")]
-unconstrained fn discovery_pin_refuses_after_unpinned_discovery_even_with_no_note_left() {
+#[test(should_fail_with = "pp discovery: the token's minter names a TEE registry or recipient without the other")]
+unconstrained fn discovery_fails_the_sync_under_a_minter_with_a_registry_and_no_recipient() {
     let s = setup();
-    mint(s, s.user, 10, L);
-    assert_eq(balance(s, s.user), 10);
-    ragequit(s, s.user, 10, L);
-    assert_eq(balance(s, s.user), 0);
-    pin(s, LINK);
+    sync_under_tee(s, registry(), AztecAddress::zero());
 }
 
-#[test(should_fail_with = "discovery pin link hash half out of range")]
-unconstrained fn discovery_pin_refuses_a_link_hash_half_past_128_bits() {
+#[test(should_fail_with = "pp discovery: the token's minter names a TEE registry or recipient without the other")]
+unconstrained fn discovery_fails_the_sync_under_a_minter_with_a_recipient_and_no_registry() {
     let s = setup();
-    pin(s, [0x100000000000000000000000000000000, 0]);
+    sync_under_tee(s, EthAddress::zero(), recipient());
 }
 
-#[test(should_fail_with = "discovery pin differs")]
-unconstrained fn discovery_pin_refuses_a_different_second_pin() {
+#[test(should_fail_with = "pp discovery: the token's minter holds no portal for it")]
+unconstrained fn discovery_fails_the_sync_under_a_linked_minter_with_no_portal_for_the_token() {
     let s = setup();
-    pin(s, LINK);
-    pin(s, [LINK[0], LINK[1] + 1]);
+    sync_under_tee(s, registry(), recipient());
 }
 
+/// Reads the linked minter's link while the node serves `served` for the fields at `slot` of `address`.
+unconstrained fn minter_link_served<let N: u32>(s: Setup, address: AztecAddress, slot: Field, served: [Field; N]) {
+    link(s);
+    let token = s.token;
+    s.env.utility_context_at(token, |context| {
+        let header = context.block_header();
+        let _ = OracleMock::mock("aztec_utl_getFromPublicStorage")
+            .with_params((header.hash(), address.to_field(), slot, N))
+            .returns(served);
+        let _ = minter_link(header, token);
+    });
+}
+
+/// The node serves zero for a linked hub's registry: zero means a hub with no TEE only beside the hash of zero.
+#[test(should_fail_with = "pp discovery: a public value the node served does not match its hash")]
+unconstrained fn minter_reads_fail_on_a_served_registry_that_does_not_match_its_hash() {
+    let s = setup();
+    minter_link_served(s, s.stub, HUB_TEE_REGISTRY_SLOT, [0]);
+}
+
+#[test(should_fail_with = "pp discovery: a public value the node served does not match its hash")]
+unconstrained fn minter_reads_fail_on_a_served_recipient_that_does_not_match_its_hash() {
+    let s = setup();
+    minter_link_served(s, s.stub, HUB_TEE_L2_RECIPIENT_SLOT, [0]);
+}
+
+#[test(should_fail_with = "pp discovery: a public value the node served does not match its hash")]
+unconstrained fn minter_reads_fail_on_a_served_portal_that_does_not_match_its_hash() {
+    let s = setup();
+    minter_link_served(s, s.stub, derive_storage_slot_in_map(HUB_PORTAL_OF_SLOT, s.token), [0x7e64]);
+}
+
+/// Another minter, served for the token's config.
+#[test(should_fail_with = "pp discovery: a public value the node served does not match its hash")]
+unconstrained fn minter_reads_fail_on_a_served_config_that_does_not_match_its_hash() {
+    let s = setup();
+    let slot = LabelledToken::storage_layout().config.slot;
+    minter_link_served(s, s.token, slot, [0x7e65, s.registry.to_field()]);
+}
+
+/// A sync reads the minter once: a second message of the same frame reuses the link though every storage read would
+/// now be wrong, and a later frame reads the minter again.
 #[test]
-unconstrained fn discovery_pin_holds_a_repeated_pin() {
+unconstrained fn minter_reads_run_once_per_frame() {
     let s = setup();
-    pin(s, LINK);
-    pin(s, LINK);
-    assert_eq(s.env.execute_utility(LabelledToken::at(s.token).discovery_pin()), Option::some(pin_of(LINK)));
+    link(s);
+    let token = s.token;
+    let linked = s.env.utility_context_at(token, |context| {
+        let header = context.block_header();
+        let first = sync_link(header, token);
+        let garbage = OracleMock::mock("aztec_utl_getFromPublicStorage").returns([0x7e66]);
+        assert_eq(sync_link(header, token), first);
+        assert_eq(garbage.times_called(), 0);
+        garbage.clear();
+        first
+    });
+    assert(linked.is_some());
+    s.env.call_public(s.admin, BridgeStub::at(s.stub).set_tee(EthAddress::zero(), AztecAddress::zero()));
+    s.env.utility_context_at(token, |context| assert(sync_link(context.block_header(), token).is_none()));
 }
 
 /// An output message delivered under the user's scope that names another account of the same wallet, with a note hash
 /// the transaction carries. A sync of the user alone cannot read that account's nullifier key; the TXE holds every
-/// account in scope, so the test sees the skip as the handler not reaching discovery at all.
+/// account in scope, so the test sees the skip as the handler not reaching discovery at all: the token's minter
+/// holds no link, so reading it would fail.
 #[test]
 unconstrained fn discovery_skips_an_output_message_naming_another_owner() {
-    let s = setup();
+    let mut s = setup();
+    let (_, token) = token_of_a_bare_minter(&mut s);
     let slot = LabelledToken::storage_layout().private_balances.slot;
     let note = LabelledNote { label: L, value: 5 };
     let first_nullifier = 0x7e64;
-    let siloed = compute_siloed_note_hash(s.token, note.compute_note_hash(s.admin, slot, 0x7e65));
+    let siloed = compute_siloed_note_hash(token, note.compute_note_hash(s.admin, slot, 0x7e65));
     let mut content = BoundedVec::new();
     content.push(s.admin.to_field());
     content.push(slot);
@@ -453,9 +560,8 @@ unconstrained fn discovery_skips_an_output_message_naming_another_owner() {
         block_number: 1,
         block_hash: 0,
     };
-    s.env.utility_context_at(s.token, |_| {
-        handle_message(s.token, OUTPUT_MSG_TYPE_ID, LabelledNote::get_id() as u64, content, tx, s.user);
-        assert(!unpinned_discovery_ran(s.token));
+    s.env.utility_context_at(token, |_| {
+        handle_message(token, OUTPUT_MSG_TYPE_ID, LabelledNote::get_id() as u64, content, tx, s.user);
     });
 }
 

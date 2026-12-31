@@ -66,7 +66,6 @@ import {
 	validityLinkOf,
 	withS1,
 } from "../../../../src/client/validity-request"
-import { creationTxAt } from "../../../../src/client/validity-request/creation"
 import { labelledTokenArtifact } from "../../../../src/artifacts"
 import { rollupEndpointsOf } from "../../../../src/generation-bindings"
 import { withOneOutputSeed } from "../../../../src/output-seed"
@@ -472,32 +471,6 @@ export async function ragequitRequestOf(k: Kit, o: RagequitOf & { dev?: Device }
 	const parts = { outputs, exits: ragequitExits(o.payee, o.parts), anchor }
 	const request = await ragequitValidityRequest(node, link, spends, { ...parts, simulated: effectsOf(simulation.publicInputs) })
 	return { request, calls, token, anchor, node, link, spends, parts, outputs }
-}
-
-/**
- * The request for the S1 of the full ragequit `o`, whose notes were each created by a transaction that published no S1,
- * as a client that skips its own S1 check would send it: `base`'s link proof and anchor, each note's creating effect
- * proven at that anchor, its S1 parts placeholders, and no change. Each note's creating block must be an ancestor of
- * the anchor.
- */
-export async function ragequitWithoutS1(k: Kit, base: ValidityRequestV1, o: RagequitOf): Promise<ValidityRequestV1> {
-	const node = bridgeNode(k.m.aztecNode)
-	const nhkM = nhkMOf(o.holder)
-	const spends = await Promise.all(
-		o.notes.map(async (s): Promise<SpentNote> => {
-			const tx = await creationTxAt(node, s.t0, base.anchor)
-			if (tx.anchorRelation.kind !== "txBlockIsAncestorOfAnchor") throw new Error("the note's creating block is the anchor")
-			const w = tx.anchorRelation.archiveMembershipWitness
-			const { archive, reg } = placeholderS1(tx.txEffectsHints.txBlockHeader, w.siblingPath)
-			return {
-				...s.note,
-				owner: o.holder.completeAddress,
-				binder: { kind: "masterNhk", nhkM },
-				creation: { tx, reg, s1Anchor: archive },
-			}
-		}),
-	)
-	return { ...base, spends, exits: ragequitExits(o.payee, o.parts), outputs: [] }
 }
 
 /**

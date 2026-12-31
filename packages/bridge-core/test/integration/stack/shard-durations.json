@@ -35,10 +35,6 @@
 		"tests": 1,
 		"seconds": 27
 	},
-	"test/integration/stack/policy.stack.test.ts": {
-		"tests": 9,
-		"seconds": 206
-	},
 	"test/integration/stack/private-exit.stack.test.ts": {
 		"tests": 1,
 		"seconds": 27

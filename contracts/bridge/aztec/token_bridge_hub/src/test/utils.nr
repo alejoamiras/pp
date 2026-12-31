@@ -76,13 +76,32 @@ pub unconstrained fn setup_with_asp() -> Hub {
     deploy_hub(env, admin, poster, registry)
 }
 
+/// As `setup`, for a hub whose tokens' discovery takes S1s of keys `tee_registry` registered with `tee_l2_recipient`.
+pub unconstrained fn setup_linked(tee_registry: EthAddress, tee_l2_recipient: AztecAddress) -> Hub {
+    let mut env = TestEnvironment::new();
+    let admin = env.create_light_account();
+    deploy_linked_hub(env, admin, AztecAddress::zero(), AztecAddress::zero(), tee_registry, tee_l2_recipient)
+}
+
+/// A hub with neither a TEE registry nor its recipient.
+unconstrained fn deploy_hub(
+    env: TestEnvironment,
+    admin: AztecAddress,
+    poster: AztecAddress,
+    registry: AztecAddress,
+) -> Hub {
+    deploy_linked_hub(env, admin, poster, registry, EthAddress::zero(), AztecAddress::zero())
+}
+
 /// The token class id is read off a throwaway instance registration because the TXE derives it
 /// from the artifact it serves — there is no other source in a Noir test.
-unconstrained fn deploy_hub(
+unconstrained fn deploy_linked_hub(
     mut env: TestEnvironment,
     admin: AztecAddress,
     poster: AztecAddress,
     registry: AztecAddress,
+    tee_registry: EthAddress,
+    tee_l2_recipient: AztecAddress,
 ) -> Hub {
     let probe = txe_oracles::deploy(
         LABELLED_TOKEN,
@@ -103,7 +122,8 @@ unconstrained fn deploy_hub(
     );
     let token_class_id = probe.original_contract_class_id;
 
-    let hub_init = TokenBridgeHub::interface().constructor(token_class_id, FACTORY, registry);
+    let hub_init =
+        TokenBridgeHub::interface().constructor(token_class_id, FACTORY, registry, tee_registry, tee_l2_recipient);
     let hub = env.deploy("TokenBridgeHub").with_public_initializer(admin, hub_init);
 
     Hub { env, admin, poster, hub, token_class_id, registry }

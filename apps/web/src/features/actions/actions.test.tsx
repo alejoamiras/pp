@@ -23,7 +23,7 @@ import { target } from "../../target"
 import { connectAztec, FIXTURE_PAGE, labelRow, memoryStore, publicNoteRow, receiptsReading, renderApp, signIn } from "../../test-utils/app"
 import { TX_STATUS_ID } from "../balances/Pending"
 import { signerReason } from "../bridge/SignerStop"
-import { PIN_POLICY } from "../../data/adapters/discovery-pin"
+import { CHECKED_HUB } from "../../data/adapters/checked-hub"
 import { exitDone } from "./ExitDialogs"
 import type { HomeAction } from "../balances/AztecPanel"
 import { heldNames, PAYEE_HINT, REPEAT_SEND_LINE, SPEND_WINDOW_LINE, UNREAD, unshieldDone } from "./shared"
@@ -337,7 +337,7 @@ describe("the action dialogs", () => {
 			},
 		],
 	])("an open label %s closes with the signer's reason and its notice while the verdict stands, and reopens after", async (_, start) => {
-		const app = renderApp({ build: { pin: PIN_POLICY, claimS1: true, signer: true } })
+		const app = renderApp({ build: { checkedHub: CHECKED_HUB, claimS1: true, signer: true } })
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
 		const { dialog, send } = await start(app)
@@ -397,7 +397,7 @@ describe("the action dialogs", () => {
 			return new Promise<never>(() => {})
 		}
 		const app = renderApp({
-			build: { pin: PIN_POLICY, claimS1: true },
+			build: { checkedHub: CHECKED_HUB, claimS1: true },
 			patch: (s) => ({
 				...s,
 				aztec: {
@@ -611,7 +611,7 @@ describe("the action dialogs", () => {
 	test("a label's send where the wallet seals it states its window, and one the signed record leaves behind the posted list says so with the label, and sends nothing", async () => {
 		const facts = { label: "0x0000…0002" }
 		const app = renderApp({
-			build: { pin: PIN_POLICY, claimS1: true },
+			build: { checkedHub: CHECKED_HUB, claimS1: true },
 			patch: (s) => ({
 				...s,
 				aztec: {
@@ -1050,7 +1050,7 @@ describe("the action dialogs", () => {
 	// Fails if a landed unshield points to a Withdraw to Ethereum the build keeps closed.
 	test("an unshield's end names the withdrawal only where the build offers it", () => {
 		expect(unshieldDone({})).toBe("Unshielded. The amount is in your public balance; withdraw it to Ethereum from there.")
-		for (const d of [{ noExitCosigner: true as const }, { pin: PIN_POLICY }])
+		for (const d of [{ noExitCosigner: true as const }, { checkedHub: CHECKED_HUB }])
 			expect(unshieldDone(d)).toBe(
 				"Unshielded. The amount is in your public balance on Aztec, where you can shield it again or pay a request with it.",
 			)
@@ -1061,8 +1061,8 @@ describe("the action dialogs", () => {
 	test("a sent exit's end names Ethereum's finality only where the enclave signer's policy co-signs the collect", () => {
 		const proven = "The exit is on Aztec. Collect it on Ethereum from Exits once its epoch is proven."
 		expect(exitDone({})).toBe(proven)
-		expect(exitDone({ pin: PIN_POLICY })).toBe(proven)
-		expect(exitDone({ pin: PIN_POLICY, claimS1: true })).toBe(
+		expect(exitDone({ checkedHub: CHECKED_HUB })).toBe(proven)
+		expect(exitDone({ checkedHub: CHECKED_HUB, claimS1: true })).toBe(
 			"The exit is on Aztec. Collect it on Ethereum from Exits once its epoch is proven and Ethereum has finalized that proof.",
 		)
 	})

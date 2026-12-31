@@ -25,7 +25,7 @@ const NAMES: Record<AztecAction, string> = {
 	transferPair: "Send from several labels",
 	unshield: "Unshield",
 	unshieldPair: "Unshield",
-	// A pin refuses the public withdrawal alone, so it and a label's private ones go by different names.
+	// A checked hub refuses the public withdrawal alone, so it and a label's private ones go by different names.
 	exitPublic: "Withdraw to Ethereum from your public balance",
 	exitPrivate: "Withdraw from a label",
 	exitPrivatePair: "Withdraw from a label",

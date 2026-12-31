@@ -9,11 +9,11 @@
  * reader loads on first use, so the main chunk stays free of them. A failed load is not kept here: the
  * next call runs it again.
  */
+import { CHECKED_HUB } from "#checked-hub"
 import { demoSender } from "#demo-sender"
-import { PIN_POLICY } from "#discovery-pin"
 import { getAddress } from "viem"
 import { claimsPublishS1, exitsCosigned, target } from "../../target"
-import { pinScopes, stageManifest } from "../capabilities"
+import { stageManifest } from "../capabilities"
 import { importChunk, loadOnce } from "../lazy"
 import { parseAztecAddress } from "../parse"
 import type { AllowListPort, AztecPort, Deployment, ExitPort, ReceiptPort, SessionPort } from "../ports"
@@ -26,7 +26,7 @@ import { browserTimer } from "../timer"
 import { walletWaits } from "../wallet-waits"
 import type { HeldWallet, RealConnector } from "../wallet/connector"
 import { loadRealConnector } from "../wallet/load"
-import type { AztecDeps, AztecViews, DiscoveryPinning } from "./aztec"
+import type { AztecDeps, AztecViews, HubTee } from "./aztec"
 import { stackClock } from "./clock"
 import { type InjectedWallet, stackL1 } from "./l1"
 import type { SealedRagequit } from "./ragequit-s1"
@@ -55,11 +55,23 @@ const deployment: Omit<Deployment, "decimals" | "symbol"> = {
 	token: aztecAddress(manifest.bridge.token, "bridge.token"),
 	sponsoredFpc: aztecAddress(stack.sponsoredFpc, "sponsoredFpc"),
 	...(claimsPublishS1 ? { claimS1: true } : {}),
-	...(PIN_POLICY ? { pin: PIN_POLICY } : {}),
+	...(CHECKED_HUB ? { checkedHub: CHECKED_HUB } : {}),
 	...(exitsCosigned ? {} : { noExitCosigner: true }),
 }
 /** The ASP root registry: its record for the allow list, its birth intake for shields, openings and payments. */
 const registry = aztecAddress(manifest.bridge.registry, "bridge.registry")
+
+/**
+ * The hub the build takes: on one that sends, the manifest's TEE pair where the page seals claims' S1s and an unchecked
+ * hub (`null`) on every other; on one without an exit co-signer, which sends nothing, a hub of either kind.
+ */
+function hubTeeOf(b: typeof manifest.bridge): HubTee | "either" | null {
+	const pair = b.teeRegistry && b.teeL2Recipient ? { teeRegistry: b.teeRegistry, teeL2Recipient: b.teeL2Recipient } : null
+	if (b.signer && !pair) throw new Error("stack target: names an enclave signer without the hub's TEE pair")
+	if (!exitsCosigned) return "either"
+	return b.signer ? pair : null
+}
+const hubTee = hubTeeOf(manifest.bridge)
 
 // A local-stack build bundles the demo sender here; every other build bundles the throwing stub.
 const demo = stack.demoSender
@@ -78,10 +90,7 @@ const current = (): HeldWallet | null => connector?.current() ?? null
 const sessionChunk = loadOnce(() => importChunk(import("./session")))
 /** The page's signer verdict: the sealer's, once it loads, and clear before, when no check has run. */
 const signer = watchRelay()
-/**
- * The claims sealer, where the manifest names the enclave signer: it seals claims' S1s and pins the wallet's discovery.
- * A pinned build loads the session chunk for it at its first token read.
- */
+/** The claims sealer, where the manifest names the enclave signer: it seals claims' S1s. */
 const loadSealer = loadOnce(() =>
 	sessionChunk()
 		.then((m) => m.claimSealerFor(manifest, l1.reads))
@@ -90,21 +99,12 @@ const loadSealer = loadOnce(() =>
 			return sealer
 		}),
 )
-const pinning: DiscoveryPinning | undefined = PIN_POLICY && {
-	scopes: pinScopes(deployment),
-	async prepare() {
-		const sealer = await loadSealer()
-		if (sealer === undefined) throw new Error(`${PIN_POLICY?.marker}: a pinned build bundled no claims sealer`)
-		return sealer.pinner()
-	},
-}
-
 type AztecSide = { deps: AztecDeps; port: AztecViews }
 const aztecChunk = () => importChunk(import("./aztec"))
 const loadAztec = loadOnce(
 	(): Promise<AztecSide> =>
 		aztecChunk().then((m) => {
-			const deps = m.aztecDeps(target.nodeUrl, deployment, current, pinning)
+			const deps = m.aztecDeps(target.nodeUrl, deployment, current, hubTee)
 			return { deps, port: m.stackAztec(deps) }
 		}),
 )

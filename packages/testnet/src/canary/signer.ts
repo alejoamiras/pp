@@ -8,11 +8,10 @@ import { BlockNumber } from "@aztec-labs/foundation/branded-types"
 import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
 import { PROCESSOR_PORTAL_ABI } from "@pp/bridge-core"
 import { type SignerTransport, signerAddress } from "@pp/bridge-core/policy-signer"
-import { parseStackManifest, type StackManifest } from "@pp/bridge-core/stack-manifest"
-import { readTeePin, type TeeKey, type TeePin, teePinInputOf, teePinOf } from "@pp/bridge-core/tee-pin"
+import type { StackManifest } from "@pp/bridge-core/stack-manifest"
+import { readTeePin, type TeeKey, type TeePin, teePinInputOf } from "@pp/bridge-core/tee-pin"
 import { rollupEndpointsOf } from "@pp/bridge-core/generation-bindings"
 import { holdsLeaf, registrationMessageOf, S1_ANCHOR_MARGIN } from "@pp/bridge-core/validity-request"
-import { readFileSync } from "node:fs"
 import { type Address, type Hex, isAddressEqual, type PublicClient } from "viem"
 import { GuardError, type Mode, teeRegistryFor } from "../guards"
 import type { TestnetDeployment } from "../schema"
@@ -38,19 +37,11 @@ export async function pinnedManifest(
 	const live = mode.kind !== "rehearse"
 	if (live && !d.tee) throw new GuardError("enclave", "the generation binds no enclave registry: the canary co-signs every exit")
 	const binding = await teeRegistryFor(mode, l1, d, live ? measured : undefined)
-	const pin = binding.pin ?? stackPin(mode)
+	const pin = binding.pin
 	const bound = await l1.readContract({ address: m.bridge.portal as Address, abi: PROCESSOR_PORTAL_ABI, functionName: "TEE_REGISTRY" })
 	if (!isAddressEqual(bound, pin.teeRegistry))
 		throw new GuardError("enclave", `the portal takes co-signatures from ${bound}, the file's pin names ${pin.teeRegistry}`)
 	return { ...m, bridge: { ...m.bridge, ...pin } }
-}
-
-/** The pin the local stack's manifest records for its generation's registry, which a rehearsal's deploy binds too. */
-function stackPin(mode: Mode): TeePin {
-	if (mode.kind !== "rehearse") throw new GuardError("enclave", "only a rehearsal reads the stack's pin")
-	const pin = teePinOf(parseStackManifest(JSON.parse(readFileSync(mode.manifest, "utf8"))))?.pin
-	if (!pin) throw new GuardError("enclave", `the stack manifest ${mode.manifest} records no enclave pin`)
-	return pin
 }
 
 /** How long the preflight waits for the key's registration to reach the L2 tree. */

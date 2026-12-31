@@ -11,7 +11,7 @@ a new version (§ Adding v2), never an edit of v1.
 
 | Import | What | Loads Barretenberg |
 |---|---|---|
-| `@pp/bridge-spec` | `TAGS`, `BN254_P`, `U128_MAX`, `MAX_DEPTH`, `MAX_SUBTREE_DEPTH`, `POOL_SIDE`, `BIRTH_SIDE`, `sha256ToField`, `bridgeDataV1`, `bridgeContentV1`, `exitContentV1`, `ragequitContentV1`, `circomPoseidon1/2`, `changeCommitment`, `aspLeaf`, `buildLeanImt`, `leanImtRoot`, `assertLeanImtMember`, `combineRoots`, `combinedPath`, `deriveClaimKey`, `deriveClaimSalt`, `claimSecretHash`, `SpecRangeError` | no (`claimSecretHash` imports the mirror lazily) |
+| `@pp/bridge-spec` | `TAGS`, `BN254_P`, `U128_MAX`, `MAX_DEPTH`, `MAX_SUBTREE_DEPTH`, `POOL_SIDE`, `BIRTH_SIDE`, `sha256ToField`, `bridgeDataV1`, `bridgeContentV1`, `exitContentV1`, `ragequitContentV1`, `circomPoseidon1/2`, `changeCommitment`, `aspLeaf`, `buildLeanImt`, `leanImtRoot`, `assertLeanImtMember`, `combineRoots`, `combinedPath`, `bridgeKeysTypedData`, `BRIDGE_KEYS_TEXT`, `deriveClaimKey`, `deriveClaimSalt`, `claimSecretHash`, `SpecRangeError` | no (`claimSecretHash` imports the mirror lazily) |
 | `@pp/bridge-spec/cosign` | the exit co-signature digest and exit id (`cosignExitDigestV2`, `cosignExitPreimageV2`, `exitIdOf`, `l2ToL1MessageHash`, `COSIGN_EXIT_V2`, `MAX_L2_TO_L1_MSGS_PER_TX`), also on the root entry | no |
 | `@pp/bridge-spec/aztec/asp-record` | the ASP record and its signature's digest (`aspRecordPreimageV1`, `aspRecordDigestV1`, `ASP_RECORD_V1`, `MAX_OBSERVATION_LAG`; § The ASP record signature) | no |
 | `@pp/bridge-spec/claim-secret` | the claim-secret mirror of Noir `claim_secret_lib` (`deriveTokenClaimSecret`, `tokenClaimSecretHash`) | yes |
@@ -89,25 +89,30 @@ content hash; `bridge_message` therefore asserts the payee width itself.
 | `payee ≠ portal` | the portal's `settleRagequit` and `settlePublicExit`; the hub's `ragequit`, `exit_public`, `exit_private` and `exit_private_pair` |
 | the claim's recipient | the portal builds `TransactParams`; the hub derives the claim secret from its caller |
 | the record's live roots and every label under the one root it matched | the registry's `check_label` and `check_labels`, the token |
-| signer and payload of the claim-key signature | `@pp/pool-client` (§ Claim key and salt) |
+| signer and payload of the claim-key signature | `@pp/bridge-core`'s `openBridgeSession` (§ Claim key and salt) |
 | at most 2^18 leaves per tree | the bot, which builds the snapshots |
 
 ## Claim key and salt
 
-- **Claim key**: `HKDF-SHA256(ikm = r, salt = the 20 raw address bytes, info = "pp.bridge/claim-key/v1", 32 bytes)`,
+- **Bridge-keys signature**: EIP-712, `bridgeKeysTypedData({ l1Address, chainId, portal })`. Domain
+  `{ name: "Label bridge", version: "1", chainId, verifyingContract: portal }`, primary type
+  `BridgeKeys { string purpose, string scope, string cost, string warning, address account, address portal }`,
+  the four strings being `BRIDGE_KEYS_TEXT`. The chain id and the portal give each deployment its own
+  key; the pool's own sign-in signature roots no bridge key. Every byte of the text is part of the
+  key. The key lets its holder test whether a guessed Aztec account received one of the account's
+  bridges, from the public pool leaves and secret hashes; it claims nothing.
+- **Claim key**: `HKDF-SHA256(ikm = r, salt = the 20 raw address bytes, info = "pp.bridge/claim-key/v2", 32 bytes)`,
   where `r` is bytes 0–32 of the 64-byte (EIP-2098) or 65-byte (`v ∈ {0, 1, 27, 28}`, `r ≠ 0`)
-  secret-derivation signature: the input the pool SDK derives its own keys from, with a different info.
+  bridge-keys signature.
 - **Claim salt**: `OS2IP(HKDF-SHA256(ikm = claim key, salt = "pp.bridge/claim-salt/v1", info = be32(spentCommitment), 64 bytes)) mod p`.
   Deterministic, yet unpredictable without the key: the secret hash is public on Ethereum and the
   amount is public, so a guessable salt would let an observer test candidate recipients.
 - **Secret hash**: `compute_secret_hash([derive_claim_secret(salt, recipient)])`; `claimSecretHash`
   computes it through the claim-secret mirror.
-- **Authentication is the caller's.** The SDK derives keys from a signature it is given but does not
-  ship the typed-data payload the wallet signs. That payload lives in the upstream sample app,
-  `pp-env` pins a copy, and `@pp/pool-client` exports it as `secretDerivationTypedData(l1Address)`
-  and verifies the signature against it. Authenticating the signer and the payload is pool-client's
-  duty; a wrong one derives a key the user cannot reproduce. **A change to that payload, or to
-  either derivation, is a new key version** (a new info label), never a regeneration.
+- **Authentication is the caller's.** `deriveClaimKey` is a KDF only: `openBridgeSession` checks that
+  the signature is `l1Address`'s over the bridge-keys payload before it derives anything, since a
+  wrong one derives a key the user cannot reproduce. **A change to that payload, or to either
+  derivation, is a new key version** (a new `domain.version` and info label), never a regeneration.
 - This package never logs or persists `r`, the key or the salt.
 
 ## Birth hashes
@@ -295,7 +300,8 @@ from a 131,073-leaf tree) copied into the corpus.
 | `hash1`, `hash2`, `commitment`, `aspLeaf` | 20, 19, 17, 17 | TS, Noir |
 | `leanImt` | 31: every leaf of 1-, 2-, 3-, 4-, 5- and 7-leaf trees, two of 11, the anchor paths | TS, Noir |
 | `combinedRoot` | 16 | TS, Noir |
-| `claimKey`, `claimSalt` | 7 (one signature in three forms), 8 | TS |
+| `bridgeKeys` | 6: chain ids 1 and 2^53 − 1, then drawn accounts and deployments, each with its EIP-712 digest | TS |
+| `claimKey`, `claimSalt` | 7 (one bridge-keys signature in three forms, each row with its signer and deployment), 8 | TS |
 | `claimSecretHash` | 8 | TS, Noir |
 | `birth` | 12 | TS, Noir (the siloed nullifier through the protocol's silo helper) |
 | `request` | 12: a request's label, nullifier, key hash, validity and completion, plain and siloed; birth secret and key at 1 and p − 1, eight drawn | TS, Noir |
@@ -305,7 +311,8 @@ from a 131,073-leaf tree) copied into the corpus.
 | `noteHash` | 18: the anchor (labelled_token's frozen note), 0, 1 and the maximum for slot, value and note index, p − 1 for contract, first nullifier and nhkApp, five drawn | TS, Noir |
 | `messageNullifier` | 14: 0, 1 and p − 1 for the message hash and the secret, contract p − 1, six drawn | TS, Noir |
 | `logTag` | 14: 0, 1 and p − 1 for the tag and the contract, seven drawn | TS, Noir |
-| `linkHash` | 16: a fixed row, the bounds of each word, five drawn | TS |
+| `linkHash` | 16: a fixed row, the bounds of each word with the chain id and rollup version inside the field, five drawn | TS, Noir |
+| `linkHashWide` | 4: a chain id and a rollup version at p and at 2^256 − 1, which L1 allows and no Aztec reader holds | TS |
 | `validity` | 18: the smallest and largest lists, two-chunk and three-chunk payload edges, every kind, extreme anchors, link hashes and leaf indices, three drawn; each signed, with its signer key, DA payload and header | TS, Noir (the header and chunks, then the decoded record, digest and signature) |
 | `validitySignature` | 10: an S1's `r ‖ s`, each verified under the published key without recovering it, and each payload re-encoded to itself | TS, Noir |
 | `validityDiscovery` | 37: a transaction's S1 logs and effect as discovery reads them, with the reader's view of the S1's anchor and of the block that carries the transaction, check by check in its order, each with its first refusal, 0 when taken, or 0xff when a registration witness the reader's node returns does not hold, which fails the read (Noir runs those rows as tests of their own) | TS, Noir |

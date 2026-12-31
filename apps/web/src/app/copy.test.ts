@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs"
 import { describe, expect, test } from "vitest"
-import { PIN_POLICY } from "../data/adapters/discovery-pin"
+import { CHECKED_HUB } from "../data/adapters/checked-hub"
 import { RECOVERY_PRECISE, recoveryPlain, recoveryPrecise } from "./copy"
 
 describe("recovery copy", () => {
@@ -13,8 +13,13 @@ describe("recovery copy", () => {
 	// does; or if a page with no ragequit promises leaving at all.
 	test.each([
 		{ build: "exits", b: {}, leaves: true, needs: false },
-		{ build: "a pin, with claims that publish no S1", b: { pin: PIN_POLICY }, leaves: true, needs: false },
-		{ build: "a pin, with claims that publish an S1", b: { pin: PIN_POLICY, claimS1: true as const }, leaves: true, needs: true },
+		{ build: "a checked hub, with claims that publish no S1", b: { checkedHub: CHECKED_HUB }, leaves: true, needs: false },
+		{
+			build: "a checked hub, with claims that publish an S1",
+			b: { checkedHub: CHECKED_HUB, claimS1: true as const },
+			leaves: true,
+			needs: true,
+		},
 		{ build: "no exit co-signer", b: { noExitCosigner: true as const }, leaves: false, needs: false },
 	])("on a page with $build, each recovery sentence says what leaving takes", ({ b, leaves, needs }) => {
 		for (const sentence of [recoveryPlain(b), recoveryPrecise(b)]) {

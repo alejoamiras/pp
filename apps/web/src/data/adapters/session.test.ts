@@ -4,25 +4,29 @@ import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import type { BridgeClient, BridgeReceipt, BridgeSession, openBridgeSession, PreparedBridgeSpend } from "@pp/bridge-core"
 import { tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
+import { NO_HUB_TEE } from "@pp/bridge-spec/aztec/hub-address"
 import { openPoolClient, PoolClientError, secretDerivationTypedData } from "@pp/pool-client"
 import { createArtifacts } from "@pp/pool-client/circuits"
+import { bridgeKeysTypedData } from "@pp/bridge-spec"
 import { type Address, BaseError, type Hash, type Hex, TransactionNotFoundError, TransactionReceiptNotFoundError } from "viem"
+import { privateKeyToAccount } from "viem/accounts"
 import { describe, expect, test, vi } from "vitest"
 import type { StackManifestJson } from "../../build/target"
 import { virtualTimer } from "../../test-utils/timer"
 import { createBridgeDriver, createOutstanding, type LiveContext } from "../bridge-driver"
 import type { BridgeEvent } from "../bridge-machine"
+import { openOwnerSession } from "../chain"
 import { createSendLock } from "../send-lock"
 import { stageManifest } from "../capabilities"
 import { BridgeFailure, codeOf, isUserRejection, isWalletRefusal, messageOf, ProviderError, type UiCode } from "../errors"
-import type { Attempt, Proved, SubmitHooks } from "../ports"
+import type { Attempt, L1Port, Proved, SubmitHooks } from "../ports"
 import { registerOwner } from "../register"
 import type { AztecAddress, BridgeRecordView } from "../stack-types"
 import { readPool } from "../reconcile"
 import type { HeldWallet } from "../wallet/connector"
 import { parseGrant } from "../wallet/grant"
 import type { WalletKind } from "../wallet/types"
-import type { AztecDeps, DiscoveryPinning } from "./aztec"
+import type { AztecDeps, HubTee } from "./aztec"
 import { type ClaimSealer, staleAnchor } from "./claim-s1"
 import { type InjectedWallet, stackL1 } from "./l1"
 import type { DelegatingProver } from "./prover"
@@ -30,6 +34,7 @@ import { JOURNAL_PREFIX, journalStore, l1TxState, type PageStorage, type Session
 import { QUIET_WATCH } from "../../test-utils/signer"
 import { signerCheck } from "../signer-verdict"
 import { handled } from "../../test-utils/handled"
+import { hubStorage } from "../../test-utils/hub-tee"
 
 vi.mock("@pp/pool-client", async (actual) => {
 	const m = await actual<typeof import("@pp/pool-client")>()
@@ -173,8 +178,14 @@ function memoryStorage(seed: Record<string, string> = {}): PageStorage & { data:
 	}
 }
 
-/** A stack session over fakes at the bridge client, the Ethereum client and the Aztec wallet. */
-function rig(o: Partial<Pick<SessionDeps, "open" | "prepare" | "reads" | "l1" | "manifest" | "sealer">> = {}, pin?: DiscoveryPinning) {
+/**
+ * A stack session over fakes at the bridge client, the Ethereum client and the Aztec wallet, on a build without the
+ * enclave signer, whose hub holds `holds`: unchecked unless a test says otherwise.
+ */
+function rig(
+	o: Partial<Pick<SessionDeps, "open" | "checkPool" | "prepare" | "reads" | "l1" | "manifest" | "sealer">> = {},
+	holds?: () => HubTee,
+) {
 	const aztecWallet = freshWallet()
 	let held: HeldWallet | null = { epoch: 1, wallet: aztecWallet.asWallet, grant: GRANT, kind: "extension" }
 	const gate: { reached: () => void; open: Promise<void>; release: () => void } = {
@@ -205,9 +216,10 @@ function rig(o: Partial<Pick<SessionDeps, "open" | "prepare" | "reads" | "l1" | 
 			getContract: vi.fn(async (a) => ({ address: a })),
 			getTxReceipt: vi.fn(async (txHash: unknown) => ({ ...minedReceipt, txHash })),
 			getNodeInfo: vi.fn(async () => ({ l1ChainId: 31337, rollupVersion: ROLLUP })),
+			getPublicStorageAt: (b: unknown, c: { toString(): string }, slot: Fr) => hubStorage(HUB, undefined, holds?.())(b, c, slot),
 		} as never,
 		current: () => held,
-		...(pin ? { pin } : {}),
+		hubTee: NO_HUB_TEE,
 	}
 	const spend = { amount: 70n, change: { label: 3n, value: 30n } } as unknown as PreparedBridgeSpend
 	const prepare = vi.fn(async () => spend)
@@ -222,6 +234,7 @@ function rig(o: Partial<Pick<SessionDeps, "open" | "prepare" | "reads" | "l1" | 
 		aztec,
 		storage,
 		open: (async () => ({ l1Address: OWNER, pool: { notes: async () => [] } })) as unknown as typeof openBridgeSession,
+		checkPool: async () => {},
 		prepare: prepare as unknown as SessionDeps["prepare"],
 		client,
 		...o,
@@ -255,12 +268,20 @@ const hooks = (): SubmitHooks & { reproved: string[] } => {
 }
 
 describe("the stack session", () => {
-	test("signs the derivation request, opens the bridge session with the page's prover and own origin, and reads notes through it", async () => {
+	test("asks the pool's sign-in, checks it, then asks the bridge-keys signature, opens the bridge session with both, the page's prover and own origin, and reads notes through it", async () => {
 		const prover = { cancel: vi.fn() } as unknown as DelegatingProver
 		const artifacts: SessionDeps["artifacts"] = { kind: "gateway", urls: ["http://127.0.0.1:5173"] }
 		const notes = [{ commitment: 1n }]
+		const order: string[] = []
 		const open = vi.fn(async () => ({ l1Address: OWNER, pool: { notes: async () => notes } }) as unknown as BridgeSession)
-		const sign = vi.fn(async () => SIGNATURE)
+		const checkPool = vi.fn(async () => {
+			order.push("check")
+		})
+		const BRIDGE_SIGNATURE: Hex = `0x${"6b".repeat(65)}`
+		const sign = vi.fn(async (_td: unknown, step: string) => {
+			order.push(step)
+			return step === "pool" ? SIGNATURE : BRIDGE_SIGNATURE
+		})
 		const r = rig()
 		const sessions = stackSessions({
 			manifest: MANIFEST,
@@ -272,15 +293,22 @@ describe("the stack session", () => {
 			aztec: {} as AztecDeps,
 			storage: r.storage,
 			open: open as typeof openBridgeSession,
+			checkPool,
 			client: r.client,
 		})
 
 		const session = await sessions.open({ owner: OWNER, sign })
-		expect(sign).toHaveBeenCalledWith(secretDerivationTypedData(OWNER))
+		expect(order).toEqual(["pool", "check", "bridge"])
+		expect(sign.mock.calls).toEqual([
+			[secretDerivationTypedData(OWNER), "pool"],
+			[bridgeKeysTypedData({ l1Address: OWNER, chainId: 31337, portal: MANIFEST.bridge.portal as Address }), "bridge"],
+		])
+		expect(checkPool).toHaveBeenCalledWith(OWNER, SIGNATURE)
 		expect(open).toHaveBeenCalledWith(
 			expect.objectContaining({
 				l1Address: OWNER,
 				signature: SIGNATURE,
+				bridgeSignature: BRIDGE_SIGNATURE,
 				artifacts,
 				prover,
 				manifest: expect.objectContaining({ chainId: 31337 }),
@@ -289,6 +317,32 @@ describe("the stack session", () => {
 		await expect(session.notes()).resolves.toBe(notes)
 		session.cancelProve()
 		expect(prover.cancel).toHaveBeenCalledOnce()
+	})
+
+	test("a pool sign-in that is not the owner's own stops before the second prompt, and the page gets POOL_SIGNATURE_INVALID", async () => {
+		const open = vi.fn()
+		// As bridge-core's `checkPoolSignature` refuses a signature that is not the owner's.
+		const checkPool = vi.fn(async () => {
+			throw new BridgeFailure("POOL_SIGNATURE_INVALID")
+		})
+		const r = rig({ open: open as typeof openBridgeSession, checkPool })
+		const prompts: string[] = []
+		const l1 = {
+			accounts: async () => [OWNER],
+			chainId: async () => 31337,
+			signTypedData: async (_owner: Address, td: { primaryType: string }) => {
+				prompts.push(td.primaryType)
+				return `0x${"11".repeat(65)}`
+			},
+		} as unknown as L1Port
+		const selected = () => ({ account: OWNER, chainId: 31337 })
+		const opened = await openOwnerSession({ l1, sessions: r.sessions(), chainId: 31337, selected, current: () => true })
+		expect(opened).toEqual({ ok: false, code: "POOL_SIGNATURE_INVALID", signed: 1 })
+		expect([prompts, checkPool.mock.calls, open.mock.calls.length]).toEqual([
+			[secretDerivationTypedData(OWNER).primaryType],
+			[[OWNER, `0x${"11".repeat(65)}`]],
+			0,
+		])
 	})
 
 	test("a hash is mined or reverted by its receipt, pending with only a transaction, unknown with neither; an RPC failure is no answer", async () => {
@@ -446,60 +500,44 @@ describe("the stack session", () => {
 		await expect(wallet.simulateTx?.({ calls: [{ to: TOKEN, name: "transfer_public" }] }, { from: RECIPIENT })).rejects.toMatchObject({
 			code: "NOT_GRANTED",
 		})
-		expect(r.aztecWallet.calls).toEqual(["getChainInfo", "getAccounts", "simulateTx"])
+		// The session's own registration of the token, then the client's calls.
+		expect(r.aztecWallet.calls).toEqual(["registerContract", "getChainInfo", "getAccounts", "simulateTx"])
 
 		r.replaceConnection({ epoch: 2, wallet: freshWallet().asWallet, grant: GRANT, kind: "extension" })
 		await expect(wallet.getAccounts?.()).rejects.toMatchObject({ code: "CONTEXT_CHANGED" })
-		expect(r.aztecWallet.calls).toHaveLength(3)
+		expect(r.aztecWallet.calls).toHaveLength(4)
 	})
 
-	// Fails if a wallet whose discovery cannot be pinned passes the preflight, so the Ethereum spend goes out for a claim
-	// that wallet could never show; if a wallet the client's checks refuse (another network) is pinned at all; or if an
-	// unpinned build registers anything there.
-	test("where discovery is pinned, preflight pins the wallet after the client's checks, and a failed pin stops it", async () => {
-		const to = vi.fn(async (_w: unknown) => {})
-		to.mockRejectedValueOnce(new BridgeFailure("SYNCED_BEFORE_PIN"))
-		const prepare = vi.fn(async () => to)
-		const r = rig({}, { scopes: [], prepare })
-		const session = await r.open()
-		r.client.preflight.mockRejectedValueOnce(new BridgeFailure("CHAIN_MISMATCH"))
-		await expect(session.preflight(RECIPIENT, 1)).rejects.toMatchObject({ code: "CHAIN_MISMATCH" })
-		expect([prepare.mock.calls.length, r.aztecWallet.calls.includes("registerContract")]).toEqual([0, false])
-		await expect(session.preflight(RECIPIENT, 1)).rejects.toMatchObject({ code: "SYNCED_BEFORE_PIN" })
-		await session.preflight(RECIPIENT, 1)
-		expect(r.client.preflight).toHaveBeenCalledTimes(3)
-		expect(to.mock.calls.map(([w]) => w)).toEqual([r.aztecWallet.asWallet, r.aztecWallet.asWallet])
-		const plain = rig()
-		await (await plain.open()).preflight(RECIPIENT, 1)
-		expect(plain.aztecWallet.calls).not.toContain("registerContract")
-	})
-
-	// Fails if a pinned build's spend can leave from a wallet whose discovery could not be pinned because the client's
-	// preflight passed before the pin failed, or if that refusal spends the proof.
-	test("where discovery is pinned, a spend pins its wallet first, and a failed pin sends nothing and keeps the proof", async () => {
-		const to = vi.fn(async (_w: unknown) => {})
-		const r = rig({}, { scopes: [], prepare: async () => to })
+	// Fails if a build spends on Ethereum for a claim under a hub of the other kind, whose token the wallet would then
+	// learn, at the preflight or at a spend no preflight warmed; if a wallet the client's checks refuse learns the token;
+	// or if the refusal spends the proof.
+	test("preflight and each spend register the token after the client's checks, and a hub of the other kind sends nothing", async () => {
+		let holds: HubTee = NO_HUB_TEE
+		const r = rig({}, () => holds)
 		const session = await r.open()
 		const a = attempt(1)
 		const proved = await session.prove(a)
-		to.mockRejectedValue(new BridgeFailure("PIN_DIFFERS"))
-		await expect(session.preflight(RECIPIENT, 1)).rejects.toMatchObject({ code: "PIN_DIFFERS" })
-		expect(r.client.preflight).toHaveBeenCalledOnce()
-		await expect(session.submit(proved, a, hooks())).rejects.toMatchObject({ code: "PIN_DIFFERS" })
-		await expect(session.batch?.submit([proved], [a], hooks())).rejects.toMatchObject({ code: "PIN_DIFFERS" })
+		r.client.preflight.mockRejectedValueOnce(new BridgeFailure("CHAIN_MISMATCH"))
+		await expect(session.preflight(RECIPIENT, 1)).rejects.toMatchObject({ code: "CHAIN_MISMATCH" })
+		expect(r.aztecWallet.calls).not.toContain("registerContract")
+		holds = { teeRegistry: `0x${"1e".repeat(20)}`, teeL2Recipient: A32("1d") }
+		await expect(session.preflight(RECIPIENT, 1)).rejects.toMatchObject({ code: "DEPLOYMENT_MISMATCH" })
+		await expect(session.submit(proved, a, hooks())).rejects.toMatchObject({ code: "DEPLOYMENT_MISMATCH" })
+		await expect(session.batch?.submit([proved], [a], hooks())).rejects.toMatchObject({ code: "DEPLOYMENT_MISMATCH" })
 		expect([r.client.submit.mock.calls.length, r.client.submitBatch.mock.calls.length, r.spendWallet.mock.calls.length]).toEqual([
 			0, 0, 0,
 		])
-		to.mockResolvedValue(undefined)
+		expect(r.aztecWallet.calls).not.toContain("registerContract")
+		holds = NO_HUB_TEE
 		await session.submit(proved, a, hooks())
-		expect(r.client.submit).toHaveBeenCalledOnce()
+		expect([r.aztecWallet.calls.filter((c) => c === "registerContract").length, r.client.submit.mock.calls.length]).toEqual([1, 1])
 	})
 
 	// Fails if a build whose claims need the enclave's S1 spends on Ethereum while that signer refuses this page, which
 	// would leave the bridged amount unclaimable from it, or if that refusal spends the proof.
 	test("where claims publish an S1, preflight and each spend check the signer first, and a refusal sends nothing and keeps the proof", async () => {
 		const ready = vi.fn(async () => {})
-		const sealer = { ready, seal: vi.fn(), landed: vi.fn(), forget: vi.fn(), unsent: vi.fn(), pinner: vi.fn(), watch: QUIET_WATCH }
+		const sealer = { ready, seal: vi.fn(), landed: vi.fn(), forget: vi.fn(), unsent: vi.fn(), watch: QUIET_WATCH }
 		const r = rig({ sealer })
 		const session = await r.open()
 		const a = attempt(1)
@@ -528,7 +566,7 @@ describe("the stack session", () => {
 			},
 			{ timer: virtualTimer(), classify: codeOf, timedOut: () => new BridgeFailure("SIGNER_UNREACHABLE") },
 		)
-		const sealer = { ready: vi.fn(run), seal: vi.fn(), landed: vi.fn(), forget: vi.fn(), unsent: vi.fn(), pinner: vi.fn(), watch }
+		const sealer = { ready: vi.fn(run), seal: vi.fn(), landed: vi.fn(), forget: vi.fn(), unsent: vi.fn(), watch }
 		const r = rig({ sealer })
 		const session = await r.open()
 		const a = attempt(1)
@@ -540,64 +578,11 @@ describe("the stack session", () => {
 		expect([sealer.ready.mock.calls.length, r.client.submit.mock.calls.length, watch.verdict()?.kind]).toEqual([2, 0, "untrusted"])
 	})
 
-	// Fails if the pin comes before the signer check, which would pin a wallet for a bridge the signer then stops, or if a
-	// refused check pins at all.
-	test("where claims publish an S1 and discovery is pinned, the signer check comes first, and a refused one pins nothing", async () => {
-		const order: string[] = []
-		const ready = vi.fn(async () => {
-			order.push("ready")
-		})
-		const to = vi.fn(async (_w: unknown) => {
-			order.push("pin")
-		})
-		const sealer = { ready, seal: vi.fn(), landed: vi.fn(), forget: vi.fn(), unsent: vi.fn(), pinner: vi.fn(), watch: QUIET_WATCH }
-		const r = rig({ sealer }, { scopes: [], prepare: async () => to })
-		const session = await r.open()
-		ready.mockImplementationOnce(async () => {
-			order.push("ready")
-			throw new BridgeFailure("SIGNER_UNTRUSTED")
-		})
-		await expect(session.preflight(RECIPIENT, 1)).rejects.toMatchObject({ code: "SIGNER_UNTRUSTED" })
-		expect(to).not.toHaveBeenCalled()
-		await session.preflight(RECIPIENT, 1)
-		expect(order).toEqual(["ready", "ready", "pin"])
-	})
-
-	// Fails if a spend's own checks pin before the signer check, from a Submit or a batch's Submit that no preflight
-	// warmed, or if a refused check pins at all.
-	test.each(["submit", "batch"] as const)(
-		"where claims publish an S1 and discovery is pinned, a %s with a cold pin checks the signer first",
-		async (path) => {
-			const order: string[] = []
-			const ready = vi.fn(async () => {
-				order.push("ready")
-			})
-			const to = vi.fn(async (_w: unknown) => {
-				order.push("pin")
-			})
-			const sealer = { ready, seal: vi.fn(), landed: vi.fn(), forget: vi.fn(), unsent: vi.fn(), pinner: vi.fn(), watch: QUIET_WATCH }
-			const r = rig({ sealer }, { scopes: [], prepare: async () => to })
-			const session = await r.open()
-			const a = attempt(1)
-			const proved = await session.prove(a)
-			const send = () => (path === "submit" ? session.submit(proved, a, hooks()) : session.batch?.submit([proved], [a], hooks()))
-			ready.mockImplementationOnce(async () => {
-				order.push("ready")
-				throw new BridgeFailure("SIGNER_UNTRUSTED")
-			})
-			await expect(send()).rejects.toMatchObject({ code: "SIGNER_UNTRUSTED" })
-			expect(to).not.toHaveBeenCalled()
-			await send()
-			expect(order).toEqual(["ready", "ready", "pin"])
-		},
-	)
-
-	// Fails if a proof the spend refuses (another attempt's, spent, or a batch that is not one run) reaches the wallet's
-	// pin before its refusal, or if a connection replaced while the pin runs still gets the spend.
-	test("where discovery is pinned, a refused proof never reaches the pin, and a connection replaced during it sends nothing", async () => {
-		let land: (() => void) | null = null
-		const to = vi.fn((_w: unknown) => (land === null ? Promise.resolve() : new Promise<void>((resolve) => (land = resolve))))
-		const r = rig({}, { scopes: [], prepare: async () => to })
+	// Fails if a proof the spend refuses (another attempt's, spent, or a batch that is not one run) reaches the token's
+	// registration before its refusal, or if a connection replaced while the registration runs still gets the spend.
+	test("a refused proof never reaches the token's registration, and a connection replaced during it sends nothing", async () => {
+		const r = rig()
+		const register = r.aztecWallet.wallet.registerContract
 		const session = await r.open()
 		const a = attempt(1)
 		const [proved, other] = [await session.prove(a), await session.prove(attempt(2))]
@@ -605,20 +590,21 @@ describe("the stack session", () => {
 		await expect(session.batch?.submit([proved, other], [a], hooks())).rejects.toMatchObject({ code: "SPEND_MISMATCH" })
 		const twice = await session.prove(a)
 		await expect(session.batch?.submit([twice, twice], [a, a], hooks())).rejects.toMatchObject({ code: "SPEND_MISMATCH" })
-		expect(to).not.toHaveBeenCalled()
+		expect(register).not.toHaveBeenCalled()
 
 		const kept = await session.prove(a)
-		land = () => {}
+		let land = () => {}
+		register.mockImplementationOnce(() => new Promise<undefined>((resolve) => (land = () => resolve(undefined))))
 		const sent = handled(session.submit(kept, a, hooks()))
-		await vi.waitFor(() => expect(to).toHaveBeenCalledOnce())
+		await vi.waitFor(() => expect(register).toHaveBeenCalledOnce())
 		r.replaceConnection({ epoch: 2, wallet: freshWallet().asWallet, grant: GRANT, kind: "extension" })
 		land()
 		await expect(sent).rejects.toMatchObject({ code: "CONTEXT_CHANGED" })
 		expect(r.client.submit).not.toHaveBeenCalled()
-		// The proof was kept: back on its own connection, the pin is cached and the same proof sends.
+		// The proof was kept: back on its own connection, the registration is cached and the same proof sends.
 		r.replaceConnection({ epoch: 1, wallet: r.aztecWallet.asWallet, grant: GRANT, kind: "extension" })
 		await session.submit(kept, a, hooks())
-		expect([to.mock.calls.length, r.client.submit.mock.calls.length]).toEqual([1, 1])
+		expect([register.mock.calls.length, r.client.submit.mock.calls.length]).toEqual([1, 1])
 	})
 
 	test("records and recover carry the recipient as the app's hex, recover keeps the step core read, and a claim waits on and sends the record they named", async () => {
@@ -727,7 +713,7 @@ describe("the stack session", () => {
 	})
 
 	test("a proof or a re-proof the prover could not make reads PROVE_FAILED; another unknown failure keeps RPC_FAILED", async () => {
-		const { openBridgeSession, prepareBridgeSpend } = await import("@pp/bridge-core")
+		const { checkPoolSignature, openBridgeSession, prepareBridgeSpend } = await import("@pp/bridge-core")
 		// The pool SDK's error as the built page holds it: the minifier renamed the class, not the name it sets.
 		class XE extends Error {
 			constructor(name: string) {
@@ -746,7 +732,7 @@ describe("the stack session", () => {
 		}
 		const pool = { notes: async () => [], prepareSpend, ...unused }
 		vi.mocked(openPoolClient).mockResolvedValue(pool as never)
-		const r = rig({ open: openBridgeSession, prepare: prepareBridgeSpend })
+		const r = rig({ open: openBridgeSession, checkPool: checkPoolSignature, prepare: prepareBridgeSpend })
 		// As the bridge client's submit re-proves: `prepareBridgeSpend` over the session, before any send.
 		r.client.submit.mockImplementation((s: PreparedBridgeSpend, _wallet: unknown, session: BridgeSession) =>
 			prepareBridgeSpend(session, {
@@ -756,8 +742,9 @@ describe("the stack session", () => {
 				recipient: s.recipient,
 			}),
 		)
-		// A real session derives its claim key from the signature, which needs a v the key derivation accepts.
-		const session = await r.sessions().open({ owner: OWNER, sign: async () => `0x${"5a".repeat(64)}1b` })
+		// A real session checks both signatures and derives its claim key from the second: anvil's key #2 signs them.
+		const owner = privateKeyToAccount("0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a")
+		const session = await r.sessions().open({ owner: owner.address, sign: (td) => owner.signTypedData(td as never) })
 		const a = attempt(1)
 		const proved = await session.prove(a)
 
@@ -779,7 +766,6 @@ describe("the stack session", () => {
 			landed: vi.fn(),
 			forget: vi.fn(),
 			unsent: vi.fn(),
-			pinner: vi.fn(),
 			watch: QUIET_WATCH,
 		}
 		const r = rig({ sealer })
@@ -929,7 +915,6 @@ describe("a claim's handoff", () => {
 				landed: vi.fn(),
 				forget: vi.fn(),
 				unsent: vi.fn(staleAnchor),
-				pinner: vi.fn(),
 				watch: QUIET_WATCH,
 			}
 			const c = await claimRig({ sealer })

@@ -37,6 +37,7 @@ const NOIR_ROWS: Record<string, number> = {
 	v1_note_hash: 18,
 	v1_message_nullifier: 14,
 	v1_log_tag: 14,
+	v1_link_hash: 16,
 	v1_validity_da: 18,
 	v1_validity_record: 18,
 	v1_validity_signature: 10,

@@ -12,7 +12,7 @@ import ts from "typescript"
 import { ADVISORY_JOBS, JOBS, SUITES, TOOLS } from "../nightly"
 import { RUNTIME_LOADS, runtimeLoads } from "./enclave-closure"
 import { forgeTests, testCommand } from "./forge-tests"
-import { SKIPS_RUN_IN } from "../../packages/bridge-core/scripts/check-cases"
+import { EXPERIMENTAL_FILES } from "../../packages/bridge-core/scripts/check-cases"
 
 const ROOT = join(import.meta.dir, "..", "..")
 // Deployable leaves live under apps/, libraries under packages/.
@@ -1587,17 +1587,16 @@ describe("CI behavior-gating guard", () => {
 	// --experimental.
 	test("local-stack runs each experimental stack file in a job of its own, whole and checked by name", () => {
 		const jobs = workflow("local-stack.yml").jobs
-		// Each file whose skips the bridge shards may show runs whole in its group's job: no other file, no name filter.
+		// Each file the bridge shards leave out runs whole in its group's job: no other file, no name filter.
 		const steps: Record<string, string> = { "stack-x": "Policy and app-path cases", "stack-x-labels": "Eight-label send" }
-		const allowed = SKIPS_RUN_IN.bridge ?? []
-		expect(allowed.map((a) => a.group)).toEqual(Object.keys(steps))
-		for (const { group, file } of allowed) {
+		expect(EXPERIMENTAL_FILES.map((a) => a.group)).toEqual(Object.keys(steps))
+		for (const { group, file } of EXPERIMENTAL_FILES) {
 			const x = jobs[group]
 			expect(x.needs, group).toBe("changes")
 			expect(x.if, group).toBe("needs.changes.outputs.stack == 'true'")
 			const run = x.steps.find((s: { name?: string }) => s.name === steps[group])
 			expect(/bun run test:integration:stack [^|]*/.exec(run.run.replace(/\\\n\s*/g, ""))?.[0].trim(), group).toBe(
-				`bun run test:integration:stack --experimental ${file} --reporter=verbose --reporter=json --outputFile.json="$GITHUB_WORKSPACE/${group}.json" 2>&1`,
+				`bun run test:integration:stack --experimental --config vitest.experimental.config.ts ${file} --reporter=verbose --reporter=json --outputFile.json="$GITHUB_WORKSPACE/${group}.json" 2>&1`,
 			)
 			expect(run.run, group).toContain(`check-cases.ts ${group} "$GITHUB_WORKSPACE/${group}.json"`)
 			expect(jobs.status.needs, group).toContain(group)
@@ -2452,7 +2451,7 @@ describe("narrowed gates", () => {
 		}
 		const nonzero = Object.fromEntries(Object.entries(counts).filter(([, n]) => n > 0))
 		expect(nonzero, "a load the guard cannot see changed: gate what it reads, then set the count").toEqual({
-			"apps/web": 158,
+			"apps/web": 159,
 			"packages/asp-bot": 6,
 			"packages/bridge-core": 41,
 			"packages/bridge-spec": 6,

@@ -95,6 +95,9 @@ export async function preimageAddress(selector: FunctionSelector, p: InstancePre
 	})
 }
 
+/** The enclave registry and its L2 recipient the hub holds and every request's core names. */
+const TEE = { teeRegistry: "0x7e00000000000000000000000000000000000007", teeL2Recipient: `0x${"11".repeat(32)}` } as const
+
 /**
  * The registry, the hub for `FACTORY` that names it and the token the hub derives for `ERC20`, at the addresses the
  * compiled classes give. The registry's class is no compiled one: the link check reads its arguments, not its class.
@@ -108,8 +111,19 @@ export async function deployment(classes: Classes, tokenClass: Fr = TOKEN_CLASS,
 		constructorArgs: registryArgs(Fr.fromHexString(ASP_TRUST.signer), new Fr(ASP_TRUST.windowSec)),
 	}
 	const registry = await preimageAddress(ASP_REGISTRY_CONSTRUCTOR, aspRegistryPreimage)
-	const hubArgs = [tokenClass, Fr.fromHexString(FACTORY), registry.toField()]
-	const hub = await hubInstance(classes.hub, { tokenClassId: tokenClass.toString(), factory: FACTORY, registry: registry.toString() })
+	const hubArgs = [
+		tokenClass,
+		Fr.fromHexString(FACTORY),
+		registry.toField(),
+		Fr.fromHexString(TEE.teeRegistry),
+		Fr.fromHexString(TEE.teeL2Recipient),
+	]
+	const hub = await hubInstance(classes.hub, {
+		tokenClassId: tokenClass.toString(),
+		factory: FACTORY,
+		registry: registry.toString(),
+		...TEE,
+	})
 	const hubPreimage: InstancePreimage = {
 		salt: hub.salt,
 		deployer: hub.deployer,
@@ -127,8 +141,7 @@ export async function deployment(classes: Classes, tokenClass: Fr = TOKEN_CLASS,
 	const core: LinkCore = {
 		chainId: 31337n,
 		rollupVersion,
-		teeRegistry: "0x7e00000000000000000000000000000000000007",
-		teeL2Recipient: `0x${"11".repeat(32)}`,
+		...TEE,
 		hub: hub.address.toString() as Hex,
 		token: token.address.toString() as Hex,
 		portal: PORTAL,

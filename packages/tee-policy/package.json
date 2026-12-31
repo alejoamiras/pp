@@ -12,6 +12,7 @@
 		"./fixtures/ragequit-world": "./fixtures/ragequit-world.ts",
 		"./fixtures/synthetic": "./fixtures/synthetic.ts",
 		"./hints": "./src/hints.ts",
+		"./link": "./src/link.ts",
 		"./membership": "./src/membership.ts",
 		"./notes": "./src/notes.ts",
 		"./policy-signer": "./src/policy-signer.ts",

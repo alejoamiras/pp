@@ -5,8 +5,9 @@ import { ExecutionPayload, Tx, type TxHash } from "@aztec-labs/aztec.js/tx"
 import { getFeeJuiceBalance } from "@aztec-labs/aztec.js/utils"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
+import { NO_HUB_TEE } from "@pp/bridge-spec/aztec/hub-address"
 import { describe, expect, onTestFinished, test, vi } from "vitest"
-import { type Manifest, pinScopes, stageManifest } from "../capabilities"
+import { stageManifest } from "../capabilities"
 import type { Hex } from "viem"
 import { BridgeFailure, codeOf, NothingSent, ProviderError } from "../errors"
 import { kitNotMember, LEAN_TOKEN_MESSAGES, NOT_MEMBER_MESSAGE, sdkFailure } from "../../test-utils/wallet-errors"
@@ -19,8 +20,9 @@ import { parseGrant } from "../wallet/grant"
 import {
 	type AztecDeps,
 	aztecDeps,
-	type DiscoveryPinning,
 	entries,
+	type HubExpected,
+	type HubTee,
 	grantedPayload,
 	noteValues,
 	readReceipt,
@@ -32,18 +34,19 @@ import {
 	sponsoredBatch,
 	stackAztec,
 } from "./aztec"
-import { PIN_POLICY } from "./discovery-pin"
 import { handled } from "../../test-utils/handled"
+import { hubStorage } from "../../test-utils/hub-tee"
 
 const at = (n: string) => `0x${n.repeat(32)}` as AztecAddress
 const [HUB, TOKEN, FPC, ME, STRANGER] = [at("08"), at("09"), at("0c"), at("1c"), at("2d")]
 const MANIFEST = stageManifest("2a", { hub: HUB, token: TOKEN, sponsoredFpc: FPC })
+/** A checked hub's TEE pair. */
+const PAIR: HubTee = { teeRegistry: `0x${"1e".repeat(20)}`, teeL2Recipient: at("1d") }
+const OTHER_PAIR: HubTee = { teeRegistry: `0x${"2e".repeat(20)}`, teeL2Recipient: at("1d") }
 
-const PINNED = { hub: HUB, token: TOKEN, sponsoredFpc: FPC, pin: PIN_POLICY }
-
-function grant(contracts = [HUB, TOKEN], manifest: Manifest = MANIFEST) {
-	return parseGrant(manifest, {
-		granted: manifest.capabilities.map((c) =>
+function grant(contracts = [HUB, TOKEN]) {
+	return parseGrant(MANIFEST, {
+		granted: MANIFEST.capabilities.map((c) =>
 			c.type === "accounts" ? { ...c, accounts: [{ item: ME }] } : c.type === "contracts" ? { ...c, contracts } : c,
 		),
 	})
@@ -66,8 +69,8 @@ type RigOptions = {
 	served?: (a: { toString(): string }) => unknown
 	ok?: boolean
 	kind?: WalletKind
-	/** The deployment's discovery pin, and the request the wallet granted in full. */
-	pin?: { pinning: DiscoveryPinning; request: Manifest }
+	/** The hub the build takes, `null` for an unchecked one, and the TEE pair the hub holds. */
+	hubTee?: { expects: HubExpected | null; holds: HubTee }
 }
 
 function rig(o: RigOptions = {}) {
@@ -80,7 +83,7 @@ function rig(o: RigOptions = {}) {
 	const held: HeldWallet = {
 		epoch: 3,
 		wallet: wallet as unknown as Wallet,
-		grant: grant(o.contracts, o.pin?.request),
+		grant: grant(o.contracts),
 		kind: o.kind ?? "extension",
 	}
 	let live: HeldWallet | null = held
@@ -90,11 +93,13 @@ function rig(o: RigOptions = {}) {
 		getNodeInfo: vi.fn(async () => ({ l1ChainId: 31337, rollupVersion: 5 })),
 		getPublicStorageAt: vi.fn(async (_b: unknown, _c: unknown, _s: Fr): Promise<Fr> => new Fr(10n ** 18n)),
 	}
+	const deployment = { hub: HUB, token: TOKEN, chainId: 31337 }
+	const tee = o.hubTee ?? { expects: null, holds: undefined }
+	// The deps' node answers the hub's reads itself, so `node.getPublicStorageAt` sees only the fee payer's.
+	const read = hubStorage(HUB, (...a) => node.getPublicStorageAt(...a), tee.holds)
 	const d: AztecDeps = {
-		deployment: { hub: HUB, token: TOKEN, chainId: 31337 },
-		node: node as never,
-		current: () => live,
-		...(o.pin ? { pin: o.pin.pinning } : {}),
+		...aztecDeps("http://127.0.0.1:9", deployment, () => live, tee.expects),
+		node: { ...node, getPublicStorageAt: read } as never,
 	}
 	return { d, wallet, node, held, drop: () => (live = null) }
 }
@@ -136,8 +141,8 @@ describe("the Aztec adapter", () => {
 			new Promise((_, fail) => init.signal?.addEventListener("abort", () => fail(init.signal?.reason)))
 		vi.stubGlobal("fetch", vi.fn(hung))
 		const r = rig()
-		const { node } = aztecDeps("http://127.0.0.1:9", r.d.deployment, r.d.current)
-		const d = { ...r.d, node: { ...r.node, getTxReceipt: node.getTxReceipt.bind(node) } } as unknown as AztecDeps
+		const { node } = aztecDeps("http://127.0.0.1:9", r.d.deployment, r.d.current, null)
+		const d = { ...r.d, node: { ...r.d.node, getTxReceipt: node.getTxReceipt.bind(node) } } as unknown as AztecDeps
 		let outcome: unknown = "pending"
 		void sendThroughWallet(d, { epoch: 3, from: ME, payload: CLAIM, contracts: ["hub", "token"], handoff: () => {} }).then(
 			(s) => (outcome = s),
@@ -478,70 +483,32 @@ describe("the Aztec adapter", () => {
 		}
 	})
 
-	// Fails if a pinned deployment lets a wallet read the token before its discovery is pinned, teaches it the token
-	// before the pin's link is read, pins it again once pinned, keeps a failed pin, takes an unpinned registration for a
-	// pinned one, or registers under a grant that left the pin's calls out, cached or not.
-	test("a pinned deployment pins each wallet's discovery once, between teaching it the token and its first read", async () => {
-		const order: string[] = []
-		const write = vi.fn(async (_w: unknown) => void order.push("pin"))
-		const prepare = vi.fn(async () => {
-			order.push("prepare")
-			return write
-		})
-		const pinning = { scopes: pinScopes(PINNED), prepare }
-		const r = rig({ pin: { pinning, request: stageManifest("2a", PINNED) } })
-		r.wallet.registerContract.mockImplementation(async () => void order.push("register"))
-		const read = vi.spyOn(Contract, "at").mockImplementation((() => {
-			order.push("read")
-			return { methods: { balance_of_public: () => ({ simulate: async () => 7n }) } }
-		}) as never)
-		onTestFinished(() => read.mockRestore())
-		prepare.mockRejectedValueOnce(new BridgeFailure("RPC_FAILED"))
-		write.mockRejectedValueOnce(new BridgeFailure("SYNCED_BEFORE_PIN"))
-		const views = stackAztec(r.d)
-		await expect(views.publicBalance(ME)).rejects.toMatchObject({ code: "RPC_FAILED" })
-		await expect(views.publicBalance(ME)).rejects.toMatchObject({ code: "SYNCED_BEFORE_PIN" })
-		await expect(views.publicBalance(ME)).resolves.toBe(7n)
-		await registerScoped(r.d, r.held, ["hub", "token"])
-		await expect(views.publicBalance(ME)).resolves.toBe(7n)
-		expect(order).toEqual(["prepare", "register", "prepare", "register", "pin", "read", "register", "read"])
-		expect(write.mock.calls.map(([w]) => w)).toEqual([r.held.wallet, r.held.wallet])
-
-		// The same wallet under a grant without the pin's calls is refused, though its token registration is cached.
-		await expect(registerScoped(r.d, { ...r.held, grant: grant([HUB, TOKEN], MANIFEST) }, ["token"])).rejects.toMatchObject({
-			code: "NOT_GRANTED",
-		})
-		// An unpinned deployment's registration of the token on a wallet does not stand for a pinned one's.
-		const shared = rig({ pin: { pinning, request: stageManifest("2a", PINNED) } })
-		const { pin: _pin, ...unpinnedDeps } = shared.d
-		await registerScoped(unpinnedDeps, shared.held, ["token"])
-		await registerScoped(shared.d, shared.held, ["token"])
-		expect(write.mock.calls.map(([w]) => w)).toEqual([r.held.wallet, r.held.wallet, shared.held.wallet])
-
-		// A grant of the unpinned request lacks the pin's calls: the token is neither taught nor pinned.
-		const unpinned = rig({ pin: { pinning, request: MANIFEST } })
-		await expect(registerScoped(unpinned.d, unpinned.held, ["hub", "token"])).rejects.toMatchObject({ code: "NOT_GRANTED" })
-		expect(unpinned.wallet.registerContract).toHaveBeenCalledOnce()
-		expect(prepare).toHaveBeenCalledTimes(4)
+	// Fails if a build lets a wallet learn the token, or read it, under a hub of the other kind than the one it expects: a
+	// checked hub where its manifest names no signer, or an unchecked one where it does.
+	test.each([
+		{ build: "without a signer", expects: null, holds: PAIR },
+		{ build: "with a signer", expects: PAIR, holds: NO_HUB_TEE },
+		{ build: "with a signer", expects: PAIR, holds: OTHER_PAIR },
+	])("a build $build refuses a hub of the other kind before the wallet learns the token", async ({ expects, holds }) => {
+		const r = rig({ hubTee: { expects, holds } })
+		await expect(registerScoped(r.d, r.held, ["token"])).rejects.toMatchObject({ code: "DEPLOYMENT_MISMATCH" })
+		await expect(stackAztec(r.d).publicBalance(ME)).rejects.toMatchObject({ code: "DEPLOYMENT_MISMATCH" })
+		expect([r.wallet.registerContract.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([0, 0])
+		const kept = rig({ hubTee: { expects, holds: expects ?? NO_HUB_TEE } })
+		await registerScoped(kept.d, kept.held, ["token"])
+		expect(kept.wallet.registerContract).toHaveBeenCalledOnce()
 	})
 
-	// Fails if reads that race a pin in flight read the token before it lands, or pin the wallet twice.
-	test("reads that race a pin in flight wait for it, and the wallet is pinned once", async () => {
-		let land = () => {}
-		const write = vi.fn(() => new Promise<void>((resolve) => (land = resolve)))
-		const pinning = { scopes: pinScopes(PINNED), prepare: async () => write }
-		const r = rig({ pin: { pinning, request: stageManifest("2a", PINNED) } })
-		const read = vi.spyOn(Contract, "at").mockReturnValue({
-			methods: { balance_of_public: () => ({ simulate: async () => 7n }) },
-		} as never)
-		onTestFinished(() => read.mockRestore())
-		const views = stackAztec(r.d)
-		const both = Promise.all([views.publicBalance(ME), views.publicBalance(ME)])
-		await vi.waitFor(() => expect(write).toHaveBeenCalledOnce())
-		expect(read).not.toHaveBeenCalled()
-		land()
-		await expect(both).resolves.toEqual([7n, 7n])
-		expect(write).toHaveBeenCalledOnce()
+	// Fails if a build that sends nothing refuses a hub of either kind, which leaves its page reading no balance: what it
+	// shows is what its wallet's discovery keeps under that hub's own rule.
+	test.each([
+		{ hub: "a checked hub", holds: PAIR },
+		{ hub: "an unchecked hub", holds: NO_HUB_TEE },
+	])("a build that sends nothing teaches its wallet the token under $hub and reads it", async ({ holds }) => {
+		const r = rig({ hubTee: { expects: "either", holds } })
+		viewing({ balance_of_public: [{ result: 7n }] })
+		await expect(stackAztec(r.d).publicBalance(ME)).resolves.toBe(7n)
+		expect(r.wallet.registerContract).toHaveBeenCalledOnce()
 	})
 
 	test("reads the token's views only for a granted account of the live connection, after teaching its wallet the token", async () => {
@@ -785,8 +752,7 @@ describe("a sent transaction's deadline", () => {
 			await new Promise((w) => setTimeout(w, 200))
 			return receipt(true, tx.txHash.toString())
 		})
-		const node = { ...r.node, getTxByHash: vi.fn(async () => tx) }
-		const d = { ...r.d, node: node as never }
+		const d = { ...r.d, node: { ...r.d.node, getTxByHash: vi.fn(async () => tx) } }
 		const send = (deps: AztecDeps) =>
 			sendThroughWallet(deps, { epoch: 3, from: ME, payload: CLAIM, contracts: ["hub", "token"], handoff: () => {} })
 		await expect(send(d)).resolves.toMatchObject({ status: "success", expiresAt: tx.data.expirationTimestamp })

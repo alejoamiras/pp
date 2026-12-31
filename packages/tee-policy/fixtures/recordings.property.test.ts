@@ -132,18 +132,6 @@ const ACCEPTED: readonly Entry[] = [
 			"the payee is the client's and its exit's message hash carries it; src/exits.ts refuses zero and the portal as " +
 			"S1_EXIT_PAYEE before it encodes (src/ragequit.test.ts holds both, src/screened.test.ts the portal)",
 	},
-	{
-		field: /^core\.teeRegistry$/,
-		kinds: ["claims"],
-		digest: "new",
-		why: "S1 binds the link hash; S2 and every later spend hold it to a core whose registry proves the signer's registration",
-	},
-	{
-		field: /^core\.teeL2Recipient$/,
-		kinds: ["claims"],
-		digest: "new",
-		why: "S1 binds the link hash; S2 and every later spend hold it to a core whose recipient proves the signer's registration",
-	},
 	...[
 		"globalVariables.blockNumber",
 		"globalVariables.chainId",

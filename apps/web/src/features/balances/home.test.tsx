@@ -8,7 +8,7 @@ import { AllowListError, BridgeFailure, messageOf, pageMessageOf } from "../../d
 import { LABELS } from "../../data/fixtures/seed"
 import { clickSignIn, connectAztec, labelRow, noteRow, publicNoteRow, renderApp, signIn } from "../../test-utils/app"
 import { PUBLIC_NOTES_LINE } from "./PublicNotes"
-import { PIN_POLICY } from "../../data/adapters/discovery-pin"
+import { CHECKED_HUB } from "../../data/adapters/checked-hub"
 import { RECOVERY_PLAIN, RECOVERY_PLAIN_SPEND_WALLET } from "../../app/copy"
 
 afterEach(cleanup)
@@ -186,9 +186,9 @@ describe("home", () => {
 	// Fails if the panel's Send opens where the build refuses the multi-label send its plan may dispatch: the port would
 	// refuse it only after the user's Confirm.
 	test("where the wallet seals each send, a build refusing the multi-label send alone closes the panel's Send with that refusal", async () => {
-		if (PIN_POLICY === undefined) throw new Error("this build bundles the discovery pin")
-		const pin = { ...PIN_POLICY, refused: { ...PIN_POLICY.refused, transferLabels: "UNSIGNED_OUTPUTS" as const } }
-		const app = renderApp({ build: { pin, claimS1: true } })
+		if (CHECKED_HUB === undefined) throw new Error("this build bundles the checked hub's policy")
+		const checkedHub = { ...CHECKED_HUB, refused: { ...CHECKED_HUB.refused, transferLabels: "UNSIGNED_OUTPUTS" as const } }
+		const app = renderApp({ build: { checkedHub, claimS1: true } })
 		await connectAztec(app.user)
 		await screen.findAllByTestId("label-row")
 		const send = screen.getByRole("button", { name: "Send" })
@@ -196,9 +196,9 @@ describe("home", () => {
 		expect(isDisabled(send)).toBe(true)
 	})
 
-	// Fails if a page whose pin leaves no way into a public balance offers a payment request nothing on it can pay.
-	test("a pinned page closes Request a payment with its reason", async () => {
-		const app = renderApp({ build: { pin: PIN_POLICY } })
+	// Fails if a page whose checked hub leaves no way into a public balance offers a payment request nothing on it can pay.
+	test("a checked hub's page closes Request a payment with its reason", async () => {
+		const app = renderApp({ build: { checkedHub: CHECKED_HUB } })
 		await connectAztec(app.user)
 		await waitFor(() => labelRow(LABELS.active).getByText("Enabled"))
 		const request = () => screen.getByRole("button", { name: "Request a payment" })
@@ -207,13 +207,13 @@ describe("home", () => {
 		expect(reasonOf(request())).toMatch(/public balance/)
 	})
 
-	// Fails if a pinned page, which refuses Unshield, promises Unshield in its legend or a label row, or names Send or the
-	// withdrawal other than where its wallet seals them: only claims that publish an S1 let a pinned page's private
+	// Fails if a checked hub's page, which refuses Unshield, promises Unshield in its legend or a label row, or names Send
+	// or the withdrawal other than where its wallet seals them: only claims that publish an S1 let such a page's private
 	// spends out.
 	test.each([
-		{ build: "whose wallet seals Send and the withdrawal", b: { pin: PIN_POLICY, claimS1: true as const }, send: true },
-		{ build: "whose claims publish no S1", b: { pin: PIN_POLICY }, send: false },
-	])("a pinned page $build names Send and the withdrawal in its legend and label rows only there", async ({ b, send }) => {
+		{ build: "whose wallet seals Send and the withdrawal", b: { checkedHub: CHECKED_HUB, claimS1: true as const }, send: true },
+		{ build: "whose claims publish no S1", b: { checkedHub: CHECKED_HUB }, send: false },
+	])("a checked hub's page $build names Send and the withdrawal in its legend and label rows only there", async ({ b, send }) => {
 		const app = renderApp({ build: b })
 		await connectAztec(app.user)
 		await waitFor(() => labelRow(LABELS.revoked).getByText("Not enabled yet"))
@@ -226,22 +226,23 @@ describe("home", () => {
 		expect(labelRow(LABELS.revoked).queryByRole("button", { name: "Check again" }) !== null).toBe(send)
 	})
 
-	// Fails if a page that offers exits loses its words for leaving, ragequit or a withdrawal; a pin that refuses the withdrawals still offers the ragequit, and with it the
-	// way back to Ethereum the header and the recovery sentence promise, and where its wallet seals the label's
-	// withdrawal, that withdrawal's words too, never the public balance's.
+	// Fails if a page that offers exits loses its words for leaving, ragequit or a withdrawal; a checked hub that refuses
+	// the withdrawals still offers the ragequit, and with it the way back to Ethereum the header and the recovery
+	// sentence promise, and where its wallet seals the label's withdrawal, that withdrawal's words too, never the public
+	// balance's.
 	test.each([
 		{ build: "exits", b: {}, exits: true, privateExits: true, ragequit: true, recovery: RECOVERY_PLAIN },
 		{
-			build: "a pin that refuses the withdrawals",
-			b: { pin: PIN_POLICY },
+			build: "a checked hub that refuses the withdrawals",
+			b: { checkedHub: CHECKED_HUB },
 			exits: false,
 			privateExits: false,
 			ragequit: true,
 			recovery: RECOVERY_PLAIN,
 		},
 		{
-			build: "a pin whose wallet seals the label's withdrawal",
-			b: { pin: PIN_POLICY, claimS1: true as const },
+			build: "a checked hub whose wallet seals the label's withdrawal",
+			b: { checkedHub: CHECKED_HUB, claimS1: true as const },
 			exits: false,
 			privateExits: true,
 			ragequit: true,
@@ -278,7 +279,7 @@ describe("home", () => {
 	// user can still open one.
 	test.each([
 		{ build: "exits", b: {}, opens: true },
-		{ build: "a pin", b: { pin: PIN_POLICY }, opens: false },
+		{ build: "a checked hub", b: { checkedHub: CHECKED_HUB }, opens: false },
 	])("on a page with $build, codes the wallet can't list say requests can still be opened: $opens", async ({ b, opens }) => {
 		const app = renderApp({
 			build: b,

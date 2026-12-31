@@ -16,6 +16,7 @@ import { getContractAddress } from "viem"
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest"
 import type { L1Ctx } from "./l1-ctx"
 import { toWord } from "@pp/bridge-spec/aztec"
+import { tokenBridgeHubArtifact } from "../src/artifacts"
 import { UPDATE_DELAY } from "../src/class-lock"
 import { PORTAL_FACTORY_CONSTRUCTOR } from "../src/factory-abi"
 import { openDeployJournal } from "./deploy-manifest"
@@ -83,8 +84,12 @@ const inputs = {
 	guardianL1: DEPLOYER,
 	aspRegistry: NO_ASP_REGISTRY,
 	teeRegistry: "0x7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e",
+	hubTee: "unchecked",
 	factoryBytecode: "0xfac7041e",
 } as const
+/** The L2 recipient `inputs.teeRegistry` names. */
+const RECIPIENT = `0x${"2e".repeat(32)}` as const
+const ZERO_TEE = [`0x${"0".repeat(40)}`, `0x${"0".repeat(64)}`]
 
 interface ChainOptions {
 	/** How many of the deployer's nonces belong to transactions that have not been mined, so `latest`
@@ -104,6 +109,8 @@ interface ChainOptions {
 	aspRegistryLock?: "locked" | "unlocked" | "updating"
 	/** The class the node reports at `ASP_REGISTRY` while `aspRegistryLock` is set: the committed registry's unless set. */
 	aspRegistryClass?: string
+	/** The TEE pair the landed hub holds: the one its deploy sent unless set. */
+	hubHolds?: readonly [string, string]
 }
 
 const CLASS_LOCKS = {
@@ -115,8 +122,10 @@ const CLASS_LOCKS = {
 	),
 }
 
+const TEE_SLOTS = (["tee_registry", "tee_l2_recipient"] as const).map((n) => tokenBridgeHubArtifact.storageLayout[n]!.slot)
+
 /**
- * The instance registry's storage: `lock` for every hub the chain carries (one the node was asked for as a contract,
+ * The instance registry's storage, and the hubs' TEE pair, `hubTee`: `lock` for every hub the chain carries (one the node was asked for as a contract,
  * or a crashed run's), each of `fixed` for its own address, zero elsewhere. A read of any other contract's storage
  * fails, so a misdirected read cannot pass.
  */
@@ -124,6 +133,7 @@ function registryStorage(
 	lock: DelayedPublicMutableValues,
 	hubs: readonly string[],
 	fixed: Record<string, DelayedPublicMutableValues> = {},
+	hubTee: () => readonly [string, string] = () => ZERO_TEE as [string, string],
 ) {
 	const lookedUp = new Set<string>(hubs)
 	/** `values`' field at `slot` when `slot` is in `address`'s update entry. */
@@ -135,6 +145,8 @@ function registryStorage(
 		return offset >= 0n && offset < BigInt(DELAYED_PUBLIC_MUTABLE_VALUES_LEN) ? (values.toFields()[Number(offset)] as Fr) : undefined
 	}
 	const read = async (_block: "latest", contract: AztecAddress, slot: Fr) => {
+		const teeSlot = TEE_SLOTS.findIndex((s) => s.equals(slot))
+		if (teeSlot >= 0 && lookedUp.has(contract.toString())) return Fr.fromHexString(hubTee()[teeSlot] as string)
 		if (!contract.equals(ProtocolContractAddress.ContractInstanceRegistry)) throw new Error(`unexpected storage read on ${contract}`)
 		if (await fieldAt(NO_ASP_REGISTRY, CLASS_LOCKS.unlocked, slot)) throw new Error("read of the zero ASP registry's update entry")
 		const entries = [...Object.entries(fixed), ...[...lookedUp].map((address) => [address, lock] as const)]
@@ -177,6 +189,7 @@ function chainReads(
 		"implementation.ROLLUP": ROLLUP.address,
 		"implementation.POOL": inputs.pool,
 		"implementation.TEE_REGISTRY": inputs.teeRegistry,
+		[`${inputs.teeRegistry}.L2_RECIPIENT`]: RECIPIENT,
 		...overrides,
 	}
 	return async ({ address, functionName }: Read) => {
@@ -228,11 +241,13 @@ function fakeChain(startNonce: bigint, predictedAt = startNonce, opts: ChainOpti
 	// The node answers a hub only once one is on chain: seeded by `landedHub`, or put there by the
 	// deploy. What the deploy leaves needs no preimage — only the adopt path reads one.
 	let hub: unknown = opts.landedHub
+	let sentTee: readonly [string, string] = ZERO_TEE as [string, string]
 	vi.mocked(Contract.deploy).mockImplementation(
-		() =>
+		(_wallet, _artifact, args) =>
 			({
 				send: async () => {
 					hub = { landed: true }
+					sentTee = [String(args?.[3]), String(args?.[4])]
 					return { receipt: { txHash: HUB_TX } }
 				},
 			}) as never,
@@ -244,6 +259,7 @@ function fakeChain(startNonce: bigint, predictedAt = startNonce, opts: ChainOpti
 		CLASS_LOCKS[opts.hubLock ?? "locked"],
 		opts.factoryHub ? [opts.factoryHub] : [],
 		opts.aspRegistryLock ? { [ASP_REGISTRY]: CLASS_LOCKS[opts.aspRegistryLock] } : {},
+		() => opts.hubHolds ?? sentTee,
 	)
 	const l2 = {
 		wallet: freshWallet(),
@@ -297,11 +313,45 @@ describe("deployGeneration — crash-resume at every journalled step", () => {
 		expect(record.l1.factory).toBe(chain.expected.factory())
 		expect(record.l1.implementation).toBe(chain.expected.implementation())
 		expect(record.l2.hub.salt).toBe(`0x${chain.expected.factory().slice(2).padStart(64, "0")}`)
-		expect(record.l2.hub.constructorArgs).toEqual([record.l2.tokenClassId, chain.expected.factory(), NO_ASP_REGISTRY])
+		expect(record.l2.hub.constructorArgs).toEqual([record.l2.tokenClassId, chain.expected.factory(), NO_ASP_REGISTRY, ...ZERO_TEE])
 		expect(record.l2.aspRegistry).toBe(`0x${"0".repeat(64)}`)
+		expect(record.l2.tee).toBeNull()
 		expect(chain.deployed).toHaveLength(1)
 		// A resume reads the file back through the journal's strict schema, not these in-memory steps.
 		expect(openDeployJournal(join(dir, "clean.jsonl")).steps).toEqual(journal.steps)
+	})
+
+	it("a checked hub takes the registry's L2 recipient read on L1; the deploy refuses a registry that names none, and a hub holding another pair", async () => {
+		const chain = fakeChain(5n)
+		answerReads(chain)
+		const record = await deployGeneration(
+			chain.l1,
+			chain.l2,
+			{ ...inputs, hubTee: "checked" },
+			openDeployJournal(join(dir, "checked.jsonl")),
+		)
+		expect(record.l2.hub.constructorArgs.slice(3)).toEqual([inputs.teeRegistry, RECIPIENT])
+		expect(record.l2.tee).toEqual({ registry: inputs.teeRegistry, l2Recipient: RECIPIENT })
+		expect(await deriveHubInstance(record.l2.hub).then((h) => h.address.toString())).toBe(record.l2.hub.address)
+
+		const unnamed = fakeChain(5n)
+		answerReads(unnamed, { [`${inputs.teeRegistry}.L2_RECIPIENT`]: ZERO_TEE[1] })
+		await expect(
+			deployGeneration(unnamed.l1, unnamed.l2, { ...inputs, hubTee: "checked" }, openDeployJournal(join(dir, "unnamed.jsonl"))),
+		).rejects.toThrow(/names no L2 recipient/)
+		expect(unnamed.deployed).toHaveLength(0)
+		const wide = fakeChain(5n)
+		answerReads(wide, { [`${inputs.teeRegistry}.L2_RECIPIENT`]: `0x${"f".repeat(64)}` })
+		await expect(
+			deployGeneration(wide.l1, wide.l2, { ...inputs, hubTee: "checked" }, openDeployJournal(join(dir, "wide.jsonl"))),
+		).rejects.toThrow(/past the field/)
+		expect(wide.deployed).toHaveLength(0)
+
+		const other = fakeChain(5n, 5n, { hubHolds: [inputs.teeRegistry, `0x${"2f".repeat(32)}`] })
+		answerReads(other)
+		await expect(
+			deployGeneration(other.l1, other.l2, { ...inputs, hubTee: "checked" }, openDeployJournal(join(dir, "other-pair.jsonl"))),
+		).rejects.toThrow(/does not hold the TEE pair it was deployed with/)
 	})
 
 	it("sends the factory creation code it is handed, never the build on disk, encoded from the committed constructor", async () => {

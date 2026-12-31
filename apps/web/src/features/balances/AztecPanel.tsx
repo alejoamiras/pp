@@ -1,7 +1,6 @@
 import { useApp, usePageMessage } from "../../app/context"
 import { useAllowList, useAllowListProgress, useBalances, useBalancesCut, usePublicBalance } from "../../app/queries"
 import type { AztecAddress } from "../../data/stack-types"
-import { isPinFailure } from "../../data/errors"
 import { listPost } from "../../data/list-post"
 import { accountName } from "../../data/wallet/types"
 import { chainAge, REPOSTED_ON_CHANGE } from "../../data/model"
@@ -13,7 +12,8 @@ import { type LabelAction, LabelRow, LabelRowSkeleton } from "./LabelRow"
 import { busyReasonId, ExpiredNotices, LandedNotices, TxStatus } from "./Pending"
 import { PublicNotes } from "./PublicNotes"
 import { type PublicAction, PublicRow } from "./PublicRow"
-import { pinFailure, useLabelsReason, useRequestReason, useSendReason, WALLET_READ_FAILED } from "./reasons"
+import { ReadFailed } from "./ReadFailed"
+import { useLabelsReason, useRequestReason, useSendReason } from "./reasons"
 import { Requests } from "./Requests"
 import { ShowMore } from "./ShowMore"
 
@@ -122,10 +122,7 @@ function PrivateBalances({ account, onAction }: { account: AztecAddress; onActio
 	if (balances.isError)
 		return (
 			<Callout tone="bad" title="We could not read your private balances" role="alert">
-				<p>{pinFailure(balances.error) ?? WALLET_READ_FAILED}</p>
-				<div className="mt-2">
-					<ActionButton onClick={() => void balances.refetch()}>Try again</ActionButton>
-				</div>
+				<ReadFailed error={balances.error} retry={() => void balances.refetch()} />
 			</Callout>
 		)
 	if (balances.data.length === 0)
@@ -154,7 +151,7 @@ function LabelsCut({ account }: { account: AztecAddress }) {
 	const refused = refusal("balances") !== null
 	const read = useBalances(aztec, account, !refused)
 	const cut = useBalancesCut(aztec, account, !refused)
-	if (refused || !cut || !read.data || isPinFailure(read.error)) return null
+	if (refused || !cut || !read.data) return null
 	return (
 		<Callout tone="bad" title="Not every label is listed">
 			<p>
@@ -175,7 +172,7 @@ function LabelsButtons({ account, onAction }: { account: AztecAddress; onAction(
 	const labelsReason = useLabelsReason()
 	const refused = refusal("balances") !== null
 	const balances = useBalances(aztec, account, !refused)
-	if (refused || !balances.data || balances.data.length === 0 || isPinFailure(balances.error)) return null
+	if (refused || !balances.data || balances.data.length === 0) return null
 	const reason = sendReason()
 	const unshield = labelsReason("unshield")
 	const exit = labelsReason("exitPrivate")
@@ -221,12 +218,10 @@ function RequestSection({ account, onAction }: { account: AztecAddress; onAction
 function PrivateTotal({ account }: { account: AztecAddress }) {
 	const { source, aztec, refusal, tx } = useApp()
 	const refused = refusal("balances") !== null
-	// A disabled query still hands back what an earlier connection read; a refused read shows none of it, nor does one
-	// the wallet's discovery pin failed, whose wallet's notes the page no longer trusts.
-	const read = useBalances(aztec, account, !refused)
+	// A disabled query still hands back what an earlier connection read; a refused read shows none of it.
+	const balances = useBalances(aztec, account, !refused).data
 	const cut = useBalancesCut(aztec, account, !refused)
-	const balances = read.data
-	if (refused || !balances || isPinFailure(read.error)) return null
+	if (refused || !balances) return null
 	const delta = pendingPrivate(tx.activity, account)
 	const total = balances.reduce((sum, b) => sum + b.balance, delta)
 	const qualifier = ["private", ...(delta === 0n ? [] : ["pending"]), ...(cut ? ["labels read so far"] : [])].join(", ")
@@ -245,8 +240,6 @@ function Balances({ account, onAction }: { account: AztecAddress; onAction(a: Ho
 	const { aztec, refusal, refresh, tx, eth } = useApp()
 	const pubRefused = refusal("publicBalance") !== null
 	const pub = usePublicBalance(aztec, account, !pubRefused)
-	// After the pin fails a read, the wallet's earlier answer is no longer the page's to show.
-	const pinBroken = isPinFailure(pub.error)
 	// The one place a held send is read again: a hold ends only on a Refresh the user makes.
 	const reread = () => {
 		void tx.check()
@@ -274,9 +267,8 @@ function Balances({ account, onAction }: { account: AztecAddress; onAction(a: Ho
 			<PublicNotes account={account} onUnshield={(label) => onAction({ kind: "unshield-public-notes", label })} />
 			<p className={CAP}>Public</p>
 			<PublicRow
-				amount={pubRefused || pinBroken ? undefined : pub.data}
-				unreadable={!pubRefused && pub.isError && (pub.data === undefined || pinBroken)}
-				failure={pinFailure(pub.error)}
+				amount={pubRefused ? undefined : pub.data}
+				readError={!pubRefused && pub.isError && pub.data === undefined ? pub.error : undefined}
 				onAction={(kind) => onAction({ kind })}
 			/>
 			<RequestSection account={account} onAction={onAction} />

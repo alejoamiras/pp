@@ -7,7 +7,16 @@ import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { BlockHeader } from "@aztec-labs/stdlib/tx"
 import { sha256 } from "@noble/hashes/sha2"
-import { type Hex, hexToBytes, parseSignature, serializeCompactSignature, signatureToCompactSignature } from "viem"
+import {
+	type Address,
+	getAddress,
+	type Hex,
+	hashTypedData,
+	hexToBytes,
+	parseSignature,
+	serializeCompactSignature,
+	signatureToCompactSignature,
+} from "viem"
 import { privateKeyToAccount, sign as signHash } from "viem/accounts"
 import {
 	encodeValidityPayloadV1,
@@ -49,6 +58,7 @@ import {
 	siloedPrivateLogTag,
 	uniqueNoteHash,
 } from "../src/aztec/notes"
+import { bridgeKeysTypedData } from "../src/bridge-keys"
 import { deriveClaimKey, deriveClaimSalt } from "../src/claim"
 import { SPEND_WINDOW } from "../src/spend-window"
 import { deriveTokenClaimSecret, tokenClaimSecretHash } from "../src/claim-secret"
@@ -266,23 +276,51 @@ function combinedRoot(fresh: string): CombinedCase[] {
 	return [...fixed, ...drawn]
 }
 
+/** A drawn deployment: a chain id below 2^32 and a nonzero portal. */
+function drawnDeployment(s: ReturnType<typeof seeded>): { chainId: number; portal: Address } {
+	return { chainId: Number(s.field() % 0xffffffffn) + 1, portal: getAddress(`0x${s.payee().toString(16).padStart(40, "0")}`) }
+}
+
+/** The bridge-keys payload's digest: chain ids 1 and 2^53 − 1, then drawn accounts and deployments. */
+function bridgeKeys(fresh: string) {
+	const s = seeded("bridgeKeys", 0, fresh)
+	const edges = [1, Number.MAX_SAFE_INTEGER].map((chainId) => ({
+		chainId,
+		portal: getAddress(`0x${"ff".repeat(20)}`),
+		account: privateKeyToAccount(s.privateKey()).address,
+	}))
+	const drawn = range(4).map((i) => {
+		const d = seeded("bridgeKeys", i + 1, fresh)
+		return { ...drawnDeployment(d), account: privateKeyToAccount(d.privateKey()).address }
+	})
+	return [...edges, ...drawn].map(({ chainId, portal, account }) => ({
+		l1Address: account.toLowerCase() as Hex,
+		chainId,
+		portal: portal.toLowerCase() as Hex,
+		digest: hashTypedData(bridgeKeysTypedData({ l1Address: account, chainId, portal })),
+	}))
+}
+
 async function claimKey(fresh: string) {
 	const sign = async (section: string, i: number) => {
 		const s = seeded(section, i, fresh)
 		const account = privateKeyToAccount(s.privateKey())
-		return { account, signature: await account.signMessage({ message: { raw: s.bytes() } }) }
+		const deployment = drawnDeployment(s)
+		const signature = await account.signTypedData(bridgeKeysTypedData({ l1Address: account.address, ...deployment }))
+		return { account, deployment, signature }
 	}
 	const first = await sign("claimKey", 0)
 	const parsed = parseSignature(first.signature)
 	const v01 = `${first.signature.slice(0, 130)}${(Number(parsed.v) - 27).toString(16).padStart(2, "0")}` as Hex
 	const compact = serializeCompactSignature(signatureToCompactSignature(parsed))
-	const forms = [first.signature, v01, compact].map((signature) => ({ signature, address: first.account.address }))
+	const forms = [first.signature, v01, compact].map((signature) => ({ ...first, signature }))
 	const more = await Promise.all(range(4).map(async (i) => sign("claimKey", i + 1)))
-	const cases = [...forms, ...more.map((m) => ({ signature: m.signature, address: m.account.address }))]
-	return cases.map(({ signature, address }) => ({
+	return [...forms, ...more].map(({ signature, account, deployment }) => ({
 		signature,
-		l1Address: address.toLowerCase() as Hex,
-		key: toHex(deriveClaimKey(signature, address)),
+		l1Address: account.address.toLowerCase() as Hex,
+		chainId: deployment.chainId,
+		portal: deployment.portal.toLowerCase() as Hex,
+		key: toHex(deriveClaimKey(signature, account.address)),
 	}))
 }
 
@@ -554,17 +592,31 @@ async function logTag(fresh: string) {
 const U256_MAX = (1n << 256n) - 1n
 const ADDRESS_MAX = addr(U160_LIMIT - 1n)
 
+const linkDraw = (s: ReturnType<typeof seeded>): LinkCore => ({
+	chainId: s.nonZeroField(),
+	rollupVersion: s.field(),
+	teeRegistry: addr(s.payee()),
+	teeL2Recipient: h32(s.nonZeroField()),
+	hub: h32(s.nonZeroField()),
+	token: h32(s.nonZeroField()),
+	portal: addr(s.payee()),
+})
+
+const linkRow = (c: LinkCore) => ({
+	chainId: h32(c.chainId),
+	rollupVersion: h32(c.rollupVersion),
+	teeRegistry: c.teeRegistry,
+	teeL2Recipient: c.teeL2Recipient,
+	hub: c.hub,
+	token: c.token,
+	portal: c.portal,
+	preimage: toHex(linkPreimageV1(c)),
+	linkHash: linkHashV1(c),
+})
+
+/** Links whose chain id and rollup version are field elements, as an Aztec reader holds them: Noir reads every row. */
 function linkCases(fresh: string) {
-	const draw = (s: ReturnType<typeof seeded>): LinkCore => ({
-		chainId: s.nonZeroField(),
-		rollupVersion: bytesToBigInt(s.bytes()),
-		teeRegistry: addr(s.payee()),
-		teeL2Recipient: h32(s.nonZeroField()),
-		hub: h32(s.nonZeroField()),
-		token: h32(s.nonZeroField()),
-		portal: addr(s.payee()),
-	})
-	const base = draw(seeded("linkHash.base", 0, fresh))
+	const base = linkDraw(seeded("linkHash.base", 0, fresh))
 	const anchor: LinkCore = {
 		chainId: 31337n,
 		rollupVersion: 1n,
@@ -576,9 +628,9 @@ function linkCases(fresh: string) {
 	}
 	const edges: Partial<LinkCore>[] = [
 		{ chainId: 1n },
-		{ chainId: U256_MAX },
+		{ chainId: P - 1n },
 		{ rollupVersion: 0n },
-		{ rollupVersion: U256_MAX },
+		{ rollupVersion: P - 1n },
 		{ teeRegistry: ADDRESS_MAX },
 		{ teeL2Recipient: h32(1n) },
 		{ teeL2Recipient: h32(P - 1n) },
@@ -586,18 +638,15 @@ function linkCases(fresh: string) {
 		{ token: h32(P - 1n) },
 		{ portal: ADDRESS_MAX },
 	]
-	const more = range(5).map((i) => draw(seeded("linkHash", i, fresh)))
-	return [anchor, ...edges.map((e) => ({ ...base, ...e })), ...more].map((c) => ({
-		chainId: h32(c.chainId),
-		rollupVersion: h32(c.rollupVersion),
-		teeRegistry: c.teeRegistry,
-		teeL2Recipient: c.teeL2Recipient,
-		hub: c.hub,
-		token: c.token,
-		portal: c.portal,
-		preimage: toHex(linkPreimageV1(c)),
-		linkHash: linkHashV1(c),
-	}))
+	const more = range(5).map((i) => linkDraw(seeded("linkHash", i, fresh)))
+	return [anchor, ...edges.map((e) => ({ ...base, ...e })), ...more].map(linkRow)
+}
+
+/** Links with a chain id or rollup version past the field, which L1 allows and only TS reads. */
+function linkWideCases(fresh: string) {
+	const base = linkDraw(seeded("linkHashWide.base", 0, fresh))
+	const edges: Partial<LinkCore>[] = [{ chainId: P }, { chainId: U256_MAX }, { rollupVersion: P }, { rollupVersion: U256_MAX }]
+	return edges.map((e) => linkRow({ ...base, ...e }))
 }
 
 type ValidityDraw = ValidityBodyV1 & { key: Hex; registrationLeafIndex: bigint; token: Hex }
@@ -1031,6 +1080,7 @@ async function buildSections(fresh: string) {
 		...poseidon(fresh),
 		leanImt: leanImt(fresh),
 		combinedRoot: combinedRoot(fresh),
+		bridgeKeys: bridgeKeys(fresh),
 		claimKey: await claimKey(fresh),
 		claimSalt: claimSalt(fresh),
 		claimSecretHash: await claimSecretHash(fresh),
@@ -1042,6 +1092,7 @@ async function buildSections(fresh: string) {
 		messageNullifier: await messageNullifierCases(fresh),
 		logTag: await logTag(fresh),
 		linkHash: linkCases(fresh),
+		linkHashWide: linkWideCases(fresh),
 		validity: await validityCases(fresh),
 		validitySignature: await validitySignatureCases(fresh),
 		registerSigner: await registerSignerCases(fresh),

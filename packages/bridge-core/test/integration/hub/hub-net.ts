@@ -19,7 +19,7 @@ import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
 import { computeL2ToL1MembershipWitness } from "@aztec-labs/stdlib/messaging"
 import { bridgeContentV1, changeCommitment, claimSecretHash, type LabelPath } from "@pp/bridge-spec"
-import { hubInstance, registerContentHash, registerSecretHash, toWord, utf8 } from "@pp/bridge-spec/aztec"
+import { type HubParams, hubInstance, NO_HUB_TEE, registerContentHash, registerSecretHash, toWord, utf8 } from "@pp/bridge-spec/aztec"
 import { type Address, type Hex, parseEventLogs } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../../../src/artifacts"
@@ -146,8 +146,14 @@ async function deployRegistry(base: L2Base): Promise<AztecAddress> {
 	return contract.address
 }
 
-/** Deploys a registry and a hub over it, and registers one token through a factory-sent message. */
-export async function bootWorld(net: { anvilUrl: string; nodeUrl: string }): Promise<World> {
+/**
+ * Deploys a registry and a hub over it, and registers one token through a factory-sent message. `tee` is the pair the
+ * hub holds: none by default, so its token takes every output as a note.
+ */
+export async function bootWorld(
+	net: { anvilUrl: string; nodeUrl: string },
+	tee: Pick<HubParams, "teeRegistry" | "teeL2Recipient"> = NO_HUB_TEE,
+): Promise<World> {
 	const base = await connectL2(net.nodeUrl)
 	const info = await base.node.getNodeInfo()
 	const factory = l1At(net.anvilUrl, FACTORY_INDEX)
@@ -155,11 +161,17 @@ export async function bootWorld(net: { anvilUrl: string; nodeUrl: string }): Pro
 	await publishClass(base, labelledTokenArtifact)
 	const { id: tokenClassId } = await getContractClassFromArtifact(labelledTokenArtifact)
 	const registry = await deployRegistry(base)
-	const args = [tokenClassId, EthAddress.fromString(factory.account.address), registry]
+	const args = [
+		tokenClassId,
+		EthAddress.fromString(factory.account.address),
+		registry,
+		EthAddress.fromString(tee.teeRegistry),
+		AztecAddress.fromStringUnsafe(tee.teeL2Recipient),
+	]
 	const salt = Fr.random()
 	const hub = await hubInstance(
 		tokenBridgeHubArtifact,
-		{ tokenClassId: tokenClassId.toString(), factory: factory.account.address, registry: registry.toString() },
+		{ tokenClassId: tokenClassId.toString(), factory: factory.account.address, registry: registry.toString(), ...tee },
 		salt,
 	)
 	await Contract.deploy(base.wallet, tokenBridgeHubArtifact, args, "constructor", { salt, universalDeploy: true } as never).send(

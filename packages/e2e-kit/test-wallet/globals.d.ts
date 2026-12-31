@@ -42,11 +42,6 @@ export interface TestWalletControl {
 	 * @throws Error when no send ran yet
 	 */
 	sendAgain: () => Promise<{ txHash: string } | { error: string }>
-	/**
-	 * Runs a utility call (`jsonStringify` of a `FunctionCall`) with no scopes, so it syncs nothing, and outside the
-	 * method count; its result fields as hex.
-	 */
-	utility: (call: string) => Promise<string[]>
 }
 
 declare global {

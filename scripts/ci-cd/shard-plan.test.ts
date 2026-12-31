@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
+import { EXPERIMENTAL_FILES } from "../../packages/bridge-core/scripts/check-cases"
 import { type Durations, planFiles, planShards } from "../shard-plan"
 
 const ROOT = join(import.meta.dir, "..", "..")
@@ -58,7 +59,8 @@ describe("the bridge stack suite's shards", () => {
 		}
 	})
 
-	test("record no file the suite no longer has", () => {
+	test("record no file the suite no longer has, nor one the shards leave out", () => {
 		expect(Object.keys(record).filter((file) => !files.includes(file))).toEqual([])
+		expect(Object.keys(record).filter((file) => EXPERIMENTAL_FILES.some((e) => e.file === file))).toEqual([])
 	})
 })

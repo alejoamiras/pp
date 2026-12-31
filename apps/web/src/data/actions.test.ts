@@ -1,8 +1,8 @@
 import { describe, expect, test, vi } from "vitest"
 import type { AztecAddress } from "./stack-types"
 import { canDispatch, dispatchRefusal, guardAztec, NotGrantedError, type Refusal } from "./actions"
-import { PIN_POLICY } from "./adapters/discovery-pin"
-import { type AztecAction, pinScopes, requiredScopes, sendNeedsSpendWallet, stageManifest } from "./capabilities"
+import { CHECKED_HUB } from "./adapters/checked-hub"
+import { type AztecAction, requiredScopes, sendNeedsSpendWallet, stageManifest } from "./capabilities"
 import type { AztecPort, Stage } from "./ports"
 import { parseGrant, scopeKey } from "./wallet/grant"
 import type { Grant } from "./wallet/types"
@@ -24,8 +24,8 @@ function answer(edit: (caps: Cap[]) => Cap[] = (c) => c, asked: { capabilities: 
 const without = (type: string) => (caps: Cap[]) => caps.filter((c) => c.type !== type)
 const allowed = (ans: unknown, action: AztecAction) => canDispatch(parseGrant(request, ans), action, "2b", T)
 const SENDS: AztecAction[] = ["claim", "ragequit", "transferPrivate", "transferLabels", "transferPair", "unshield", "unshieldPair"]
-/** Each action, by what a pinned deployment answers for it. */
-const PINNED_AS: Record<AztecAction, Refusal | null> = {
+/** Each action, by what a deployment whose hub is checked answers for it. */
+const CHECKED_AS: Record<AztecAction, Refusal | null> = {
 	balances: null,
 	notes: null,
 	claim: null,
@@ -47,7 +47,7 @@ const PINNED_AS: Record<AztecAction, Refusal | null> = {
 	publicNoteValues: null,
 	unshieldPublicNotes: null,
 }
-const ALL = Object.keys(PINNED_AS) as AztecAction[]
+const ALL = Object.keys(CHECKED_AS) as AztecAction[]
 /** A build that bundles no exit co-signer, and a grant of every action's scopes. */
 const UNSIGNED = { ...T, noExitCosigner: true as const }
 const FULL: Grant = {
@@ -205,24 +205,21 @@ describe("dispatch", () => {
 		expect(requiredScopes("claim", s1).filter((k) => !plain.has(k))).toEqual([scopeKey("transaction", T.token, "emit_validity")])
 	})
 
-	// Fails if a pinned build lets the public withdrawal, a send whose notes no S1 covers, or a payment request nothing on
-	// it can pay reach the wallet, refuses anything else (the ragequit and the sealed sends and private withdrawals, which
-	// publish an S1, included), or dispatches a token action under a grant without the pin's calls; if an unpinned build
-	// refuses for the pin; or if a pinned build whose claims publish no S1 lets out a private send or withdrawal, which
-	// nothing there seals.
-	test("a pinned deployment refuses its public withdrawal and the sends that publish no S1 before the grant and the port", async () => {
-		const pinned = { ...T, claimS1: true, pin: PIN_POLICY }
-		const scopes = new Set([...ALL.flatMap((a) => requiredScopes(a, pinned)), ...pinScopes(pinned)])
+	// Fails if a checked hub's build lets the public withdrawal, a send whose notes no S1 covers, or a payment request
+	// nothing on it can pay reach the wallet, or refuses anything else (the ragequit and the sealed sends and private
+	// withdrawals, which publish an S1, included); if an unchecked hub's build refuses for it; or if a checked hub's build
+	// whose claims publish no S1 lets out a private send or withdrawal, which nothing there seals.
+	test("a checked hub's deployment refuses its public withdrawal and the sends that publish no S1 before the grant and the port", async () => {
+		const checked = { ...T, claimS1: true, checkedHub: CHECKED_HUB }
+		const scopes = new Set(ALL.flatMap((a) => requiredScopes(a, checked)))
 		const full: Grant = { accounts: [], contracts: [T.hub, T.token], scopes, privateEvents: [T.token] }
-		const pinless: Grant = { ...full, scopes: new Set([...scopes].filter((k) => !pinScopes(pinned).includes(k))) }
-		for (const [a, why] of Object.entries(PINNED_AS) as [AztecAction, Refusal | null][]) {
-			expect(dispatchRefusal(full, a, "2e", pinned), a).toBe(why)
-			expect(canDispatch(full, a, "2e", pinned), a).toBe(why === null)
-			expect(dispatchRefusal(null, a, "2e", pinned), a).toBe(why ?? "AZTEC_NOT_CONNECTED")
-			expect(dispatchRefusal(pinless, a, "2e", pinned), a).toBe(why ?? "NOT_GRANTED")
+		for (const [a, why] of Object.entries(CHECKED_AS) as [AztecAction, Refusal | null][]) {
+			expect(dispatchRefusal(full, a, "2e", checked), a).toBe(why)
+			expect(canDispatch(full, a, "2e", checked), a).toBe(why === null)
+			expect(dispatchRefusal(null, a, "2e", checked), a).toBe(why ?? "AZTEC_NOT_CONNECTED")
 			expect(dispatchRefusal(full, a, "2e", { ...T, claimS1: true }), a).toBeNull()
 		}
-		const refusal = (a: AztecAction) => dispatchRefusal(full, a, "2e", pinned)
+		const refusal = (a: AztecAction) => dispatchRefusal(full, a, "2e", checked)
 		const members: [keyof AztecPort, Refusal | null][] = [
 			["ragequit", null],
 			["exitPrivateBatch", null],
@@ -235,14 +232,14 @@ describe("dispatch", () => {
 		]
 		for (const [member, why] of members) {
 			const inner = vi.fn(async () => ({ txHash: "0x01" as const, status: "success" as const }))
-			const port = guardAztec({ [member]: inner } as unknown as AztecPort, refusal, sendNeedsSpendWallet(pinned))
+			const port = guardAztec({ [member]: inner } as unknown as AztecPort, refusal, sendNeedsSpendWallet(checked))
 			const call = port[member] as (...a: unknown[]) => Promise<unknown>
 			const sent = call(ACCOUNT, {}, { epoch: 1, handoff: () => {} })
 			if (why === null) await expect(sent, member).resolves.toMatchObject({ status: "success" })
 			else await expect(sent, member).rejects.toMatchObject({ name: "BridgeFailure", code: why })
 			expect(inner, member).toHaveBeenCalledTimes(why === null ? 1 : 0)
 		}
-		const unsealed = { ...T, pin: PIN_POLICY }
+		const unsealed = { ...T, checkedHub: CHECKED_HUB }
 		const sealedSpends = ["transferPrivate", "transferLabels", "exitPrivate", "exitPrivatePair"] as const
 		expect(sealedSpends.map((a) => dispatchRefusal(full, a, "2e", unsealed))).toEqual([
 			"UNSIGNED_OUTPUTS",
@@ -252,11 +249,11 @@ describe("dispatch", () => {
 		])
 	})
 
-	// Fails if a build with no exit co-signer lets a send reach the wallet, whatever the grant, refuses a read, or lets the
-	// pin's refusals stand in for its own; or if a build that bundles one refuses anything.
-	test("a build that bundles no exit co-signer refuses every send before the grant, a pinned one too, and no read", () => {
-		const both = { ...T, claimS1: true, pin: PIN_POLICY, noExitCosigner: true as const }
-		const all: Grant = { ...FULL, scopes: new Set([...ALL.flatMap((a) => requiredScopes(a, both)), ...pinScopes(both)]) }
+	// Fails if a build with no exit co-signer lets a send reach the wallet, whatever the grant, refuses a read, or lets a
+	// checked hub's refusals stand in for its own; or if a build that bundles one refuses anything.
+	test("a build that bundles no exit co-signer refuses every send before the grant, one with a checked hub too, and no read", () => {
+		const both = { ...T, claimS1: true, checkedHub: CHECKED_HUB, noExitCosigner: true as const }
+		const all: Grant = { ...FULL, scopes: new Set(ALL.flatMap((a) => requiredScopes(a, both))) }
 		for (const a of ALL) {
 			const why = SENDS_OF_ALL.includes(a) ? "READ_ONLY" : null
 			expect(dispatchRefusal(FULL, a, "2e", UNSIGNED), a).toBe(why)

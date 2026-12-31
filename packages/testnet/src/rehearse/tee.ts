@@ -22,6 +22,7 @@ import { closeSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { Fr } from "@aztec-labs/aztec.js/fields"
 import { RecordSigner } from "@pp/asp-bot"
 import { signerConfigOf } from "@pp/asp-bot/standalone"
 import { predictPortal } from "@pp/bridge-core/portal-address"
@@ -31,6 +32,8 @@ import { cosignExitDigestV2, l2ToL1MessageHash } from "@pp/bridge-spec/cosign"
 import { exitContentV1 } from "@pp/bridge-spec/encode"
 import { claimPort, releasePorts, rowsOwnedBy } from "@pp/run-isolation/ports"
 import { CleanupStack } from "@pp/run-isolation/process"
+import { checkLinkHub } from "@pp/tee-policy/link"
+import type { InstancePreimage } from "@pp/tee-policy/policy-signer"
 import {
 	type Abi,
 	type Address,
@@ -58,6 +61,7 @@ import { teeRegister } from "../cli/tee-register-run"
 import { buildMismatch, FORGE_OUT } from "../creation"
 import { firstLine, GuardError } from "../errors"
 import { standaloneBotRun } from "../bot-run"
+import { hubTeeOf, treeHub, treeTokenClassId } from "../class-pins"
 import { readListKey, type TeeBinding, teeRegistryFor } from "../guards"
 import { createListKey, generateKey, keyFilePath, listKeyPath } from "../keyfile"
 import { SEPOLIA } from "../network"
@@ -77,7 +81,8 @@ const RUN3_T = BigInt(Math.floor(RUN3.attestation.timestampMs / 1000))
 const RUN3_PCR0 = fixturePcr0(join(FIXTURES, "nitro-run3.measurements.json"))
 const HUB = pad("0x0b1d", { size: 32 })
 const STANDALONE_RECIPIENT = pad("0x0c1d", { size: 32 })
-const BOUND_HUB = pad("0x0b2d", { size: 32 })
+/** The bound generation's ASP registry, which its hub names and passes to every token. */
+const BOUND_ASP_REGISTRY = pad(numberToHex(22), { size: 32 })
 const BOUND_GENERATION = 8
 /** Two approved deposits' labels: a record signs a nonzero pool root. */
 const POOL_LEAVES = [1n, 2n]
@@ -439,7 +444,7 @@ function boundDeployment(c: Ctx, s: Stack, b: BoundParts, name: string, v: Varia
 			portal: b.portal,
 			hub: b.hub,
 			token: word(21),
-			registry: word(22),
+			registry: BOUND_ASP_REGISTRY,
 			registryArgs,
 			deployBlock: "1",
 			decimals: 6,
@@ -457,7 +462,8 @@ function boundDeployment(c: Ctx, s: Stack, b: BoundParts, name: string, v: Varia
 
 /**
  * What `deploy` does on Sepolia before its L2 half, which needs an Aztec node: {@link teeRegistryFor} binds the
- * promoted standalone registry with no key held and returns its pin, then a PortalFactory naming that registry
+ * promoted standalone registry with no key held and returns its pin, the factory's address is predicted and its hub
+ * derived from that address and the pin as `deploy` derives it, then a PortalFactory naming that hub and registry
  * creates the token's portal. The list key is written by `gen-list-key`'s writer into the scratch home.
  */
 async function boundGeneration(c: Ctx, s: Stack, promoted: string): Promise<BoundParts> {
@@ -465,16 +471,45 @@ async function boundGeneration(c: Ctx, s: Stack, promoted: string): Promise<Boun
 	const binding = await teeRegistryFor(forkMode(c), c.l1, standalone, RUN3_PCR0)
 	if (binding.keyRequired || !binding.pin) throw new Error("binding the standalone registry asked for a held key or gave no pin")
 	const guardian = c.wallet.account?.address as Address
-	const args = [s.l1Registry, BOUND_HUB, s.vault, binding.registry, guardian]
+	const predicted = getContractAddress({ from: guardian, nonce: BigInt(await c.l1.getTransactionCount({ address: guardian })) })
+	const hub = (await treeHub({ factory: predicted, registry: BOUND_ASP_REGISTRY, ...binding.pin })).address.toString() as Hex
+	const args = [s.l1Registry, hub, s.vault, binding.registry, guardian]
 	const { at: factory, tx: factoryTx } = await deployTx(c, "PortalFactory.sol", "PortalFactory", args)
+	if (!isAddressEqual(factory, predicted)) throw new Error(`the factory deployed to ${factory}, not its predicted ${predicted}`)
 	await write(c, factory, FACTORY, "createPortal", [s.token])
 	const portal = predictPortal(factory, getContractAddress({ from: factory, nonce: 1n }), s.token) as Address
 	const home = c.env.PP_TESTNET_SCRATCH_HOME as string
 	const listSigner = createListKey(listKeyPath(generationName({ target: "own", generation: BOUND_GENERATION }), home))
-	const g = { registry: binding.registry, portal, hub: BOUND_HUB }
+	const g = { registry: binding.registry, portal, hub }
 	// The section as the file holds it: the parse turns its block into a bigint, which JSON cannot write back.
 	const tee = (JSON.parse(readFileSync(promoted, "utf8")) as { tee: unknown }).tee
 	return { ...g, factory, factoryTx, pin: binding.pin, tee, listSigner }
+}
+
+/** The hub preimage a validity request carries for the hub `treeHub` derives from `b`. */
+async function hubPreimage(b: Parameters<typeof treeHub>[0]): Promise<InstancePreimage> {
+	const i = await treeHub(b)
+	const { teeRegistry, teeL2Recipient } = hubTeeOf(b)
+	const args = [await treeTokenClassId(), b.factory, b.registry, teeRegistry, teeL2Recipient]
+	const preimage = { salt: i.salt, deployer: i.deployer, contractClassId: i.originalContractClassId, publicKeys: i.publicKeys }
+	return { ...preimage, constructorArgs: args.map((a) => Fr.fromHexString(a)) }
+}
+
+/**
+ * The enclave's hub check, the one its link check runs before any other read of a request, on the bound generation:
+ * it takes the hub `deploy` derives from the pin, and refuses the unchecked hub of the same factory under that pin.
+ */
+async function hubLinkCases(b: BoundParts): Promise<string[]> {
+	const core = { hub: b.hub, teeRegistry: b.pin.teeRegistry, teeL2Recipient: b.pin.teeL2Recipient }
+	const parts = { factory: b.factory, registry: BOUND_ASP_REGISTRY }
+	await checkLinkHub(core, await hubPreimage({ ...parts, ...b.pin }))
+	const unchecked = (await treeHub(parts)).address.toString()
+	return [
+		`bound, hub: the enclave's hub check takes ${b.hub}, the hub deploy derives from the bound pin`,
+		await refusalOf("bound, hub: the unchecked hub of the same factory", /S1_LINK_HUB/, async () =>
+			checkLinkHub({ ...core, hub: unchecked }, await hubPreimage(parts)),
+		),
+	]
 }
 
 /** `run`'s refusal as `<what>: <first line>`; a return, or a refusal `expected` does not match, is a failure. */
@@ -602,6 +637,7 @@ async function boundCases(c: Ctx, s: Stack, promoted: string): Promise<string[]>
 	const b = await boundGeneration(c, s, promoted)
 	const out = [
 		`bound: deploy's binding of the standalone ${b.registry} pins PCR0 hash ${b.pin.pcr0Hash} and recipient ${b.pin.teeL2Recipient}; its factory ${b.factory} creates ${b.portal}`,
+		...(await hubLinkCases(b)),
 		...(await bindingRefusals(c, promoted)),
 	]
 	const file = boundDeployment(c, s, b, "file")

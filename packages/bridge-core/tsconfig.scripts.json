@@ -8,6 +8,7 @@
 		"vitest.registry.config.ts",
 		"vitest.hub.config.ts",
 		"vitest.stack.config.ts",
+		"vitest.experimental.config.ts",
 		"vitest.recovery.config.ts",
 		"vitest.record.config.ts"
 	],

@@ -10,6 +10,7 @@ import { type RunEnv, stackRun } from "@pp/e2e-kit/env.ts"
 import { readRootRecord } from "@pp/label-paths"
 import { openPoolClient, type PoolNoteView } from "@pp/pool-client"
 import { type Owner, owner, seedOf } from "@pp/bridge-core/stack-actors"
+import { bridgeKeysTypedData } from "@pp/bridge-spec"
 import { anvilAccount, circuitsDir, derivationSignature } from "@pp/pool-client/testing"
 import { createPublicClient, http, parseAbi } from "viem"
 
@@ -19,6 +20,8 @@ export async function seededStack(run: RunEnv) {
 	const { index } = stack.accounts.user
 	const owner = anvilAccount(index).address
 	const signature = await derivationSignature(index)
+	const keys = bridgeKeysTypedData({ l1Address: owner, chainId: manifest.chainId, portal: manifest.bridge.portal })
+	const bridgeSignature = await anvilAccount(index).signTypedData(keys)
 	const pool = await openPoolClient({
 		pool: { chainId: manifest.chainId, l1Rpc: manifest.l1Rpc, ...manifest.pool },
 		l1Address: owner,
@@ -28,7 +31,16 @@ export async function seededStack(run: RunEnv) {
 	const reads = createPublicClient({ transport: http(manifest.l1Rpc), ccipRead: false })
 	const registration = await readRegistration(reads, manifest.bridge.factory, manifest.pool.asset)
 	if (!registration) throw new Error("the stack's factory registers no portal for the pool's asset")
-	return { stack, manifest, pool, owner, signature, decimals: registration.decimals, symbol: fromWord(registration.symbolWord) }
+	return {
+		stack,
+		manifest,
+		pool,
+		owner,
+		signature,
+		bridgeSignature,
+		decimals: registration.decimals,
+		symbol: fromWord(registration.symbolWord),
+	}
 }
 
 /**

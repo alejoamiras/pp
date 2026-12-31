@@ -9,7 +9,7 @@
 import type { ContractInstanceWithAddress } from "@aztec-labs/aztec.js/contracts"
 import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
-import { hubInstance } from "@pp/bridge-spec/aztec/hub-address"
+import { type HubParams, hubInstance, NO_HUB_TEE } from "@pp/bridge-spec/aztec/hub-address"
 import type { TestnetDeployment } from "./schema.ts"
 
 type Pinned = Pick<Required<TestnetDeployment>, "bridge" | "expected">
@@ -24,12 +24,31 @@ export function treeTokenClassId(): Promise<string> {
 	return tokenClass
 }
 
-/** The hub this tree's classes derive for `bridge`'s factory and registry. */
-export async function treeHub(bridge: Pick<Pinned["bridge"], "factory" | "registry">): Promise<ContractInstanceWithAddress> {
+/** The TEE pair a hub holds: a registry and its L2 recipient, both zero for an unchecked hub. */
+export type HubTee = Pick<HubParams, "teeRegistry" | "teeL2Recipient">
+
+/**
+ * The pair `bridge`'s hub was deployed with: the TEE pin the bridge records, which `deploy` writes for every registry it
+ * binds, so every hub it makes is checked; zero for a file with no pin, which only a generation older than checked hubs
+ * is. `deploy`, `open`, `verify-deployment` and the web build all derive the hub through this one rule.
+ */
+export function hubTeeOf(bridge: Pick<Pinned["bridge"], "teeRegistry" | "teeL2Recipient">): HubTee {
+	const { teeRegistry, teeL2Recipient } = bridge
+	if (teeRegistry === undefined && teeL2Recipient === undefined) return NO_HUB_TEE
+	if (teeRegistry === undefined || teeL2Recipient === undefined)
+		throw new Error("the bridge's TEE pin names one of its registry and recipient")
+	return { teeRegistry, teeL2Recipient }
+}
+
+/** The hub this tree's classes derive for `bridge`'s factory, registry and TEE pin (`hubTeeOf`). */
+export async function treeHub(
+	bridge: Pick<Pinned["bridge"], "factory" | "registry" | "teeRegistry" | "teeL2Recipient">,
+): Promise<ContractInstanceWithAddress> {
 	return hubInstance(tokenBridgeHubArtifact, {
 		tokenClassId: await treeTokenClassId(),
 		factory: bridge.factory,
 		registry: bridge.registry,
+		...hubTeeOf(bridge),
 	})
 }
 
@@ -51,5 +70,5 @@ export async function classPinsProblem(d: Pinned): Promise<string | undefined> {
 		return `the hub pins derive no hub: ${e instanceof Error ? e.message : String(e)}`
 	}
 	if (BigInt(hub.address.toString()) === BigInt(d.bridge.hub)) return undefined
-	return `bridge.hub ${d.bridge.hub} is not the hub of this tree's TokenBridgeHub class ${hub.currentContractClassId.toString()} for bridge.factory, bridge.registry and that token class, which is ${hub.address.toString()}; ${REBUILD}`
+	return `bridge.hub ${d.bridge.hub} is not the hub of this tree's TokenBridgeHub class ${hub.currentContractClassId.toString()} for bridge.factory, bridge.registry, the bridge's TEE pin and that token class, which is ${hub.address.toString()}; ${REBUILD}`
 }
