@@ -1100,6 +1100,24 @@ describe("the send-time check", { timeout: 30_000 }, () => {
 		expect(h.proved()).toBe(cases.length + 1)
 	})
 
+	// Fails if an ordinary send goes out whose proof enqueues the hub's public exit or the token's finish of an unshield,
+	// which spend a public balance or notes no S1 covers. The selectors come from the written signatures, not the bundled
+	// artifacts, so artifacts that still declare these functions fail it too.
+	it("refuses an ordinary send whose proof enqueues a public exit or an unshield's finish", async () => {
+		const h = await sendHarness()
+		const retired = async (to: AztecAddress, signature: string, args: number) =>
+			publicCall(to, [(await FunctionSelector.fromSignature(signature)).toField(), ...Array.from({ length: args }, () => new Fr(1))])
+		const calls = [
+			await retired(h.hub, "exit_public((Field),(Field),u128)", 3),
+			await retired(h.token, "finish_unshield((Field),u128,Field)", 3),
+			await retired(h.token, "finish_unshield_public_notes((Field),u128)", 2),
+		]
+		for (const call of calls) {
+			h.prover.prove = async () => provenTx({ enqueued: [call] })
+			refused(h, await h.send(await h.ordinary()), "SPEND_SEND_REFUSED")
+		}
+	})
+
 	it("maps a protected send's other failures by whether the node was called, never by their words, and drops the entry", async () => {
 		const h = await sendHarness()
 		const cases: [Step, string, string][] = [
