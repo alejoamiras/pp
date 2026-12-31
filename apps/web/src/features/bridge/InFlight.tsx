@@ -330,7 +330,7 @@ export function BatchFlight() {
 			{/* While proving, a reload only throws the proofs away, but the page asks not to: it may look frozen. */}
 			{stage === "claimed" || stage === "proving" ? null : (
 				<p className="text-center text-xs text-ink-3">
-					Safe to close this tab: each note's bridge can be picked up again from your Ethereum signature and the chain.
+					Safe to close this tab: each note's bridge can be picked up again from your bridge-keys signature and the chain.
 				</p>
 			)}
 		</div>
@@ -396,7 +396,7 @@ export function InFlight() {
 				</div>
 			) : (
 				<p className="text-center text-xs text-ink-3">
-					Safe to close this tab: this bridge can be picked up again from your Ethereum signature and the chain.
+					Safe to close this tab: this bridge can be picked up again from your bridge-keys signature and the chain.
 				</p>
 			)}
 		</div>

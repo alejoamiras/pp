@@ -61,11 +61,15 @@ const deployment: Omit<Deployment, "decimals" | "symbol"> = {
 /** The ASP root registry: its record for the allow list. */
 const registry = aztecAddress(manifest.bridge.registry, "bridge.registry")
 
-/** The TEE pair the hub must hold: the manifest's where the page seals claims' S1s; on every other build, none. */
-function hubTeeOf(b: typeof manifest.bridge): HubTee | null {
-	if (!b.signer) return null
-	if (!b.teeRegistry || !b.teeL2Recipient) throw new Error("stack target: names an enclave signer without the hub's TEE pair")
-	return { teeRegistry: b.teeRegistry, teeL2Recipient: b.teeL2Recipient }
+/**
+ * The hub the build takes: on one that sends, the manifest's TEE pair where the page seals claims' S1s and an unchecked
+ * hub (`null`) on every other; on one without an exit co-signer, which sends nothing, a hub of either kind.
+ */
+function hubTeeOf(b: typeof manifest.bridge): HubTee | "either" | null {
+	const pair = b.teeRegistry && b.teeL2Recipient ? { teeRegistry: b.teeRegistry, teeL2Recipient: b.teeL2Recipient } : null
+	if (b.signer && !pair) throw new Error("stack target: names an enclave signer without the hub's TEE pair")
+	if (!exitsCosigned) return "either"
+	return b.signer ? pair : null
 }
 const hubTee = hubTeeOf(manifest.bridge)
 

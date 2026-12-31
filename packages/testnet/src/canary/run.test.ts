@@ -1,7 +1,8 @@
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { deriveNuloAccountKeys } from "@nulo-sh/wallet-crypto"
+import { bridgeKeysTypedData } from "@pp/bridge-spec"
 import { secretDerivationTypedData } from "@pp/pool-client"
-import type { Address, Hex } from "viem"
+import { type Address, type Hex, zeroAddress } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { describe, expect, it, onTestFinished, vi } from "vitest"
 import { BridgeClientError } from "@pp/bridge-core"
@@ -40,7 +41,7 @@ vi.mock("../watch", async (actual) => ({
 	olderGeneration: m.olderGeneration,
 }))
 vi.mock("../keyfile", async (actual) => ({ ...(await actual<typeof import("../keyfile")>()), generateKey: m.generateKey }))
-vi.mock("../manifest", async (actual) => ({ ...(await actual<typeof import("../manifest")>()), toStackManifest: () => ({}) }))
+vi.mock("../manifest", async (actual) => ({ ...(await actual<typeof import("../manifest")>()), toStackManifest: () => ({ chainId: 1 }) }))
 vi.mock("@pp/pool-client/testing", () => ({ circuitsDir: m.circuitsDir }))
 vi.mock("./settle", () => ({ burnTickets: m.burnTickets, epochThenSettle: m.epochThenSettle }))
 
@@ -51,6 +52,7 @@ const OWNER_KEY = `0x${"11".repeat(32)}` as Hex
 const SECRET = `0x${"22".repeat(32)}` as Hex
 const PAYEE = privateKeyToAccount(OWNER_KEY).address
 const ASSET: Address = `0x${"ab".repeat(20)}`
+const PORTAL: Address = `0x${"cd".repeat(20)}`
 const SIGNER: Address = `0x${"5e".repeat(20)}`
 
 /** The attach step's context: a fresh account that fails, so a run that gets past the watch stops there. */
@@ -66,7 +68,7 @@ function context(stop: () => Promise<void>) {
 		d: {
 			expected: { amounts: { bridge: 10n } },
 			pool: { asset: ASSET },
-			bridge: { factory: ASSET, token: h(9) },
+			bridge: { factory: ASSET, token: h(9), portal: PORTAL },
 			network: { aztecNode: "n" },
 		},
 		post: { block: 7, blockHash: h(70) },
@@ -183,7 +185,7 @@ describe("the canary's checks that need no key", () => {
 })
 
 describe("the canary's attach and account steps", () => {
-	it("scrubs the owner's derivation signature and the fresh account's secrets, and stops the device when the account fails", async () => {
+	it("scrubs both of the owner's sign-in signatures, each alone and its r, and the fresh account's secrets, and stops the device when the account fails", async () => {
 		const quiet = vi.spyOn(process.stdout, "write").mockReturnValue(true)
 		onTestFinished(() => quiet.mockRestore())
 		const stop = vi.fn(async () => {})
@@ -191,6 +193,9 @@ describe("the canary's attach and account steps", () => {
 		m.circuitsDir.mockClear()
 		await expect(runCanary({ ...context(stop), post: { block: 9, blockHash: h(90) } } as never)).rejects.toThrow("no account")
 		const signature = await privateKeyToAccount(OWNER_KEY).signTypedData(secretDerivationTypedData(PAYEE))
+		const keys = bridgeKeysTypedData({ l1Address: PAYEE, chainId: 1, portal: PORTAL })
+		const bridgeSignature = await privateKeyToAccount(OWNER_KEY).signTypedData(keys)
+		expect(m.openBridgeSession.mock.calls[0]?.[0]).toMatchObject({ signature, bridgeSignature })
 		const { signingKey, secretKey } = await deriveNuloAccountKeys(Fr.fromHexString(SECRET))
 		// The watch ran before the key read (`attachKeyless`); the attached line names the post that resolved there.
 		expect([m.watchLists.mock.calls.length, m.circuitsDir.mock.calls.length]).toEqual([0, 0])
@@ -198,9 +203,31 @@ describe("the canary's attach and account steps", () => {
 		const attached = quiet.mock.calls.map(([line]) => String(line)).find((line) => line.includes('"event":"attached"'))
 		expect(JSON.parse(attached ?? "{}")).toMatchObject({ postBlock: 9 })
 		expect([stop.mock.calls.length, m.device.mock.calls[0]?.[1]]).toEqual([1, { proverEnabled: true, sandboxKeysOnly: false }])
-		expect(redact([signature, SECRET, signingKey.toString(), secretKey.toString()].join(" "))).toBe(
-			Array(4).fill("[redacted]").join(" "),
-		)
+		const secrets = [
+			signature,
+			bridgeSignature,
+			signature.slice(2, 66),
+			bridgeSignature.slice(2, 66),
+			SECRET,
+			signingKey.toString(),
+			secretKey.toString(),
+		]
+		expect(redact(secrets.join(" "))).toBe(Array(secrets.length).fill("[redacted]").join(" "))
+	})
+
+	it("scrubs the pool's sign-in signature and its r as soon as it is made, before the second signature exists", async () => {
+		const quiet = vi.spyOn(process.stdout, "write").mockReturnValue(true)
+		onTestFinished(() => quiet.mockRestore())
+		const ownerKey = `0x${"33".repeat(32)}` as Hex
+		const payee = privateKeyToAccount(ownerKey).address
+		const c = context(vi.fn(async () => {}))
+		m.openBridgeSession.mockClear()
+		// The bridge-keys payload refuses a zero portal, so the run stops between the two signatures.
+		const d = { ...c.d, bridge: { ...c.d.bridge, portal: zeroAddress } }
+		await expect(runCanary({ ...c, d, ownerKey, payee, post: { block: 9, blockHash: h(90) } } as never)).rejects.toThrow()
+		expect(m.openBridgeSession).not.toHaveBeenCalled()
+		const signature = await privateKeyToAccount(ownerKey).signTypedData(secretDerivationTypedData(payee))
+		expect(redact(`${signature} ${signature.slice(2, 66)}`)).toBe("[redacted] [redacted]")
 	})
 
 	it("sends no bridge when the time left before --until could not take it to both burns, and stops the device", async () => {

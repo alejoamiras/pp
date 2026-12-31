@@ -266,18 +266,25 @@ test("the token's read is held to the manifest's portal and pins", async () => {
 	})
 })
 
+const SIGNER = { signer: { url: "http://127.0.0.1:9" }, teeRegistry: `0x${"1e".repeat(20)}`, teeL2Recipient: `0x${"1d".repeat(32)}` }
+
 // Fails if a build registers the token expecting a hub of the other kind than its manifest's: the manifest's TEE pair
-// where it names the enclave signer, an unchecked hub everywhere else.
+// where it names the enclave signer, an unchecked hub on every other build that sends; or if a build without an exit
+// co-signer, which sends nothing, refuses a hub of either kind, as a read-only page over a checked hub would.
 test.each([
-	{ build: "names no enclave signer", fields: {}, expects: null },
+	{ build: "names no enclave signer", fields: {}, cosigned: true, expects: null },
 	{
 		build: "names the enclave signer",
-		fields: { signer: { url: "http://127.0.0.1:9" }, teeRegistry: `0x${"1e".repeat(20)}`, teeL2Recipient: `0x${"1d".repeat(32)}` },
+		fields: SIGNER,
+		cosigned: true,
 		expects: { teeRegistry: `0x${"1e".repeat(20)}`, teeL2Recipient: `0x${"1d".repeat(32)}` },
 	},
-])("a manifest that $build sets the TEE pair the hub must hold before the token registers", async ({ fields, expects }) => {
+	{ build: "bundles no exit co-signer", fields: {}, cosigned: false, expects: "either" },
+	{ build: "names the enclave signer and bundles no exit co-signer", fields: SIGNER, cosigned: false, expects: "either" },
+])("a manifest that $build sets the hub the token registers under", async ({ fields, cosigned, expects }) => {
 	const stack = mocked.target.stack as { manifest: { bridge: object } }
 	const bridge = stack.manifest.bridge
+	mocked.exitsCosigned = cosigned
 	try {
 		stack.manifest.bridge = { ...bridge, ...fields }
 		await (await (await import("./index")).loadSource()).aztec.notesByLabel(OWNER, 1n)

@@ -201,7 +201,7 @@ export function heldNotesLine(picks: readonly BatchPick[], withheld: boolean): s
 		...(picks.some((p) => p.state === "open") ? ["Its notes left to send stay in the pool."] : []),
 		...(unclaimed
 			? [
-					"Its notes waiting for Aztec or ready to claim stay unclaimed, and can be picked up again from your Ethereum signature and the chain.",
+					"Its notes waiting for Aztec or ready to claim stay unclaimed, and can be picked up again from your bridge-keys signature and the chain.",
 				]
 			: []),
 		...(picks.some((p) => pickActions(p, withheld).includes("check")) ? ["Check again only reads, and sends nothing."] : []),

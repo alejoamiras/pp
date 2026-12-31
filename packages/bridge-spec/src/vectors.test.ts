@@ -4,7 +4,21 @@ import { MAX_NOTE_HASHES_PER_TX, MAX_NULLIFIERS_PER_TX } from "@aztec-labs/const
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { BlockHeader } from "@aztec-labs/stdlib/tx"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
-import { encodeFunctionData, type Hex, hexToBigInt, hexToBytes, parseAbi, parseSignature, recoverAddress, recoverPublicKey } from "viem"
+import {
+	compactSignatureToSignature,
+	encodeFunctionData,
+	type Hex,
+	hashTypedData,
+	hexToBigInt,
+	hexToBytes,
+	parseAbi,
+	parseCompactSignature,
+	parseSignature,
+	recoverAddress,
+	recoverPublicKey,
+	recoverTypedDataAddress,
+	serializeSignature,
+} from "viem"
 import { publicKeyToAddress } from "viem/accounts"
 import { describe, expect, it } from "vitest"
 import {
@@ -57,6 +71,7 @@ import {
 	validityExpiredV1,
 	validityPreimageV1,
 } from "./aztec/validity"
+import { bridgeKeysTypedData } from "./bridge-keys"
 import { deriveClaimKey, deriveClaimSalt } from "./claim"
 import { deriveTokenClaimSecret, tokenClaimSecretHash } from "./claim-secret"
 import {
@@ -93,6 +108,7 @@ const FLOORS: Record<string, number> = {
 	aspLeaf: 17,
 	leanImt: 31,
 	combinedRoot: 16,
+	bridgeKeys: 6,
 	claimKey: 7,
 	claimSalt: 8,
 	claimSecretHash: 8,
@@ -265,8 +281,20 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 		})
 	})
 
-	it("claimKey", () => {
-		forEachRow("claimKey", (r, at) => expect(toHex(deriveClaimKey(s(r.signature), s(r.l1Address))), at).toBe(r.key))
+	const payloadOf = (r: Row) => bridgeKeysTypedData({ l1Address: s(r.l1Address), chainId: r.chainId as number, portal: s(r.portal) })
+
+	it("bridgeKeys", () => {
+		forEachRow("bridgeKeys", (r, at) => expect(hashTypedData(payloadOf(r)), at).toBe(r.digest))
+	})
+
+	it("claimKey", async () => {
+		await forEachRowAsync("claimKey", async (r, at) => {
+			// viem recovers from 65 bytes only, so the EIP-2098 row is widened first, as a verifier must.
+			const sig = s(r.signature)
+			const full = sig.length === 130 ? serializeSignature(compactSignatureToSignature(parseCompactSignature(sig))) : sig
+			expect((await recoverTypedDataAddress({ ...payloadOf(r), signature: full })).toLowerCase(), `${at} signer`).toBe(r.l1Address)
+			expect(toHex(deriveClaimKey(s(r.signature), s(r.l1Address))), at).toBe(r.key)
+		})
 	})
 
 	it("claimSalt", () => {
