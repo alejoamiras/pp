@@ -27,6 +27,8 @@ page lists where it departs from what a real wallet does.
 
 1. Serve one origin and one app id; refuse other app ids and chains.
 2. Grant only the accounts the user picks, and enforce the grant on every call, each call inside a `batch` included.
+   `sealSpendRequest` and `sendSealedSpend` serve only a spend whose every call, the fee sponsor's included, is in the
+   granted `transaction` scope.
 3. Answer the token's `private_balances_by_label` and `private_notes_by_label` for granted accounts.
 4. Answer a page's `simulateTx` only for the preflight's payload, exactly (`preflightPayload` in
    `@pp/bridge-core/ragequit-payload`: the SponsoredFPC's `sponsor_unconditionally` alone), from a granted account,
@@ -90,11 +92,11 @@ page lists where it departs from what a real wallet does.
 ## `sendTx`
 
 21. On a deployment with a policy signer, refuse every spend the page sends through `sendTx`: a ragequit, a screened
-    transfer or exit, and every other token call but `emit_validity`.
+    transfer or exit, and every other top-level token call but `emit_validity`.
 22. Run every send, a sealed one included, under one send slot with a deadline (`SEND_DEADLINE_MS`, 10 minutes; past
-    it, every send is `SPEND_WALLET_STUCK` until the wallet reloads). Before a proven spend reaches the node,
-    check its enqueued calls and the S1 it logs, rebuild the request from the proof's effects and require it to equal
-    the kept one.
+    it, every send is `SPEND_WALLET_STUCK` until the outstanding send settles or the wallet reloads). Before a proven
+    spend reaches the node, check its enqueued calls and the S1 it logs, rebuild the request from the proof's effects
+    and require it to equal the kept one.
 23. Refuse a send with `SPEND_SEND_REFUSED` or `SPEND_WALLET_STUCK` only. An ordinary send
     that fails fails with its own error, prefixed when its text is one of those codes.
 
@@ -105,9 +107,9 @@ rows to those lists. The seed is the page's output seed for the spend; the kept 
 
 | Call | Codes | What it means | Kept spend | Seed | The page then |
 |---|---|---|---|---|---|
-| seal | `SPEND_BUSY` | One build runs and two wait | none | kept | asks the user to try again in a moment |
+| seal | `SPEND_BUSY` | One build runs and two wait | unchanged | kept | asks the user to try again in a moment |
 | seal | `SPEND_ENDED` | A replay's kept spend ended while its consent was open | ended | dropped | asks the user to check the wallet's activity first |
-| seal | every other code | Nothing was sealed | none | kept | shows the code's message; the next try costs no digest |
+| seal | every other code | Nothing was sealed | unchanged | kept | shows the code's message; the next try costs no digest |
 | send | `UNAVAILABLE`, `BUSY`, `L1_UNAVAILABLE` | The enclave's front or the wallet's L1 read failed for now | kept | kept | lets the user try again: after a new consent the wallet answers the same sealed spend, at no new digest |
 | send | `SPEND_SEND_UNCERTAIN` | The node was called; the spend may be out | taken | dropped | reads the send as unconfirmed and asks the user to check the wallet's activity |
 | send | `SPEND_UNKNOWN` | No live kept spend for the handle: it expired or ended, or the wallet stopped | none | dropped | says nothing was sent; the next try asks for approval again |
@@ -123,7 +125,7 @@ A kept spend holds the request's secrets and the key that opens the enclave's an
 ## Where the test wallet departs from a real one
 
 It approves every consent and discovery itself, and grants exactly the scopes a page asks for, with every account it
-holds. It checks no grant on later calls: what it enforces of item 2 is its own rules here, a page's simulation only
-for the preflight from an account it holds, no profile, no spend through `sendTx`, and its two methods for accounts it
-holds. It reads notes through the PXE's debug API and exposes fault hooks on `window.__ppTestWallet`. None of these
-belong in a real wallet.
+holds. It checks no grant on later calls, the `transaction` scope its two methods' spends need included: what it
+enforces of item 2 is its own rules here, a page's simulation only for the preflight from an account it holds, no
+profile, no spend through `sendTx`, and its two methods for accounts it holds. It reads notes through the PXE's debug
+API and exposes fault hooks on `window.__ppTestWallet`. None of these belong in a real wallet.
