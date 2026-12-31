@@ -15,8 +15,7 @@ a new version (§ Adding v2), never an edit of v1.
 | `@pp/bridge-spec/cosign` | the exit co-signature digest and exit id (`cosignExitDigestV2`, `cosignExitPreimageV2`, `exitIdOf`, `l2ToL1MessageHash`, `COSIGN_EXIT_V2`, `MAX_L2_TO_L1_MSGS_PER_TX`), also on the root entry | no |
 | `@pp/bridge-spec/aztec/asp-record` | the ASP record and its signature's digest (`aspRecordPreimageV1`, `aspRecordDigestV1`, `ASP_RECORD_V1`, `MAX_OBSERVATION_LAG`; § The ASP record signature) | no |
 | `@pp/bridge-spec/claim-secret` | the claim-secret mirror of Noir `claim_secret_lib` (`deriveTokenClaimSecret`, `tokenClaimSecretHash`) | yes |
-| `@pp/bridge-spec/birth` | `birthLabel`, `birthNullifier`, `siloedBirthNullifier`, `birthId` | yes |
-| `@pp/bridge-spec/note-commitment` | `noteCommitment`, `DOM_SEP__PARTIAL_NOTE_COMMITMENT` (§ Birth hashes) | on the first call (async Poseidon) |
+| `@pp/bridge-spec/note-commitment` | `noteCommitment`, `DOM_SEP__PARTIAL_NOTE_COMMITMENT` (§ The note commitment) | on the first call (async Poseidon) |
 | `@pp/bridge-spec/aztec` | the Aztec-side derivations over `@aztec-labs/*`: the hub instance for a factory (`hubInstance`, `hubSalt`), the token instance a hub derives for an ERC-20 (`hubTokenInstance`, `hubTokenConstructorArgs`, `hubTokenSalt`), the factory's `register` message and its words (`registerContentHash`, `registerSecretHash`, `REGISTER_SELECTOR`, `toWord`, `fromWord`, `wordToNoirString`), the Inbox message key of a bridge (`bridgeMessageKey`) and the nullifier its claim emits (`claimNullifier`); the note and message hashes, `linkHashV1`, `validityDigestV1` and the S1 DA codec (§ Aztec hashes and the validity signature) | yes |
 | `@pp/bridge-spec/aztec/hub-address`, `@pp/bridge-spec/aztec/hub-token-address` | the two address derivations alone, with extension-carrying imports, for callers Node loads as they are (the web build's testnet pin checks) | yes |
 
@@ -76,7 +75,7 @@ TS also refuses any hash or tree input `≥ p` (`FieldOutOfRange`; `poseidon-lit
 silently), a tree leaf of 0 (`FieldOutOfRange`; zk-kit treats a zero right child as absent), a tree above
 2^18 leaves (`TreeTooLarge`), a path into an empty tree (`EmptyTree`), and a
 malformed signature, address or claim key (`InvalidSignature`, `InvalidAddress`, `InvalidKey`). For
-a secret input (signature, claim key, claim salt, spent commitment, birth secret) the error carries
+a secret input (signature, claim key, claim salt, spent commitment) the error carries
 its code and field name only: no value, and no input bytes in its message or cause.
 
 Noir's `EthAddress` defers its 160-bit check to the kernel tail, which never sees a payee inside a
@@ -110,40 +109,13 @@ content hash; `bridge_message` therefore asserts the payee width itself.
   either derivation, is a new key version** (a new info label), never a regeneration.
 - This package never logs or persists `r`, the key or the salt.
 
-## Birth hashes
-
-Aztec Poseidon2 with frozen `u32` separators, in TS (`@pp/bridge-spec/birth`) and Noir
-(`pp_hash::birth`); Solidity never computes them.
-
-| Value | Inputs | Separator |
-|---|---|---|
-| `label′` | `[token, owner, amount, birth_secret]` | `0x70626c31` (`pbl1`) |
-| inner birth nullifier | `[owner, birth_secret]` | `0x70626e31` (`pbn1`) |
-| birth id | `[label′, birth_secret]` | `0x70626931` (`pbi1`) |
-| request label | `[token, birth_secret]` | `0x70726c31` (`prl1`) |
-| inner request nullifier | `[birth_secret]` | `0x70726e31` (`prn1`) |
-| request key hash | `[key]` | `0x70726b31` (`prk1`) |
-| inner request validity nullifier | `[commitment, key_hash, intake]` | `0x70727631` (`prv1`) |
-| inner request completion nullifier | `[commitment]` | `0x70726331` (`prc1`) |
-| sealed request secret | `[shared]` | `0x70727331` (`prs1`) |
-| inner sealed request validity nullifier | `[commitment, key_hash, intake, eph_x]` | `0x70727632` (`prv2`) |
-| inner request ephemeral nullifier | `[eph_x]` | `0x70726531` (`pre1`) |
-
-The first three are a shield's birth; the rest are a payment request's, in their own domains so a
-request's label is never a shield's. A sealed request's `birth_secret` is `requestSecret(shared)`, where
-`shared` is aztec's app-siloed ECDH secret between the opening's ephemeral key `E` and the birth intake's
-address, which the intake recomputes from `E.x`; its opening pushes `prv2` and its payment `prc1` and
-`pre1`. `prn1` and `prv1` belong to the earlier request, whose opening announced the secret to the
-intake. The protocol silos each inner nullifier by the token's address; `siloedBirthNullifier`,
-`siloedRequestNullifier`, `siloedRequestValidity`, `siloedRequestSealedValidity`,
-`siloedRequestCompletion` and `siloedRequestEphemeralNullifier` return the values that appear on chain.
+## The note commitment
 
 Every labelled note's first hash round is its commitment,
 `poseidon2_hash_with_separator([owner, label, randomness], 568912195)` under aztec-nr's
-`DOM_SEP__PARTIAL_NOTE_COMMITMENT` (Noir `pp_hash::birth::note_commitment`, TS
-`@pp/bridge-spec/note-commitment`). A request's `RequestOpened` event carries the commitment with its
-label and randomness, so a reader recomputes it for an address. Zero is accepted for every input, and
-an out-of-range randomness is refused without its value.
+`DOM_SEP__PARTIAL_NOTE_COMMITMENT` (Noir `pp_hash::note::note_commitment`, TS
+`@pp/bridge-spec/note-commitment`). Zero is accepted for every input, and an out-of-range randomness
+is refused without its value.
 
 ## Label paths
 
@@ -291,15 +263,12 @@ from a 131,073-leaf tree) copied into the corpus.
 | `tags` | 4 | TS, Solidity, Noir (no data tag) |
 | `data` | 66 | TS, Solidity |
 | `in`, `out`, `ragequit` | 73, 69, 71 | TS, Solidity, Noir |
-| `rejections` | 50, each tagged with the languages whose types hold its input | TS, Solidity, Noir |
+| `rejections` | 49, each tagged with the languages whose types hold its input | TS, Solidity, Noir |
 | `hash1`, `hash2`, `commitment`, `aspLeaf` | 20, 19, 17, 17 | TS, Noir |
 | `leanImt` | 31: every leaf of 1-, 2-, 3-, 4-, 5- and 7-leaf trees, two of 11, the anchor paths | TS, Noir |
 | `combinedRoot` | 16 | TS, Noir |
 | `claimKey`, `claimSalt` | 7 (one signature in three forms), 8 | TS |
 | `claimSecretHash` | 8 | TS, Noir |
-| `birth` | 12 | TS, Noir (the siloed nullifier through the protocol's silo helper) |
-| `request` | 12: a request's label, nullifier, key hash, validity and completion, plain and siloed; birth secret and key at 1 and p − 1, eight drawn | TS, Noir |
-| `sealedRequest` | 14: a sealed request's secret, label, key hash, validity and ephemeral nullifier, plain and siloed; the shared secret and the ephemeral x at 0, 1 and p − 1, eight drawn | TS, Noir |
 | `registerSigner` | 12: `register_signer` leaves; the first is the key of the real Nitro attestation as `NitroRealFixture`'s registry sends it, then the largest chain id, rollup version, registry, recipient and index Aztec's actors hold, then drawn keys | TS, Solidity (the first, through `TeeRegistry`), Noir |
 | `noteCommitment` | 18: 0, 1 and p − 1 for each input, a small fixed row, eight drawn | TS, Noir |
 | `noteHash` | 18: the anchor (labelled_token's frozen note), 0, 1 and the maximum for slot, value and note index, p − 1 for contract, first nullifier and nhkApp, five drawn | TS, Noir |

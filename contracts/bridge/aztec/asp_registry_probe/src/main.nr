@@ -30,7 +30,7 @@ pub contract AspRegistryProbe {
         check_label(self.context, self.storage.registry.read(), label, path)
     }
 
-    /// An unshield's shape: the private check, then the public re-check of its root.
+    /// A checked exit's shape: the private check, then the public re-check of its root.
     #[external("private")]
     fn check_then_live(label: Field, path: LabelPath) {
         let anchored = check_label(self.context, self.storage.registry.read(), label, path);

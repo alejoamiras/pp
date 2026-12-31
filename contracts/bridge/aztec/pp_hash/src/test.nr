@@ -1,10 +1,6 @@
 use crate::{assert_lean_imt_member, assert_lean_imt_member_of, hash_1, hash_2, lean_imt_root, LabelPath, MAX_DEPTH};
 use crate::circom_poseidon::{permute, permute_with, x5_2_config, x5_3_config};
 use poseidon::poseidon::bn254;
-use crate::birth::{
-    birth_id, birth_label, birth_nullifier, DOM_SEP__PP_BIRTH_ID, DOM_SEP__PP_BIRTH_LABEL,
-    DOM_SEP__PP_BIRTH_NULLIFIER,
-};
 use crate::validity::validity_payload_from_logs;
 use crate::validity_da::{
     DOM_SEP__PP_VALIDITY_PAYLOAD, MAX_VALIDITY_CHUNKS, MAX_VALIDITY_PAYLOAD, VALIDITY_FIELDS_PER_LOG, VALIDITY_HEADER_LEN,
@@ -12,8 +8,6 @@ use crate::validity_da::{
 };
 use aztec::protocol::abis::private_log::PrivateLog;
 use aztec::protocol::constants::{MAX_PRIVATE_LOGS_PER_TX, PRIVATE_LOG_CIPHERTEXT_LEN, PRIVATE_LOG_SIZE_IN_FIELDS};
-use aztec::hash::compute_siloed_nullifier;
-use aztec::protocol::address::AztecAddress;
 use aztec::protocol::traits::{Empty, FromField};
 
 fn siblings<let N: u32>(head: [Field; N]) -> [Field; MAX_DEPTH] {
@@ -116,25 +110,6 @@ fn validity_payload_separator_is_pvp1() {
         word = word * 256 + b as u32;
     }
     assert(DOM_SEP__PP_VALIDITY_PAYLOAD == word);
-}
-
-// The same inputs and outputs as birth.test.ts in @pp/bridge-spec.
-#[test]
-fn birth_hashes_match_ts() {
-    assert(DOM_SEP__PP_BIRTH_LABEL == 0x70626c31);
-    assert(DOM_SEP__PP_BIRTH_NULLIFIER == 0x70626e31);
-    assert(DOM_SEP__PP_BIRTH_ID == 0x70626931);
-    let token = AztecAddress::from_field(0x7001);
-    let owner = AztecAddress::from_field(0x0e01);
-    let label = birth_label(token, owner, 1_000_000, 0x5ec0);
-    assert(label == 0x1dbf894b632234f02d6cd78fe19f8c444b803861174b337c408a4f7928831d18);
-    let nullifier = birth_nullifier(owner, 0x5ec0);
-    assert(nullifier == 0x074a84c1a9e6c8067e55ed0f2f9dae9add95e290f670240d3c1948a77097ae36);
-    assert(
-        compute_siloed_nullifier(token, nullifier)
-            == 0x21cb9b4a4aa712a1146e4ae2fcee22c3a026478a38765180970396ab564bbbe9,
-    );
-    assert(birth_id(label, 0x5ec0) == 0x11bac41f6aee342ca7df5b45f6ee20ac2fca368a1c982b10d818ba4ab586726b);
 }
 
 unconstrained fn opaque<T>(x: T) -> T {

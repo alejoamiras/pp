@@ -1,7 +1,6 @@
-// Claims, ragequits and public exits read no registry: a zero birth intake and a cleared record stop
-// shields, checked spends and checked exits, never one of these three.
+// Claims and ragequits read no registry: a cleared record stops checked spends and checked exits, never
+// these two.
 
-use crate::test::exit::{exit_public, public_balance, public_holder};
 use crate::test::utils::{deposit, fund, Hub, label_balance, PORTAL_A, post_pool_root, register_a, setup_with_asp};
 use crate::TokenBridgeHub;
 use asp_registry::AspRootRegistry;
@@ -51,12 +50,4 @@ unconstrained fn ragequit_burns_exactly_while_the_registry_is_paused_and_cleared
     pause_and_clear(h);
     h.env.call_private(user, TokenBridgeHub::at(h.hub).ragequit(token, PAYEE, 4, d.label));
     assert_eq(label_balance(h, token, user, d.label), 6);
-}
-
-#[test]
-unconstrained fn exit_public_burns_exactly_while_the_registry_is_paused_and_cleared() {
-    let (h, user, token) = public_holder();
-    pause_and_clear(h);
-    exit_public(h, user, token, PAYEE, 4);
-    assert_eq(public_balance(h, token, user), 6);
 }

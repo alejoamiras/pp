@@ -15,6 +15,14 @@ unconstrained fn views_match_constructor() {
     assert(s.env.view_public(t.decimals()) == DECIMALS);
 }
 
+// Every entry point checks the constructor ran; a token deployed without it would answer from unset state.
+#[test(should_fail_with = "Not initialized")]
+unconstrained fn uninitialized_token_refuses_calls() {
+    let mut s = setup();
+    let bare = s.env.deploy("LabelledToken").without_initializer();
+    let _ = s.env.view_public(LabelledToken::at(bare).decimals());
+}
+
 #[test(should_fail_with = "zero minter")]
 unconstrained fn constructor_failure_zero_minter() {
     let mut env = TestEnvironment::new();

@@ -124,13 +124,13 @@ test("the stack guard lets the SponsoredFPC artifact into the lazy session chunk
 const BB = "/repo/node_modules/.bun/@aztec-foundation+bb.js@6.0.0/node_modules/@aztec-foundation/bb.js/dest/browser/index.js"
 const SYNC = "/repo/node_modules/.bun/@aztec-labs+foundation@6.0.0/node_modules/@aztec-labs/foundation/dest/crypto/sync/index.js"
 const NOTE_COMMITMENT = "/repo/packages/bridge-spec/src/note-commitment.ts"
-const BIRTH = "/repo/node_modules/@pp/bridge-spec/src/birth.ts"
+const CLAIM_SECRET = "/repo/node_modules/@pp/bridge-spec/src/claim-secret.ts"
 const SPEC_AZTEC = "/repo/packages/bridge-spec/src/aztec/da.ts"
 
 test("the stack guard keeps Barretenberg out of the page's first chunks", () => {
 	const specRoot = ["/repo/packages/bridge-spec/src/index.ts", "/repo/node_modules/@pp/bridge-spec/src/fields.ts"]
 	expect(barretenbergLeaks(chunks({ entry: specRoot, session: [BB, SYNC, NOTE_COMMITMENT], other: [BB] }))).toEqual([])
-	for (const id of [BB, SYNC, NOTE_COMMITMENT, BIRTH, SPEC_AZTEC]) {
+	for (const id of [BB, SYNC, NOTE_COMMITMENT, CLAIM_SECRET, SPEC_AZTEC]) {
 		expect(barretenbergLeaks(chunks({ entry: [id] }))).toEqual([`index.js holds ${id}`])
 		expect(barretenbergLeaks(chunks({ shared: [`\0${id}`] }))).toEqual([`shared.js holds \0${id}`])
 	}

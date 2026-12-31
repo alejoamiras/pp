@@ -16,7 +16,6 @@
 		"./aztec/hub-address": "./src/aztec/hub-address.ts",
 		"./aztec/hub-token-address": "./src/aztec/hub-token-address.ts",
 		"./claim-secret": "./src/claim-secret.ts",
-		"./birth": "./src/birth.ts",
 		"./note-commitment": "./src/note-commitment.ts",
 		"./cosign": "./src/cosign.ts",
 		"./encode": "./src/encode.ts",

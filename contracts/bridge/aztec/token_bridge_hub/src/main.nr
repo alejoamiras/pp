@@ -46,7 +46,7 @@ pub contract TokenBridgeHub {
         label: Field,
     }
 
-    // The payee and amount of an `exit_content_v1` exit (`exit_public` or `exit_private`), and the
+    // The payee and amount of an `exit_content_v1` exit (`exit_private` or `exit_private_pair`), and the
     // token whose portal receives it, so the exit settles on Ethereum from chain data alone.
     #[event]
     pub struct PublicExitTicket {
@@ -202,23 +202,10 @@ pub contract TokenBridgeHub {
         self.emit(RagequitTicket { token, payee, amount, label });
     }
 
-    // ── Public exit ────────────────────────────────────────────────────────────────────────
-
-    // The hub's refusals come before the burn, so a refused exit names its own cause, not the token's.
-    #[external("public")]
-    fn exit_public(token: AztecAddress, payee: EthAddress, amount: u128) {
-        let portal = self.storage.portal_of.at(token).read();
-        assert_payee_not_portal(payee, portal);
-        let content = exit_content_v1(payee, amount);
-        self.call(LabelledToken::at(token).burn_public_for_exit(self.msg_sender(), amount));
-        self.context.message_portal(portal, content);
-        self.emit(PublicExitTicket { token, payee, amount });
-    }
-
     // ── Private exit ───────────────────────────────────────────────────────────────────────
 
-    // The screened exit without a public balance: the token's checked burn applies `unshield`'s
-    // registry rules, and the public steps run as the token and this hub, so none names the holder.
+    // The screened exit: the token's checked burn proves the label against a live root of the registry,
+    // and the public steps run as the token and this hub, so none names the holder.
     // The hub's input checks come before the burn. The registry checks fail the whole proof, or, at
     // inclusion, revert the burn, the message and the ticket, which share one revert phase.
     #[external("private")]

@@ -20,25 +20,6 @@ import { type LinkCore, linkHashV1, linkPreimageV1 } from "../src/aztec/link"
 import { registerSecretHash, registerSignerContent, registerSignerLeaf, registerSignerPreimage } from "../src/aztec/register-signer"
 import { VALIDITY_V1, type ValidityBodyV1, validityDigestV1, validityPreimageV1 } from "../src/aztec/validity"
 import {
-	birthId,
-	birthLabel,
-	birthNullifier,
-	requestCompletion,
-	requestEphemeralNullifier,
-	requestKeyHash,
-	requestLabel,
-	requestNullifier,
-	requestSealedValidity,
-	requestSecret,
-	requestValidity,
-	siloedBirthNullifier,
-	siloedRequestCompletion,
-	siloedRequestEphemeralNullifier,
-	siloedRequestNullifier,
-	siloedRequestSealedValidity,
-	siloedRequestValidity,
-} from "../src/birth"
-import {
 	completedNoteHash,
 	messageNullifier,
 	noteCompletionLogTag,
@@ -313,120 +294,6 @@ async function claimSecretHash(fresh: string) {
 			return { salt: h32(salt), recipient: h32(recipient), secret: h32(secret), secretHash: h32(secretHash) }
 		}),
 	)
-}
-
-async function birth(fresh: string) {
-	const b = seeded("birth.base", 0, fresh)
-	const base = { token: b.field(), owner: b.field(), amount: b.amount(), birthSecret: b.nonZeroField() }
-	const edges = [
-		{ ...base, amount: 1n },
-		{ ...base, amount: U128_MAX },
-		{ ...base, birthSecret: 1n },
-		{ ...base, birthSecret: P - 1n },
-	]
-	const more = range(8).map((i) => {
-		const s = seeded("birth", i, fresh)
-		return { token: s.field(), owner: s.field(), amount: s.amount(), birthSecret: s.nonZeroField() }
-	})
-	return Promise.all(
-		[...edges, ...more].map(async (c) => {
-			const token = AztecAddress.fromBigIntUnsafe(c.token)
-			const owner = AztecAddress.fromBigIntUnsafe(c.owner)
-			const label = birthLabel({ token, owner, amount: c.amount, birthSecret: c.birthSecret })
-			const nullifier = birthNullifier({ owner, birthSecret: c.birthSecret })
-			const siloed = await siloedBirthNullifier({ token, owner, birthSecret: c.birthSecret })
-			const id = birthId({ label, birthSecret: c.birthSecret })
-			const inputs = { token: h32(c.token), owner: h32(c.owner), amount: h32(c.amount), birthSecret: h32(c.birthSecret) }
-			return { ...inputs, label: h32(label), nullifier: h32(nullifier), siloedNullifier: h32(siloed), birthId: h32(id) }
-		}),
-	)
-}
-
-type RequestInputs = { token: bigint; birthSecret: bigint; key: bigint; commitment: bigint; intake: bigint }
-
-async function requestRow(c: RequestInputs) {
-	const [token, intake] = [AztecAddress.fromBigIntUnsafe(c.token), AztecAddress.fromBigIntUnsafe(c.intake)]
-	const keyHash = requestKeyHash({ key: c.key })
-	const at = { token, commitment: c.commitment }
-	const inputs = {
-		token: h32(c.token),
-		birthSecret: h32(c.birthSecret),
-		key: h32(c.key),
-		commitment: h32(c.commitment),
-		intake: h32(c.intake),
-	}
-	return {
-		...inputs,
-		label: h32(requestLabel({ token, birthSecret: c.birthSecret })),
-		nullifier: h32(requestNullifier({ birthSecret: c.birthSecret })),
-		siloedNullifier: h32(await siloedRequestNullifier({ token, birthSecret: c.birthSecret })),
-		keyHash: h32(keyHash),
-		validity: h32(requestValidity({ commitment: c.commitment, keyHash, intake })),
-		siloedValidity: h32(await siloedRequestValidity({ ...at, keyHash, intake })),
-		completion: h32(requestCompletion({ commitment: c.commitment })),
-		siloedCompletion: h32(await siloedRequestCompletion(at)),
-	}
-}
-
-async function request(fresh: string) {
-	const draw = (s: ReturnType<typeof seeded>): RequestInputs => ({
-		token: s.field(),
-		birthSecret: s.nonZeroField(),
-		key: s.nonZeroField(),
-		commitment: s.field(),
-		intake: s.field(),
-	})
-	const base = draw(seeded("request.base", 0, fresh))
-	const edges = [
-		{ ...base, birthSecret: 1n },
-		{ ...base, birthSecret: P - 1n },
-		{ ...base, key: 1n },
-		{ ...base, key: P - 1n },
-	]
-	const more = range(8).map((i) => draw(seeded("request", i, fresh)))
-	return Promise.all([...edges, ...more].map(requestRow))
-}
-
-type SealedInputs = { token: bigint; shared: bigint; key: bigint; commitment: bigint; intake: bigint; ephX: bigint }
-
-async function sealedRequestRow(c: SealedInputs) {
-	const [token, intake] = [AztecAddress.fromBigIntUnsafe(c.token), AztecAddress.fromBigIntUnsafe(c.intake)]
-	const keyHash = requestKeyHash({ key: c.key })
-	const secret = requestSecret({ shared: c.shared })
-	const validity = { commitment: c.commitment, keyHash, intake, ephX: c.ephX }
-	const inputs = {
-		token: h32(c.token),
-		shared: h32(c.shared),
-		key: h32(c.key),
-		commitment: h32(c.commitment),
-		intake: h32(c.intake),
-		ephX: h32(c.ephX),
-	}
-	return {
-		...inputs,
-		secret: h32(secret),
-		label: h32(requestLabel({ token, birthSecret: secret })),
-		keyHash: h32(keyHash),
-		validity: h32(requestSealedValidity(validity)),
-		siloedValidity: h32(await siloedRequestSealedValidity({ token, ...validity })),
-		ephemeral: h32(requestEphemeralNullifier({ ephX: c.ephX })),
-		siloedEphemeral: h32(await siloedRequestEphemeralNullifier({ token, ephX: c.ephX })),
-	}
-}
-
-async function sealedRequest(fresh: string) {
-	const draw = (s: ReturnType<typeof seeded>): SealedInputs => ({
-		token: s.field(),
-		shared: s.field(),
-		key: s.nonZeroField(),
-		commitment: s.field(),
-		intake: s.field(),
-		ephX: s.field(),
-	})
-	const base = draw(seeded("sealedRequest.base", 0, fresh))
-	const edges = (["shared", "ephX"] as const).flatMap((k) => [0n, 1n, P - 1n].map((v) => ({ ...base, [k]: v })))
-	const more = range(8).map((i) => draw(seeded("sealedRequest", i, fresh)))
-	return Promise.all([...edges, ...more].map(sealedRequestRow))
 }
 
 type NoteInputs = { owner: bigint; label: bigint; randomness: bigint }
@@ -1045,9 +912,6 @@ async function buildSections(fresh: string) {
 		claimKey: await claimKey(fresh),
 		claimSalt: claimSalt(fresh),
 		claimSecretHash: await claimSecretHash(fresh),
-		birth: await birth(fresh),
-		request: await request(fresh),
-		sealedRequest: await sealedRequest(fresh),
 		noteCommitment: await noteCommitment(fresh),
 		noteHash: await noteHash(fresh),
 		messageNullifier: await messageNullifierCases(fresh),

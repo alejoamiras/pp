@@ -139,93 +139,6 @@ const SECTION_TESTS: Record<string, (s: Sections) => string> = {
 				'        assert(compute_secret_hash([secret]) == secret_hash, f"claimSecretHash[{i}]");',
 			].join("\n"),
 		),
-	birth: (s) =>
-		sectionTest(
-			"birth",
-			"(Field, Field, u128, Field, Field, Field, Field, Field)",
-			s.birth.map((c) =>
-				tuple([c.token, c.owner, c.amount, c.birthSecret, c.label, c.nullifier, c.siloedNullifier, c.birthId].map(n)),
-			),
-			[
-				"        let (token, owner, amount, secret, label, nullifier, siloed, id) = cases[i];",
-				"        let (token, owner) = (AztecAddress::from_field(token), AztecAddress::from_field(owner));",
-				'        assert(birth_label(token, owner, amount, secret) == label, f"birth[{i}]");',
-				'        assert(birth_nullifier(owner, secret) == nullifier, f"birth[{i}]");',
-				'        assert(compute_siloed_nullifier(token, nullifier) == siloed, f"birth[{i}]");',
-				'        assert(birth_id(label, secret) == id, f"birth[{i}]");',
-			].join("\n"),
-		),
-	request: (s) =>
-		sectionTest(
-			"request",
-			"(Field, Field, Field, Field, Field, Field, Field, Field, Field, Field, Field, Field, Field)",
-			s.request.map((c) =>
-				tuple(
-					[
-						c.token,
-						c.birthSecret,
-						c.key,
-						c.commitment,
-						c.intake,
-						c.label,
-						c.nullifier,
-						c.siloedNullifier,
-						c.keyHash,
-						c.validity,
-						c.siloedValidity,
-						c.completion,
-						c.siloedCompletion,
-					].map(n),
-				),
-			),
-			[
-				"        let (token, secret, key, commitment, intake, label, nullifier, siloed, key_hash, validity, siloed_validity, completion, siloed_completion) = cases[i];",
-				"        let (token, intake) = (AztecAddress::from_field(token), AztecAddress::from_field(intake));",
-				'        assert(request_label(token, secret) == label, f"request[{i}]");',
-				'        assert(request_nullifier(secret) == nullifier, f"request[{i}]");',
-				'        assert(compute_siloed_nullifier(token, nullifier) == siloed, f"request[{i}]");',
-				'        assert(request_key_hash(key) == key_hash, f"request[{i}]");',
-				'        assert(request_validity(commitment, key_hash, intake) == validity, f"request[{i}]");',
-				'        assert(compute_siloed_nullifier(token, validity) == siloed_validity, f"request[{i}]");',
-				'        assert(request_completion(commitment) == completion, f"request[{i}]");',
-				'        assert(compute_siloed_nullifier(token, completion) == siloed_completion, f"request[{i}]");',
-			].join("\n"),
-		),
-	sealedRequest: (s) =>
-		sectionTest(
-			"sealed_request",
-			"(Field, Field, Field, Field, Field, Field, Field, Field, Field, Field, Field, Field, Field)",
-			s.sealedRequest.map((c) =>
-				tuple(
-					[
-						c.token,
-						c.shared,
-						c.key,
-						c.commitment,
-						c.intake,
-						c.ephX,
-						c.secret,
-						c.label,
-						c.keyHash,
-						c.validity,
-						c.siloedValidity,
-						c.ephemeral,
-						c.siloedEphemeral,
-					].map(n),
-				),
-			),
-			[
-				"        let (token, shared, key, commitment, intake, eph_x, secret, label, key_hash, validity, siloed_validity, ephemeral, siloed_ephemeral) = cases[i];",
-				"        let (token, intake) = (AztecAddress::from_field(token), AztecAddress::from_field(intake));",
-				'        assert(request_secret(shared) == secret, f"sealedRequest[{i}]");',
-				'        assert(request_label(token, secret) == label, f"sealedRequest[{i}]");',
-				'        assert(request_key_hash(key) == key_hash, f"sealedRequest[{i}]");',
-				'        assert(request_sealed_validity(commitment, key_hash, intake, eph_x) == validity, f"sealedRequest[{i}]");',
-				'        assert(compute_siloed_nullifier(token, validity) == siloed_validity, f"sealedRequest[{i}]");',
-				'        assert(request_ephemeral_nullifier(eph_x) == ephemeral, f"sealedRequest[{i}]");',
-				'        assert(compute_siloed_nullifier(token, ephemeral) == siloed_ephemeral, f"sealedRequest[{i}]");',
-			].join("\n"),
-		),
 	noteCommitment: (s) =>
 		sectionTest(
 			"note_commitment",
@@ -597,10 +510,7 @@ use bridge_message::{
 use claim_secret_lib::derive_claim_secret;
 use pp_hash::{assert_lean_imt_member, hash_1, hash_2, LabelPath, lean_imt_root};
 use pp_hash::link::link_hash_v1;
-use pp_hash::birth::{
-    birth_id, birth_label, birth_nullifier, note_commitment, request_completion, request_ephemeral_nullifier,
-    request_key_hash, request_label, request_nullifier, request_sealed_validity, request_secret, request_validity,
-};
+use pp_hash::note::note_commitment;
 use pp_hash::validity::{
     ChainView, decode_validity_payload, DiscoveryLink, output_refusal, register_signer_content, register_signer_leaf,
     signature_verifies, validity_digest_v1, validity_payload_from_logs,
@@ -656,9 +566,6 @@ export function renderNoir(s: Sections): string {
 		"leanImt",
 		"combinedRoot",
 		"claimSecretHash",
-		"birth",
-		"request",
-		"sealedRequest",
 		"noteCommitment",
 		"noteHash",
 		"messageNullifier",

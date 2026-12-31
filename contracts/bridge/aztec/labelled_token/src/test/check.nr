@@ -9,7 +9,7 @@ use crate::test::{
 };
 use asp_registry::{AspRootRegistry, label_check::LabelPath};
 use aztec::protocol::address::AztecAddress;
-use pp_hash::hash_2;
+use pp_hash::{hash_1, hash_2, MAX_DEPTH};
 
 #[test]
 unconstrained fn check_accepts_depths_1_and_19_and_promoted_leaf() {
@@ -28,6 +28,14 @@ unconstrained fn check_accepts_depths_1_and_19_and_promoted_leaf() {
         s.env.mine_block_at(at + 1);
         transfer(s, s.user, s.admin, 10, label, path);
     }
+}
+
+// The check runs before any note is selected: a holder of no notes is refused by the check, not by its balance.
+#[test(should_fail_with = "NotMember")]
+unconstrained fn check_failure_before_note_selection() {
+    let s = setup();
+    post_now(s, SOLO_ROOT, BIRTH_ROOT);
+    transfer(s, s.user, s.admin, 20, L, POOL_PATHS[0]);
 }
 
 #[test(should_fail_with = "NotMember")]
@@ -138,4 +146,29 @@ unconstrained fn check_accepts_label_in_either_subtree() {
     post_now(s, POOL_ROOT, BIRTH_ROOT);
     transfer(s, s.user, s.admin, 20, L, POOL_PATHS[0]);
     transfer(s, s.user, s.admin, 20, L, BIRTH_PATHS[1]);
+}
+
+/// `L` as a one-label birth list's root: a depth-1 path on the birth side, with the pool root as its sibling.
+fn birth_solo() -> (Field, LabelPath) {
+    let mut siblings = [0; MAX_DEPTH];
+    siblings[0] = POOL_ROOT;
+    (hash_1([L]), LabelPath { index: 1, depth: 1, siblings })
+}
+
+// The same depth-1 birth-side path passes once `L` is the birth list, and an empty list's zero root never admits it.
+#[test]
+unconstrained fn check_accepts_one_label_birth_list() {
+    let s = setup();
+    mint(s, s.user, 50, L);
+    let (root, path) = birth_solo();
+    post_now(s, POOL_ROOT, root);
+    transfer(s, s.user, s.admin, 20, L, path);
+}
+
+#[test(should_fail_with = "NotMember")]
+unconstrained fn check_failure_empty_birth_list() {
+    let s = setup();
+    mint(s, s.user, 50, L);
+    post_now(s, POOL_ROOT, 0);
+    transfer(s, s.user, s.admin, 20, L, birth_solo().1);
 }
