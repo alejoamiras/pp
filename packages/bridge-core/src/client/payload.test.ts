@@ -3,7 +3,7 @@ import { FunctionType } from "@aztec-labs/stdlib/abi"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { describe, expect, it } from "vitest"
 import { tokenBridgeHubArtifact } from "../artifacts"
-import { callPayload } from "./payload"
+import { callPayload, preflightPayload } from "./payload"
 
 const HUB = AztecAddress.fromBigIntUnsafe(1n)
 const TOKEN = AztecAddress.fromBigIntUnsafe(7n)
@@ -26,5 +26,14 @@ describe("callPayload", () => {
 
 	it("refuses a name the artifact does not have", async () => {
 		await expect(callPayload(tokenBridgeHubArtifact, HUB, "exit_everything", [])).rejects.toThrow("Unknown function exit_everything")
+	})
+})
+
+describe("preflightPayload", () => {
+	it("is the one simulation a page may ask: the sponsor's call alone, from no account's code", async () => {
+		const p = await preflightPayload()
+		expect(p.calls.map((c) => c.name)).toEqual(["sponsor_unconditionally"])
+		expect([p.authWitnesses, p.capsules, p.extraHashedArgs]).toEqual([[], [], []])
+		expect(p.feePayer).toEqual(p.calls[0]!.to)
 	})
 })

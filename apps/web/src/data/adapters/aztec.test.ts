@@ -1,7 +1,7 @@
 import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Contract } from "@aztec-labs/aztec.js/contracts"
 import { Fr } from "@aztec-labs/aztec.js/fields"
-import { ExecutionPayload, Tx } from "@aztec-labs/aztec.js/tx"
+import { ExecutionPayload, Tx, type TxHash } from "@aztec-labs/aztec.js/tx"
 import { getFeeJuiceBalance } from "@aztec-labs/aztec.js/utils"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
@@ -162,6 +162,20 @@ describe("the Aztec adapter", () => {
 		// Wording is no proof past the handoff.
 		r.wallet.sendTx.mockRejectedValueOnce(new Error("User rejected the request"))
 		await expect(send()).resolves.toEqual({ status: "unconfirmed" })
+	})
+
+	// Fails if a send with a wallet call of its own still goes out through `sendTx`, waits on another hash than that call's,
+	// or reads a `NothingSent` the call throws past the handoff as a send that may be out.
+	test("sends through `submit` in place of sendTx, and lets a NothingSent it throws pass as it is", async () => {
+		const r = rig()
+		const send = (submit: (w: Wallet) => Promise<TxHash>) =>
+			sendThroughWallet(r.d, { epoch: 3, from: ME, payload: CLAIM, contracts: ["hub", "token"], handoff: () => {}, submit })
+		const submit = vi.fn(async (_w: Wallet) => ({ toString: () => at("dd") }) as unknown as TxHash)
+		await expect(send(submit)).resolves.toMatchObject({ txHash: at("dd"), status: "success" })
+		expect(submit.mock.calls).toEqual([[r.held.wallet]])
+		const refused = new NothingSent(new BridgeFailure("SPEND_SEAL_MISSING"))
+		await expect(send(() => Promise.reject(refused))).rejects.toBe(refused)
+		expect(r.wallet.sendTx).not.toHaveBeenCalled()
 	})
 
 	test("reads a checked spend's failed label check past the handoff as nothing sent only in a tested wallet's measured shape", async () => {

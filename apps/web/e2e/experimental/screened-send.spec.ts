@@ -3,10 +3,11 @@
  * the bridge claims two bridged notes of two labels with an S1, and the panel's Send pays the file's other account more
  * than either label holds, from both labels in one transaction. The page reads the ASP's signed record from the bot in
  * the background under its CSP and CORS, never at Send; the send takes the last record read, the wallet builds and
- * seals the labels' `transfer_private_labels` under it, the stack's enclave signer signs it through the front, and the
- * page sends the wallet's payload with the S1; the other account's tab then reads both parts, which its wallet's
- * discovery under the checked hub stores only under that S1. The mined transaction carries the enclave's screened S1, and the kit's wallet refuses the
- * same payload a second time. The panel's Withdraw to Ethereum then sends what the send left to a fresh payee in one
+ * seals the labels' `transfer_private_labels` under it, the page relays the sealed request to the stack's enclave
+ * signer through the front and its sealed answer back to the wallet, which opens it, checks the S1 and sends the spend
+ * once (`sendSealedSpend`); the other account's tab then reads both parts, which its wallet's discovery under the
+ * checked hub stores only under that S1. The mined transaction carries the enclave's screened S1, and the same handle
+ * again answers the same transaction with nothing more sent. The panel's Withdraw to Ethereum then sends what the send left to a fresh payee in one
  * `exit_private`, which the wallet seals from the page's `screened-exit` intent as it sealed the send; the mined exit
  * carries the enclave's screened S1 for its one message, and the payee holds one ticket for it. First, a record with
  * one signature digit changed, served to the page's background read, stops the send with no seal, consent or send in
@@ -210,6 +211,7 @@ test("sends from two bridged labels in one transaction to the other account unde
 	const asked = async () => ({
 		seals: await walletCalls(frame, "sealSpendRequest"),
 		consents: (await inWallet(frame, "consents")).length,
+		sealedSends: await walletCalls(frame, "sendSealedSpend"),
 		sent: (await submitted(frame)).length,
 	})
 	const claimedOnly = await asked()
@@ -249,6 +251,7 @@ test("sends from two bridged labels in one transaction to the other account unde
 	expect(await asked(), "the wallet built, approved and sent the transfer once").toEqual({
 		seals: claimedOnly.seals + 1,
 		consents: claimedOnly.consents + 1,
+		sealedSends: claimedOnly.sealedSends + 1,
 		sent: claimedOnly.sent + 1,
 	})
 	// The one consent is for both labels' parts, ascending, to the recipient: the multi-label intent.
@@ -263,15 +266,15 @@ test("sends from two bridged labels in one transaction to the other account unde
 	const s1 = await s1Of(s, (await submitted(frame)).at(-1)?.hash ?? "")
 	expect([s1.kind, s1.exitMessageHashes]).toEqual(["screened", []])
 	expect(s1Signer(s1)?.address).toBe(enclave)
-	// The kit's wallet, not the page, refuses the same payload and S1 again before they reach the node: this drives its
-	// test-only `sendAgain`, so it holds whatever the page does. The page's one send is the count above.
-	const once = { sent: (await submitted(frame)).length, sendTx: await walletCalls(frame, "sendTx") }
-	expect(await inWallet(frame, "sendAgain")).toContain("SPEND_SEND_REFUSED")
-	expect({ sent: (await submitted(frame)).length, sendTx: await walletCalls(frame, "sendTx") }).toEqual({
+	// The kit's wallet answers the same handle and answer again with the transaction it sent, and sends nothing more: this
+	// drives its test-only `sendAgain`, so it holds whatever the page does. The page's one send is the count above.
+	const once = { sent: (await submitted(frame)).length, sealedSends: await walletCalls(frame, "sendSealedSpend") }
+	expect(await inWallet(frame, "sendAgain")).toEqual({ txHash: (await submitted(frame)).at(-1)?.hash })
+	expect({ sent: (await submitted(frame)).length, sealedSends: await walletCalls(frame, "sendSealedSpend") }).toEqual({
 		...once,
-		sendTx: once.sendTx + 1,
+		sealedSends: once.sealedSends + 1,
 	})
-	step("consumed payload refused")
+	step("the same handle answers the same transaction")
 	await dialog.getByRole("button", { name: "Close" }).click()
 	const left = own.notes
 		.map((n) => ({ label: n.label, amount: n.value - (paid.find((p) => p.label === n.label)?.amount ?? 0n) }))
@@ -302,6 +305,7 @@ test("sends from two bridged labels in one transaction to the other account unde
 	expect(await asked(), "the wallet built, approved and sent the exit once").toEqual({
 		seals: sentOnly.seals + 1,
 		consents: sentOnly.consents + 1,
+		sealedSends: sentOnly.sealedSends + 1,
 		sent: sentOnly.sent + 1,
 	})
 	const exitConsent = (await inWallet(frame, "consents")).at(-1)

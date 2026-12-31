@@ -35,8 +35,6 @@ import {
 	claimsValidityRequest,
 	HUB_CONSTRUCTOR,
 	publishedS1,
-	publishedSpendS1,
-	type SpendS1Expectation,
 	signerInAnchor,
 	VALIDITY_ANCHOR_SLOT,
 	VALIDITY_PAYLOAD_SLOT,
@@ -628,66 +626,5 @@ describe("checkPublishedS1", () => {
 		const reader = { readContract: read } as unknown as Parameters<typeof checkPublishedS1>[0]
 		expect(await codeOf(checkPublishedS1(reader, REGISTRY, tee, s1, request))).toBe("S1_INVALID")
 		expect(read).not.toHaveBeenCalled()
-	})
-})
-
-describe("publishedSpendS1", () => {
-	const word = (v: bigint) => `0x${v.toString(16).padStart(64, "0")}` as Hex
-	const body: ValidityBodyV1 = {
-		kind: "ragequit",
-		linkHash: word(0x11n),
-		anchorBlockHash: word(0xa0n),
-		requiredNullifiers: [word(0x5100n)],
-		siloedNoteHashes: [word(0x7e00n)],
-		exitMessageHashes: [word(0xe1n), word(0xe2n)],
-	}
-	const privateKey = generatePrivateKey()
-	const tee = privateKeyToAccount(privateKey).address
-	const expected: SpendS1Expectation = {
-		kind: "ragequit",
-		tee,
-		linkHash: body.linkHash,
-		anchorHash: body.anchorBlockHash,
-		exitMessageHashes: body.exitMessageHashes,
-	}
-	const leaf = { tee, index: 41n }
-
-	it("publishes the enclave's answer to what the page asked, at the leaf checked for it", async () => {
-		const signed = await signedBody(body, privateKey)
-		const { signer: _, ...rest } = signed
-		const s1: ValidityV1 = { ...rest, signerKey: `0x${privateKeyToAccount(privateKey).publicKey.slice(4)}`, registrationLeafIndex: 41n }
-		expect(await publishedSpendS1(leaf, signed, expected)).toEqual(s1)
-		const upper = (h: Hex) => `0x${h.slice(2).toUpperCase()}` as Hex
-		const spelled = {
-			...expected,
-			tee: upper(tee),
-			linkHash: upper(body.linkHash),
-			exitMessageHashes: body.exitMessageHashes.map(upper),
-		}
-		expect(await publishedSpendS1(leaf, signed, spelled)).toEqual(s1)
-		// A screened transfer's S1 lists no exit message.
-		const transfer = await signedBody({ ...body, kind: "screened", exitMessageHashes: [] }, privateKey)
-		const asked: SpendS1Expectation = { ...expected, kind: "screened", exitMessageHashes: [] }
-		expect(await publishedSpendS1(leaf, transfer, asked)).toMatchObject({ kind: "screened", exitMessageHashes: [] })
-		await expect(publishedSpendS1(leaf, signed, { ...asked, exitMessageHashes: body.exitMessageHashes })).rejects.toThrow()
-	})
-
-	it("refuses another signer, kind, link, anchor or exits, and a leaf checked for another enclave", async () => {
-		const signed = await signedBody(body, privateKey)
-		const other = privateKeyToAccount(generatePrivateKey()).address
-		const [e1, e2] = body.exitMessageHashes as [Hex, Hex]
-		const screened = await signedBody({ ...body, kind: "screened" }, privateKey)
-		const cases: [() => Promise<unknown>, string][] = [
-			[() => publishedSpendS1(leaf, signed, { ...expected, tee: other }), "S1_INVALID"],
-			[() => publishedSpendS1(leaf, { ...signed, signer: other }, { ...expected, tee: other }), "S1_INVALID"],
-			[() => publishedSpendS1(leaf, screened, expected), "S1_INVALID"],
-			[() => publishedSpendS1(leaf, signed, { ...expected, linkHash: word(0x12n) }), "S1_INVALID"],
-			[() => publishedSpendS1(leaf, signed, { ...expected, anchorHash: word(0xa1n) }), "S1_INVALID"],
-			[() => publishedSpendS1(leaf, signed, { ...expected, exitMessageHashes: [e2, e1] }), "S1_INVALID"],
-			[() => publishedSpendS1(leaf, signed, { ...expected, exitMessageHashes: [e1] }), "S1_INVALID"],
-			[() => publishedSpendS1(leaf, signed, { ...expected, exitMessageHashes: [e1, e2, e2] }), "S1_INVALID"],
-			[() => publishedSpendS1({ tee: other, index: 41n }, signed, expected), "S1_INVALID"],
-		]
-		for (const [check, code] of cases) expect(await codeOf(check())).toBe(code)
 	})
 })

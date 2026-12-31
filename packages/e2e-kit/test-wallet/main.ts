@@ -4,7 +4,7 @@
  */
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { WalletSchema } from "@aztec-labs/aztec.js/wallet"
-import { registerWalletSchema } from "@pp/bridge-core/wallet-schema"
+import { registerWalletSchema, type SendSealedSpendResult, SPEND_SEND_SEALED } from "@pp/bridge-core/wallet-schema"
 import { walletEndpoint } from "./endpoint"
 import { APP_ID, parseProfile, type Seed } from "./profile"
 import type { TestWallet } from "./wallet"
@@ -72,10 +72,10 @@ function faultFor(method: string, args: unknown[]): Promise<never> | "swallow" |
 const parked: Array<() => void> = []
 /** How often each wallet method was asked, since this frame loaded — what "nothing was submitted" is read from. */
 const calls: Record<string, number> = {}
-/** The last `sendTx` the page asked for, through the traced wallet it asked, for `sendAgain`. */
-let lastSend: { via: TestWallet; args: unknown[] } | undefined
+/** The last send the page asked for, `sendTx` or `sendSealedSpend`, through the traced wallet it asked, for `sendAgain`. */
+let lastSend: { via: TestWallet; method: "sendTx" | typeof SPEND_SEND_SEALED; args: unknown[] } | undefined
 const keepSend = (prop: string, via: unknown, args: unknown[]) => {
-	if (prop === "sendTx") lastSend = { via: via as TestWallet, args }
+	if (prop === "sendTx" || prop === SPEND_SEND_SEALED) lastSend = { via: via as TestWallet, method: prop, args }
 }
 
 function traced(wallet: TestWallet): TestWallet {
@@ -132,7 +132,7 @@ function assertSandboxChain(chainInfo: unknown): void {
 	}
 }
 
-const { handler, sealSpendRequest } = walletEndpoint(
+const { handler, sealSpendRequest, sendSealedSpend } = walletEndpoint(
 	{
 		walletId: `test-wallet-${profile}`,
 		walletName: `Test wallet (${profile})`,
@@ -186,13 +186,18 @@ window.__ppTestWallet = {
 	},
 	consents: async () => (await boot()).consents.map((c) => ({ ...c, accounts: [...c.accounts] })),
 	sealSpendRequest,
+	sendSealedSpend,
 	sendAgain: async () => {
-		if (!lastSend) throw new Error("test wallet: no sendTx to send again")
-		const { via, args } = lastSend
-		const send = via.sendTx as (...a: unknown[]) => Promise<unknown>
-		return send(...args).then(
-			() => null,
-			(e: unknown) => (e instanceof Error ? e.message : String(e)),
-		)
+		if (!lastSend) throw new Error("test wallet: no send to send again")
+		const { via, method, args } = lastSend
+		const failed = (e: unknown) => ({ error: e instanceof Error ? e.message : String(e) })
+		if (method === SPEND_SEND_SEALED) {
+			const [handle, answer] = args as [string, string]
+			return via
+				.sendSealedSpend(handle, answer)
+				.then((r: SendSealedSpendResult) => (r.ok ? { txHash: r.txHash } : { error: r.refusal }), failed)
+		}
+		const send = via.sendTx as (...a: unknown[]) => Promise<{ txHash: { toString(): string } }>
+		return send(...args).then((r) => ({ txHash: r.txHash.toString() }), failed)
 	},
 }

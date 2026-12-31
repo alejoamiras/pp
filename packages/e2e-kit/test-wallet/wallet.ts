@@ -2,7 +2,8 @@
  * An `@aztec-labs/wallets` embedded wallet with the two things the app needs from a wallet-sdk wallet
  * and the base class does not give it: a capability grant, and — per profile — the wallet-specific
  * RPCs. The profile only DECORATES a standard wallet; every bridge transaction still runs through
- * the stock `BaseWallet` path, which is what the suite is testing the app against.
+ * the stock `BaseWallet` path, which is what the suite is testing the app against. The `full`
+ * profile also answers a page's simulations only as `page-calls.ts` allows.
  */
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import {
@@ -12,7 +13,7 @@ import {
 	type SendReturn,
 } from "@aztec-labs/aztec.js/contracts"
 import { Fr } from "@aztec-labs/aztec.js/fields"
-import type { SendOptions } from "@aztec-labs/aztec.js/wallet"
+import type { ProfileOptions, SendOptions, SimulateOptions } from "@aztec-labs/aztec.js/wallet"
 import { SPONSORED_FPC_SALT } from "@aztec-labs/constants"
 import { SponsoredFPCContract } from "@aztec-labs/noir-contracts.js/SponsoredFPC"
 import type { CompleteAddress } from "@aztec-labs/stdlib/contract"
@@ -24,12 +25,14 @@ import { labelledTokenArtifact, tokenBridgeHubArtifact } from "@pp/bridge-core/a
 import { rollupEndpointsOf } from "@pp/bridge-core/generation-bindings"
 import { type DeploymentTeePin, readTeePin } from "@pp/bridge-core/tee-pin"
 import { creationOf, simulatedEffectsOf, validityLinkOf } from "@pp/bridge-core/validity-request"
-import type { SealSpendResult } from "@pp/bridge-core/wallet-schema"
+import type { Hex } from "viem"
+import type { SealSpendResult, SendSealedSpendResult } from "@pp/bridge-core/wallet-schema"
 import { readRootRecord } from "@pp/label-paths"
 import { sealRequest } from "@pp/tee-seal"
 import { BridgeKeys } from "./bridge-keys"
 import type { ConsentRequest } from "./consent"
 import { heldNotes } from "./debug-notes"
+import { pageProfile, pageSimulation } from "./page-calls"
 import type { Seed, TestWalletIdentity, TestWalletProfile } from "./profile"
 import { type SealSpendDeps, type SpendSetup, type SpendSimulation, SpendSeals, sealSpend } from "./seal-spend"
 import { type SpendConfig, spendConfigOf } from "./spend-config"
@@ -59,6 +62,8 @@ export class TestWallet extends EmbeddedWallet {
 	private spend: SpendConfig = { manifest: null, policy: false, l1: null }
 	/** The node's URL, for the reads label-paths makes by plain JSON-RPC. */
 	private nodeUrl = ""
+	/** The SponsoredFPC the wallet knows, which pays every spend's fee. */
+	private feePayer: Hex = "0x"
 	private readonly spendSeals = new SpendSeals()
 	/** The send-time check; `null` unless the generation names a policy signer. */
 	private sends: SpendSends | null = null
@@ -79,6 +84,7 @@ export class TestWallet extends EmbeddedWallet {
 			salt: new Fr(SPONSORED_FPC_SALT),
 		})
 		await wallet.registerContract(sponsor, SponsoredFPCContract.artifact)
+		wallet.feePayer = sponsor.address.toString() as Hex
 		return wallet
 	}
 
@@ -149,6 +155,27 @@ export class TestWallet extends EmbeddedWallet {
 		return sealSpend(intent, tee, this.spendDeps(), this.spendSeals)
 	}
 
+	/** Sends the sealed spend `handle` names, once `answer` opens to its S1 (`SpendSends.sendSealed`). */
+	sendSealedSpend(handle: string, answer: string): Promise<SendSealedSpendResult> {
+		if (this.profile !== "full") throw unsupported("sendSealedSpend")
+		if (!this.sends) return Promise.resolve({ ok: false, refusal: "SPEND_SEND_REFUSED" })
+		return this.sends.sendSealed(
+			handle,
+			answer,
+			async (payload, from) => (await this.sendAsBuilt(payload, { from, wait: NO_WAIT })).txHash,
+		)
+	}
+
+	override simulateTx(payload: ExecutionPayload, opts: SimulateOptions) {
+		const simulate = () => super.simulateTx(payload, opts)
+		if (this.profile !== "full") return simulate()
+		return pageSimulation(payload, opts, async () => (await this.getAccounts()).map((a) => a.item), simulate)
+	}
+
+	override profileTx(payload: ExecutionPayload, opts: ProfileOptions) {
+		return this.profile === "full" ? pageProfile(payload, opts) : super.profileTx(payload, opts)
+	}
+
 	private spendDeps(): SealSpendDeps {
 		return {
 			setup: this.spendSetup(),
@@ -163,6 +190,7 @@ export class TestWallet extends EmbeddedWallet {
 			node: this.aztecNode,
 			seal: sealRequest,
 			now: () => Date.now(),
+			handle: () => crypto.getRandomValues(new Uint8Array(16)),
 		}
 	}
 
@@ -174,6 +202,7 @@ export class TestWallet extends EmbeddedWallet {
 		return {
 			pin: this.teePin,
 			bridge: { hub, token, portal },
+			feePayer: this.feePayer,
 			link: (rollupVersion) => validityLinkOf({ manifest, rollupVersion, reader: l1(), node: this.aztecNode }),
 			creation: (core, t0, anchor) => creationOf(this.aztecNode, l1(), core, t0, anchor),
 			rootRecord: (at) => readRootRecord({ aztecNode: this.nodeUrl, registry, at }),
@@ -216,7 +245,8 @@ export class TestWallet extends EmbeddedWallet {
 			if (!instance) throw new Error("test wallet: the node serves no instance the spend calls")
 			await this.registerContract(instance, artifact)
 		}
-		const simulation = await this.simulateTx(payload, { from })
+		// The base class's simulation: the page-facing one answers the preflight's payload alone.
+		const simulation = await super.simulateTx(payload, { from })
 		const p = simulation.publicInputs
 		return { anchor: p.constants.anchorBlockHeader, effects: simulatedEffectsOf(p), offchainEffects: simulation.offchainEffects }
 	}
@@ -262,10 +292,10 @@ export class TestWallet extends EmbeddedWallet {
 		await node.sendTx(tx)
 	}
 
-	/** On a policy generation, every send runs under the send-time check (`SpendSends`). */
+	/** On a policy generation, every send runs under the send-time check (`SpendSends`), which refuses a spend here. */
 	override sendTx<W extends InteractionWaitOptions = undefined>(payload: ExecutionPayload, opts: SendOptions<W>): Promise<SendReturn<W>> {
 		if (!this.sends) return this.sendAsBuilt(payload, opts)
-		return this.sends.send(payload, opts, () => this.sendAsBuilt(payload, opts))
+		return this.sends.send(payload, () => this.sendAsBuilt(payload, opts))
 	}
 
 	private async sendAsBuilt<W extends InteractionWaitOptions = undefined>(

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { WalletSchema } from "@aztec-labs/aztec.js/wallet"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
@@ -11,17 +12,24 @@ import { tokenBridgeHubArtifact } from "./artifacts"
 import { callPayload, sponsored } from "./client/payload"
 import { outputSeedCapsule } from "./output-seed"
 import {
+	ENCLAVE_SEALED_REFUSALS,
+	MAX_ASP_RECORD_BYTES,
 	registerWalletSchema,
+	SEALED_SEND_REFUSALS,
 	SealSpendRequestSchema,
 	SealSpendResultSchema,
+	SendSealedSpendResultSchema,
+	SendSealedSpendSchema,
 	SPEND_SEAL_REQUEST,
+	SPEND_SEND_MESSAGES,
+	SPEND_SEND_SEALED,
 	SPEND_WALLET_REFUSALS,
-	MAX_ASP_RECORD_BYTES,
 	SpendIntentV1Schema,
+	TRANSIENT_SEALED_SEND_REFUSALS,
 	WALLET_REFUSALS,
 } from "./wallet-schema"
 
-const ok = { ok: true, payload: `0x${"ab".repeat(80)}`, responseKey: `0x${"cd".repeat(16)}` }
+const ok = { ok: true, payload: `0x${"ab".repeat(80)}`, handle: `0x${"cd".repeat(16)}` }
 
 describe("wallet schema", () => {
 	it("refuses with one closed list, the wallet's own checks in order and the pin's codes in between", () => {
@@ -44,7 +52,7 @@ describe("wallet schema", () => {
 		const { wire } = await spendOk()
 		expect(SealSpendResultSchema.safeParse(wire).success).toBe(true)
 		expect(SealSpendResultSchema.parse({ ok: false, refusal: "CONSENT_DENIED" })).toEqual({ ok: false, refusal: "CONSENT_DENIED" })
-		const { payload, responseKey } = ok
+		const { payload, handle } = ok
 		const refused = [
 			{ ...wire, note: "x" },
 			{ ok: false, refusal: "CONSENT_DENIED", detail: "x" },
@@ -53,26 +61,33 @@ describe("wallet schema", () => {
 			{ ...wire, payload: payload.toUpperCase().replace("0X", "0x") },
 			{ ...wire, payload: "0x" },
 			{ ...wire, payload: `${payload}a` },
-			{ ...wire, responseKey: `0x${"cd".repeat(15)}` },
-			{ ...wire, responseKey: `0x${"cd".repeat(17)}` },
-			// What a wallet answered to the method this schema no longer has: no anchor, no transaction.
-			{ ok: true, payload, responseKey },
+			{ ...wire, handle: `0x${"cd".repeat(15)}` },
+			{ ...wire, handle: `0x${"cd".repeat(17)}` },
+			// The key that opens the enclave's answer never crosses to the page.
+			{ ...wire, responseKey: handle },
+			{ ok: true, payload, handle },
 			{ ...wire, ok: "true" },
 		]
 		for (const r of refused) expect(SealSpendResultSchema.safeParse(r).success, JSON.stringify(r).slice(0, 120)).toBe(false)
 	})
 
-	it("adds only its own method to a schema, once, and nothing when another patch holds its name", () => {
+	it("adds only its own methods to a schema, once, and nothing when another patch holds either name", () => {
 		const other = z.function({ input: z.tuple([]), output: z.void() })
 		const schema: Record<string, unknown> = { getAccounts: other }
 		registerWalletSchema(schema)
 		// Frozen: registering again writes nothing.
 		registerWalletSchema(Object.freeze(schema))
-		expect(schema).toEqual({ getAccounts: other, [SPEND_SEAL_REQUEST]: SealSpendRequestSchema })
+		expect(schema).toEqual({
+			getAccounts: other,
+			[SPEND_SEAL_REQUEST]: SealSpendRequestSchema,
+			[SPEND_SEND_SEALED]: SendSealedSpendSchema,
+		})
 		expect(schema.getAccounts).toBe(other)
-		const held: Record<string, unknown> = { [SPEND_SEAL_REQUEST]: other }
-		expect(() => registerWalletSchema(held)).toThrow(/another patch/)
-		expect(held).toEqual({ [SPEND_SEAL_REQUEST]: other })
+		for (const name of [SPEND_SEAL_REQUEST, SPEND_SEND_SEALED]) {
+			const held: Record<string, unknown> = { [name]: other }
+			expect(() => registerWalletSchema(held)).toThrow(/another patch/)
+			expect(held).toEqual({ [name]: other })
+		}
 	})
 
 	it("is one method the SDK validates on both sides once registered, and the SDK has no way to seal a page's draft", async () => {
@@ -111,6 +126,34 @@ async function spendOk() {
 	return { tx, wire: JSON.parse(jsonStringify(answer)) as Record<string, unknown> }
 }
 
+describe("sendSealedSpend", () => {
+	it("answers a transaction hash or one code: the enclave's, then the wallet's check, then the send's", () => {
+		expect(SEALED_SEND_REFUSALS).toEqual([
+			...ENCLAVE_SEALED_REFUSALS,
+			"ENCLAVE_REFUSED",
+			"RESPONSE_MALFORMED",
+			"S1_INVALID",
+			"SIGNER_UNREGISTERED",
+			"SIGNER_NOT_IN_ANCHOR",
+			"NODE_INCONSISTENT",
+			"L1_UNAVAILABLE",
+			"SPEND_UNKNOWN",
+			...SPEND_SEND_MESSAGES,
+		])
+		expect(ENCLAVE_SEALED_REFUSALS.slice(-5)).toEqual(["REQUEST_MALFORMED", "METHOD_REFUSED", "BUSY", "UNAVAILABLE", "CAP_REACHED"])
+		const txHash = word(0x7a5n)
+		expect(SendSealedSpendResultSchema.parse({ ok: true, txHash })).toEqual({ ok: true, txHash })
+		const refused = [
+			{ ok: true, txHash, offchainEffects: [] },
+			{ ok: true, txHash: txHash.toUpperCase().replace("0X", "0x") },
+			{ ok: true, txHash: word(BN254_P) },
+			{ ok: false, refusal: "BUSY", detail: "x" },
+			{ ok: false, refusal: "Simulation error: x" },
+		]
+		for (const r of refused) expect(SendSealedSpendResultSchema.safeParse(r).success, JSON.stringify(r)).toBe(false)
+	})
+})
+
 describe("sealSpendRequest", () => {
 	it("refuses with the wallet's codes, then the build's own", () => {
 		expect(SPEND_WALLET_REFUSALS).toEqual([
@@ -118,6 +161,7 @@ describe("sealSpendRequest", () => {
 			"SPEND_NOT_BUILT",
 			"SIMULATION_FAILED",
 			"SPEND_BUSY",
+			"SPEND_ENDED",
 			"ASP_RECORD_STALE",
 			"ASP_RECORD_UNFIT",
 			"ASP_RECORD_UNTRUSTED",
@@ -266,10 +310,40 @@ describe("sealSpendRequest", () => {
 			{ ...wire, anchor: { ...anchor, hash: word(BN254_P) } },
 			{ ...wire, tx: undefined },
 			{ ...wire, tx: { ...(wire.tx as object), calls: "x" } },
-			{ ...wire, responseKey: `0x${"cd".repeat(15)}` },
 			{ ok: false, refusal: "SPEND_BUSY", detail: "x" },
 			{ ok: false, refusal: "NOT_A_CODE" },
 		]
 		for (const r of refused) expect(SealSpendResultSchema.safeParse(r).success, JSON.stringify(r)).toBe(false)
+	})
+})
+
+describe("WALLET.md's refusal table", () => {
+	// Fails if a row names a code its call's list does not hold or names one twice, if a call lacks its one row for every
+	// other code, or if the rows that keep the spend are not the transient refusals.
+	it("puts each seal and sealed-send refusal in one row, and keeps the spend only for the transient ones", () => {
+		const doc = readFileSync(new URL("../WALLET.md", import.meta.url), "utf8")
+		const rows = doc
+			.split("\n")
+			.filter((l) => /^\| (seal|send) \|/.test(l))
+			.map((l) => l.split("|").map((c) => c.trim()))
+		const codes = (r: string[]) => [...(r[2] ?? "").matchAll(/`([A-Z0-9_]+)`/g)].map((m) => m[1])
+		for (const [call, list] of [
+			["seal", SPEND_WALLET_REFUSALS],
+			["send", SEALED_SEND_REFUSALS],
+		] as const) {
+			const own = rows.filter((r) => r[1] === call)
+			const named = own.flatMap(codes)
+			expect(
+				named.filter((c) => !(list as readonly string[]).includes(c ?? "")),
+				call,
+			).toEqual([])
+			expect(new Set(named).size, call).toBe(named.length)
+			expect(
+				own.filter((r) => r[2] === "every other code"),
+				call,
+			).toHaveLength(1)
+		}
+		const kept = rows.filter((r) => r[1] === "send" && r[4] === "kept").flatMap(codes)
+		expect(kept).toEqual([...TRANSIENT_SEALED_SEND_REFUSALS])
 	})
 })

@@ -224,11 +224,14 @@ describe("the real connector", () => {
 		expect(waits.oldest()).toBeNull()
 	})
 
-	test("a tracked wallet counts each sendTx until it answers, and passes every other member through bound to the wallet", async () => {
+	test("a tracked wallet counts each sendTx and sealed send until it answers, and passes every other member through bound to the wallet", async () => {
 		const waits = walletWaits({ now: () => 0 })
 		let answer = (_: unknown) => {}
 		const inner = {
 			sendTx: () => new Promise((r) => (answer = r)),
+			sendSealedSpend(handle: string) {
+				return this === inner ? new Promise((r) => (answer = r)) : Promise.reject(new Error(`unbound ${handle}`))
+			},
 			getChainInfo() {
 				return this === inner ? "bound" : "unbound"
 			},
@@ -237,11 +240,13 @@ describe("the real connector", () => {
 		const w = sendsTracked(inner as unknown as Wallet, waits) as unknown as typeof inner
 		expect([w.getChainInfo(), w.label, waits.oldest()]).toEqual(["bound", "w", null])
 		expect((w as unknown as { asWallet(): unknown }).asWallet()).toBe(w)
-		const sending = w.sendTx()
-		expect(waits.oldest()?.wallet).toBe("aztec")
-		answer({ txHash: "0x01" })
-		expect(await sending).toEqual({ txHash: "0x01" })
-		expect(waits.oldest()).toBeNull()
+		for (const sending of [() => w.sendTx(), () => w.sendSealedSpend("0x01")]) {
+			const sent = sending()
+			expect(waits.oldest()?.wallet).toBe("aztec")
+			answer({ txHash: "0x01" })
+			expect(await sent).toEqual({ txHash: "0x01" })
+			expect(waits.oldest()).toBeNull()
+		}
 	})
 
 	test("drops a superseded run and undoes only its own channel", async () => {

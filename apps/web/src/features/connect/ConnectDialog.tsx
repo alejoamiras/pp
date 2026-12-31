@@ -93,7 +93,7 @@ const SHARES =
 	"Your wallet is asked to share your account addresses and to let this page read your private balances and notes at the token."
 
 /** What the connect request lets the page do, as `stageManifest` asks for it: reads of private data included. */
-export const CONNECT_GRANT = `${SHARES} It also lets the page register the bridge and token contracts, simulate and send transactions to them, and have the deployment pay their fees.`
+export const CONNECT_GRANT = `${SHARES} It also lets the page register the bridge and token contracts, send transactions to them, have the deployment pay their fees, and simulate that payment alone, before a claim.`
 
 /** What a build that reads only asks instead: no simulated transaction, send or fee sponsor. */
 export const READ_GRANT = `${SHARES} It also lets the page register the bridge and token contracts. It asks for no send.`

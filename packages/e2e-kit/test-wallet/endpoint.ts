@@ -1,6 +1,6 @@
 /**
  * The frame's wallet endpoint. The SDK's handler answers an app's calls through `callbacks.getWallet`, and the suite's
- * control hook answers `sealSpendRequest` through that same function and the same steps, taken
+ * control hook answers `sealSpendRequest` and `sendSealedSpend` through that same function and the same steps, taken
  * with the SDK's own helpers: the method must be on `WalletSchema` and its arguments pass its parameter schema; the
  * answer, carried as the handler sends it, then passes its result schema, as the app's side of the SDK checks it.
  */
@@ -19,7 +19,7 @@ import {
 	type IframeConnectionConfig,
 	IframeConnectionHandler,
 } from "@aztec-labs/wallet-sdk/iframe/handlers"
-import { type SealSpendResult, SPEND_SEAL_REQUEST } from "@pp/bridge-core/wallet-schema"
+import { type SealSpendResult, type SendSealedSpendResult, SPEND_SEAL_REQUEST, SPEND_SEND_SEALED } from "@pp/bridge-core/wallet-schema"
 import { APP_ID } from "./profile"
 
 /** One call as an app makes it through the SDK: the handler's dispatch to `wallet`, then the app side's check of the answer. */
@@ -39,5 +39,7 @@ export function walletEndpoint(config: IframeConnectionConfig, callbacks: Iframe
 	const carried = JSON.parse(jsonStringify(chainInfo)) as ChainInfo
 	const call = async (type: string, args: unknown[]) => dispatch(await callbacks.getWallet(APP_ID, carried), type, args)
 	const sealSpendRequest = async (intent: string, tee: string) => (await call(SPEND_SEAL_REQUEST, [intent, tee])) as SealSpendResult
-	return { handler, sealSpendRequest }
+	const sendSealedSpend = async (handle: string, answer: string) =>
+		(await call(SPEND_SEND_SEALED, [handle, answer])) as SendSealedSpendResult
+	return { handler, sealSpendRequest, sendSealedSpend }
 }
