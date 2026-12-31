@@ -55,8 +55,8 @@ type LabelAmount = { label: bigint; amount: bigint }
 export type RecordNeed = { what: string; covers(x: SignedAspLists): boolean | Promise<boolean> }
 
 const snapshotOf = (x: SignedAspLists): AspSnapshot => {
-	const { sequence, poolRoot, birthRoot } = x.signed.record
-	return { sequence, poolRoot, birthRoot, poolLeaves: [...x.lists.pool], birthLeaves: [...x.lists.birth] }
+	const { sequence, poolRoot } = x.signed.record
+	return { sequence, poolRoot, poolLeaves: [...x.lists.pool] }
 }
 
 /** The record at `path`, or undefined while there is none; a file that is not a record throws. */
@@ -102,8 +102,8 @@ export async function signedAspRecord(m: AttachedStack, need: RecordNeed, timeou
 
 type Need = {
 	what: string
-	/** Whether the record's lists are the ones wanted. */
-	lists(s: AspSnapshot): boolean
+	/** Whether the record's pool list is the one wanted. */
+	list(s: AspSnapshot): boolean
 	/** Whether the registry's record at the latest block is the one wanted, given the signed record's root. */
 	registry(r: RootRecord, root: bigint): boolean
 }
@@ -116,7 +116,7 @@ function onChain(m: AttachedStack, dev: Device, trust: AspRecordTrust, n: Need):
 	return {
 		what: `${n.what}, fresh`,
 		covers: async (x) => {
-			if (!n.lists(snapshotOf(x))) return false
+			if (!n.list(snapshotOf(x))) return false
 			const head = await dev.node.getBlockData("latest")
 			if (!head) return false
 			const age = head.header.globalVariables.timestamp - x.signed.signedAt
@@ -128,23 +128,23 @@ function onChain(m: AttachedStack, dev: Device, trust: AspRecordTrust, n: Need):
 	}
 }
 
-/** A fresh record whose lists hold every one of `labels`, under a root the registry proves. */
+/** A fresh record whose pool list holds every one of `labels`, under a root the registry proves. */
 export const holdsLabels = (m: AttachedStack, dev: Device, trust: AspRecordTrust, labels: readonly bigint[]) =>
 	onChain(m, dev, trust, {
 		what: `labels ${labels.join(", ")} under a root the registry proves`,
-		lists: (s) => labels.every((l) => pathFor(s, l) !== null),
+		list: (s) => labels.every((l) => pathFor(s, l) !== null),
 		registry: provesAgainst,
 	})
 
 /**
- * A fresh record whose lists no longer hold `label`, once the registry holds its root and proves `retired` no more.
+ * A fresh record whose pool list no longer holds `label`, once the registry holds its root and proves `retired` no more.
  * Proving the new root is not enough: a list that drops a label can repeat an older one, whose root the registry may
  * still keep as its prior beside `retired`.
  */
 export const lacksLabel = (m: AttachedStack, dev: Device, trust: AspRecordTrust, label: bigint, retired: bigint) =>
 	onChain(m, dev, trust, {
 		what: `no label ${label}, posted, with root ${retired} retired`,
-		lists: (s) => pathFor(s, label) === null,
+		list: (s) => pathFor(s, label) === null,
 		registry: (r, root) => r.root === root && !provesAgainst(r, retired),
 	})
 

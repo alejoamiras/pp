@@ -52,9 +52,7 @@ export async function freshGeneration(stack: AttachedStack, t: Pick<TestContext,
 	const chain = { l1Rpc: stack.l1Rpc, aztecNode: stack.aztecNode, deployerKey: key }
 	t.signal.throwIfAborted()
 	const teeRegistry = await deployLocalTeeRegistry(chain)
-	const [poster, birthIntake] = (await Promise.all([AztecAddress.random(), AztecAddress.random()])).map(
-		(a) => a.toString().toLowerCase() as Hex,
-	) as [Hex, Hex]
+	const poster = (await AztecAddress.random()).toString().toLowerCase() as Hex
 	t.signal.throwIfAborted()
 	deploying = deployBridgeGeneration({
 		...chain,
@@ -63,7 +61,7 @@ export async function freshGeneration(stack: AttachedStack, t: Pick<TestContext,
 		factoryBytecode: builtFactoryBytecode(),
 		teeRegistry,
 		hubTee: "checked",
-		registry: { poster, birthIntake, ...LOCAL_ASP },
+		registry: { poster, ...LOCAL_ASP },
 		dataDir: dir.path,
 	})
 	const u = await deploying

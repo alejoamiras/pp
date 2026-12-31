@@ -1,37 +1,32 @@
 import {
 	aspLeaf,
-	BIRTH_SIDE,
 	BN254_P,
 	buildLeanImt,
-	combinedPath,
-	combineRoots,
 	type LabelPath,
 	type LeanImt,
 	MAX_OBSERVATION_LAG,
 	MAX_SUBTREE_DEPTH,
-	POOL_SIDE,
-	type Side,
+	registryPath,
+	registryRoot,
 	SPEND_WINDOW,
 } from "@pp/bridge-spec"
 
-/** The leaf sets behind one registry record. Leaves are tree leaves, `hash_1(label)`, as the ASP serves them. */
-export type AspSnapshot = { sequence: bigint; poolRoot: bigint; birthRoot: bigint; poolLeaves: bigint[]; birthLeaves: bigint[] }
+/** The pool list behind one registry record. Leaves are tree leaves, `hash_1(label)`, in the ASP's order. */
+export type AspSnapshot = { sequence: bigint; poolRoot: bigint; poolLeaves: bigint[] }
 
 /**
- * The registry's `RootRecord`, field for field, then the list lengths posted with it (`get_sizes`).
- * `root` is `combineRoots(poolRoot, birthRoot)`, or 0 with nothing posted. A checked spend proves against
- * `root` or `priorRoot`, the replaced record's root while every label of it is still listed; 0 once retired.
+ * The registry's `RootRecord`, field for field, then the pool list's length posted with it (`get_sizes`).
+ * `root` is `registryRoot(poolRoot)`, or 0 with nothing posted. A checked spend proves against `root` or
+ * `priorRoot`, the replaced record's root while every label of it is still listed; 0 once retired.
  */
 export type RootRecord = {
 	sequence: bigint
 	poolRoot: bigint
-	birthRoot: bigint
 	l1Block: bigint
 	rootTime: bigint
 	root: bigint
 	priorRoot: bigint
 	poolSize: bigint
-	birthSize: bigint
 }
 
 /**
@@ -40,14 +35,12 @@ export type RootRecord = {
  */
 export type LabelState = "ACTIVE" | "ABSENT" | "STALE_ROOT"
 
-// Mirrors of `asp_registry/src/label_check.nr`, pinned to it by a test; the lag and the spend window are bridge-spec's.
+// The lag and the spend window are bridge-spec's mirrors of `asp_registry/src/label_check.nr`.
 export { MAX_OBSERVATION_LAG, SPEND_WINDOW }
-/** Seconds from its anchor block to the expiry of a shield or a request opening. */
-export const INTAKE_WINDOW = 1800n
-/** Leaves per list, the registry's `MAX_LIST_SIZE`. */
+/** Leaves in the pool list, the registry's `MAX_LIST_SIZE`. */
 export const MAX_LEAVES = 2 ** MAX_SUBTREE_DEPTH
 
-export type SnapshotErrorCode = "Malformed" | "OutOfRange" | "TooManyLeaves" | "UnsortedBirthLeaves" | "RootMismatch" | "SizeMismatch"
+export type SnapshotErrorCode = "Malformed" | "OutOfRange" | "TooManyLeaves" | "RootMismatch" | "SizeMismatch"
 
 export class SnapshotError extends Error {
 	constructor(
@@ -68,79 +61,52 @@ function checkLeaves(leaves: readonly bigint[], field: string): void {
 	}
 }
 
-/** Every check of `verifySnapshot` but the roots; builds no tree. */
+/** Every check of `verifySnapshot` but the root; builds no tree. */
 export function checkSnapshotFields(s: AspSnapshot): void {
 	if (s.sequence < 1n || s.sequence >= U64_LIMIT) throw new SnapshotError("OutOfRange", "sequence")
 	checkLeaves(s.poolLeaves, "poolLeaves")
-	checkLeaves(s.birthLeaves, "birthLeaves")
-	for (let i = 1; i < s.birthLeaves.length; i++) {
-		if ((s.birthLeaves[i - 1] as bigint) >= (s.birthLeaves[i] as bigint))
-			throw new SnapshotError("UnsortedBirthLeaves", `birthLeaves[${i}]`)
-	}
 }
 
 /**
- * Throws a `SnapshotError` unless each root is the LeanIMT root of its leaves (0 for an empty list),
- * every leaf is in [1, p), each list has at most `MAX_LEAVES`, and birth leaves are strictly ascending.
+ * Throws a `SnapshotError` unless the root is the LeanIMT root of the leaves (0 for an empty list), every leaf
+ * is in [1, p) and there are at most `MAX_LEAVES`.
  */
 export function verifySnapshot(s: AspSnapshot): void {
 	checkSnapshotFields(s)
-	if (buildLeanImt(s.poolLeaves).root !== s.poolRoot) throw new SnapshotError("RootMismatch", "poolRoot")
-	if (buildLeanImt(s.birthLeaves).root !== s.birthRoot) throw new SnapshotError("RootMismatch", "birthRoot")
+	verifiedTree(s)
 }
 
-/**
- * A root does not fix its list's length (a list collapsed into inner nodes keeps it), so each list must
- * have the record's length; both are checked, as both roots are.
- */
+/** A root does not fix its list's length (a list collapsed into inner nodes keeps it), so the list must have the record's length. */
 export function assertSizes(r: RootRecord, s: AspSnapshot): void {
 	if (BigInt(s.poolLeaves.length) !== r.poolSize) throw new SnapshotError("SizeMismatch", "poolLeaves")
-	if (BigInt(s.birthLeaves.length) !== r.birthSize) throw new SnapshotError("SizeMismatch", "birthLeaves")
 }
 
-/** One list of a snapshot, and the other list's root, which its labels' paths are joined to. */
-export type Subtree = { side: Side; leaves: readonly bigint[]; root: bigint; field: "poolRoot" | "birthRoot"; other: bigint }
-
-/** Both lists, in the order a label is looked up: birth, then pool. */
-export function subtrees(s: AspSnapshot): readonly Subtree[] {
-	return [
-		{ side: BIRTH_SIDE, leaves: s.birthLeaves, root: s.birthRoot, field: "birthRoot", other: s.poolRoot },
-		{ side: POOL_SIDE, leaves: s.poolLeaves, root: s.poolRoot, field: "poolRoot", other: s.birthRoot },
-	]
-}
-
-/** `t`'s tree, checked against its root; `null` for an empty list. Throws `SnapshotError("RootMismatch")`. */
-export function verifiedTree(t: Subtree): LeanImt | null {
-	if (t.root === 0n) {
-		if (t.leaves.length > 0) throw new SnapshotError("RootMismatch", t.field)
+/** `s`'s tree, checked against its root; `null` for an empty list with root 0. Throws `SnapshotError("RootMismatch")`. */
+export function verifiedTree(s: Pick<AspSnapshot, "poolRoot" | "poolLeaves">): LeanImt | null {
+	if (s.poolRoot === 0n) {
+		if (s.poolLeaves.length > 0) throw new SnapshotError("RootMismatch", "poolRoot")
 		return null
 	}
-	const tree = buildLeanImt(t.leaves)
-	if (tree.root !== t.root) throw new SnapshotError("RootMismatch", t.field)
+	const tree = buildLeanImt(s.poolLeaves)
+	if (tree.root !== s.poolRoot) throw new SnapshotError("RootMismatch", "poolRoot")
 	return tree
 }
 
 /**
- * The label's path to the registry root over both lists, or `null` when its leaf is in neither. `tree`
- * returns a list's tree checked against its root, or throws. Every list's tree is asked for before the
- * leaf is looked up, so which lists are checked never depends on the label. The leaf is found by value,
- * since a revocation shifts every later leaf.
+ * The label's path to the registry root over the pool list, or `null` when its leaf is not in it. `tree` returns the
+ * list's tree checked against its root, or throws, and is asked for before the leaf is looked up, so the check never
+ * depends on the label. The leaf is found by value, since a revocation shifts every later leaf.
  */
-export function lookupPath(s: AspSnapshot, label: bigint, tree: (t: Subtree) => LeanImt | null): LabelPath | null {
-	const leaf = aspLeaf(label)
-	const lists = subtrees(s).map((t) => ({ t, built: tree(t) }))
-	for (const { t, built } of lists) {
-		const index = t.leaves.indexOf(leaf)
-		// A list holding the leaf is not empty, so `tree` returned its tree.
-		if (index >= 0) return combinedPath((built as LeanImt).path(index), t.side, t.other)
-	}
-	return null
+export function lookupPath(s: AspSnapshot, label: bigint, tree: (s: AspSnapshot) => LeanImt | null): LabelPath | null {
+	const built = tree(s)
+	const index = s.poolLeaves.indexOf(aspLeaf(label))
+	// A list holding the leaf is not empty, so `tree` returned its tree.
+	return index < 0 ? null : registryPath((built as LeanImt).path(index))
 }
 
 /**
- * The label's path to the registry root over both lists (`lookupPath`), building both trees on every
- * call. Throws `SnapshotError("RootMismatch")` when either list does not rebuild to its root, and
- * `SpecRangeError("ZeroRoot")` for a birth label beside an empty pool list, which no record holds.
+ * The label's path to the registry root (`lookupPath`), building the tree on every call. Throws
+ * `SnapshotError("RootMismatch")` when the list does not rebuild to its root.
  */
 export function pathFor(s: AspSnapshot, label: bigint): LabelPath | null {
 	return lookupPath(s, label, verifiedTree)
@@ -156,26 +122,25 @@ export function provesAgainst(r: Pick<RootRecord, "root" | "priorRoot">, root: b
 }
 
 /**
- * Throws `SnapshotError("RootMismatch")` unless `r.root` is the root the registry stores for its lists:
- * 0 for a reset, which also clears the birth root and the prior root, else the hash of both. A path is
- * built to that hash, and a proof checks it against `r.root`, so a record that disagrees would read
- * `ACTIVE` for a path no proof accepts.
+ * Throws `SnapshotError("RootMismatch")` unless `r.root` is the root the registry stores for its pool root:
+ * 0 for a reset, which also clears the prior root, else `registryRoot(poolRoot)`. A path is built to that
+ * root, and a proof checks it against `r.root`, so a record that disagrees would read `ACTIVE` for a path no
+ * proof accepts.
  */
-export function assertRecordRoot(r: Pick<RootRecord, "root" | "poolRoot" | "birthRoot" | "priorRoot">): void {
-	if (r.poolRoot === 0n && r.birthRoot !== 0n) throw new SnapshotError("RootMismatch", "birthRoot")
+export function assertRecordRoot(r: Pick<RootRecord, "root" | "poolRoot" | "priorRoot">): void {
 	if (r.poolRoot === 0n && r.priorRoot !== 0n) throw new SnapshotError("RootMismatch", "priorRoot")
-	if (r.root !== (r.poolRoot === 0n ? 0n : combineRoots(r.poolRoot, r.birthRoot))) throw new SnapshotError("RootMismatch", "root")
+	if (r.root !== (r.poolRoot === 0n ? 0n : registryRoot(r.poolRoot))) throw new SnapshotError("RootMismatch", "root")
 }
 
 /**
  * Mirrors `check_label` against `r.root`: `r` is the record the proof's path is built for, and `STALE_ROOT`
- * means `s` holds other lists. Roots are compared, not `sequence`: a re-post of the same lists keeps every
- * path. A label in either list is `ACTIVE`. Throws `SnapshotError("SizeMismatch")` for a list whose length
- * is not the record's, `assertRecordRoot`'s `RootMismatch`, and `pathFor`'s.
+ * means `s` holds another list. Roots are compared, not `sequence`: a re-post of the same list keeps every
+ * path. Throws `SnapshotError("SizeMismatch")` for a list whose length is not the record's,
+ * `assertRecordRoot`'s `RootMismatch`, and `pathFor`'s.
  */
 export function labelState(r: RootRecord, s: AspSnapshot, label: bigint): LabelState {
 	assertRecordRoot(r)
-	if (s.poolRoot !== r.poolRoot || s.birthRoot !== r.birthRoot) return "STALE_ROOT"
+	if (s.poolRoot !== r.poolRoot) return "STALE_ROOT"
 	assertSizes(r, s)
 	if (r.root === 0n) return "ABSENT"
 	return pathFor(s, label) === null ? "ABSENT" : "ACTIVE"

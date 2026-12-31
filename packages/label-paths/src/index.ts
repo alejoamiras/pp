@@ -4,10 +4,11 @@ export { LabelPathCache } from "./cache"
 export { parseAspSnapshot, parseAspSnapshotUnverified, serializeAspSnapshot } from "./codec"
 export type { Hex, RecordSlot } from "./record"
 export {
-	BIRTH_INTAKE_SLOT,
 	checkRootRecord,
 	RECORD_LAYOUT,
+	REGISTRY_CLASS_ID,
 	RegistryAddressError,
+	RegistryClassError,
 	ROOT_RECORD_SLOT,
 	readRootRecord,
 	SIZES_SLOT,
@@ -16,7 +17,6 @@ export type { AspSnapshot, LabelState, RootRecord, SnapshotErrorCode } from "./s
 export {
 	assertRecordRoot,
 	assertSizes,
-	INTAKE_WINDOW,
 	labelState,
 	MAX_LEAVES,
 	MAX_OBSERVATION_LAG,
@@ -27,4 +27,4 @@ export {
 	verifySnapshot,
 } from "./snapshot"
 export type { LabelPath } from "@pp/bridge-spec"
-export { combineRoots } from "@pp/bridge-spec"
+export { registryRoot } from "@pp/bridge-spec"

@@ -12,13 +12,13 @@ import { lc, localAspArgs } from "./constants"
 const SANDBOX_ASP_REGISTRY_SALT = new Fr(1n)
 
 /**
- * Deploys the registry with `l2.from` as admin, poster and birth intake and `LOCAL_ASP` as its key and window, or adopts
+ * Deploys the registry with `l2.from` as admin and poster and `LOCAL_ASP` as its key and window, or adopts
  * the one a kept chain already holds at that address. The address commits to the class, salt and constructor arguments,
  * but an instance published without running its constructor sits there too: this checks neither initialization nor the
  * class-update lock, so a caller must (`deployGeneration` does, before any send).
  */
 export async function ensureSandboxAspRegistry(l2: L2Ctx): Promise<Address> {
-	const args = [l2.from, l2.from, l2.from, ...localAspArgs()]
+	const args = [l2.from, l2.from, ...localAspArgs()]
 	const salt = SANDBOX_ASP_REGISTRY_SALT
 	const instance = await getContractInstanceFromInstantiationParams(aspRootRegistryArtifact, {
 		constructorArgs: args,

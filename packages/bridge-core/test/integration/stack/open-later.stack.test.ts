@@ -87,7 +87,7 @@ describe("opening and pausing from a later process", () => {
 	it("OL1 a generation with its own guardian opens only through openDeployedEntries, refuses every wrong expectation with no write, then pauses", async () => {
 		const guardianKey = await fundedKey()
 		const guardian = privateKeyToAccount(guardianKey).address
-		const [poster, birthIntake] = (await Promise.all([AztecAddress.random(), AztecAddress.random()])).map(
+		const [poster, stranger] = (await Promise.all([AztecAddress.random(), AztecAddress.random()])).map(
 			(a) => a.toString().toLowerCase() as Hex,
 		) as [Hex, Hex]
 		const dir = scratch("ol1")
@@ -102,12 +102,12 @@ describe("opening and pausing from a later process", () => {
 				hubTee: "unchecked",
 				...(await deployer()),
 				guardian,
-				registry: { poster, birthIntake, ...LOCAL_ASP },
+				registry: { poster, ...LOCAL_ASP },
 				dataDir: dir.path,
 			})
 			await expect(openBridgeEntries(u, u.expected)).rejects.toThrow(/own guardian/)
 			const { admin } = await registryViews(u)
-			const ctx = await laterContext(u, guardian, { admin, poster, birthIntake })
+			const ctx = await laterContext(u, guardian, { admin, poster })
 			const nonce = () => l1.getTransactionCount({ address: guardian })
 			const before = await nonce()
 
@@ -136,7 +136,7 @@ describe("opening and pausing from a later process", () => {
 			await expect(openDeployedEntries(ctx, walletOf(guardianKey, 1), WAITS)).rejects.toBeInstanceOf(OpenRefusedError)
 			await expect(
 				openDeployedEntries(
-					{ ...ctx, expected: { ...ctx.expected, registryRoles: { admin, poster: birthIntake, birthIntake } } },
+					{ ...ctx, expected: { ...ctx.expected, registryRoles: { admin, poster: stranger } } },
 					walletOf(guardianKey),
 					WAITS,
 				),

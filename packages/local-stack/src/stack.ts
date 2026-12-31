@@ -371,7 +371,7 @@ function manifestOf(b: Booted, bridge: StackBridgeBlock, bot: BotHandle | undefi
 		asset: b.pool.asset,
 		aspUrl: b.pool.asp.url,
 		bridge,
-		...(bot ? { bot: { url: bot.url, poster: bot.poster, birthIntake: bot.birthIntake, aspRecordFile: ASP_RECORD_FILE } } : {}),
+		...(bot ? { bot: { url: bot.url, poster: bot.poster, aspRecordFile: ASP_RECORD_FILE } } : {}),
 	})
 }
 

@@ -68,7 +68,7 @@ export interface OpenNode {
 }
 
 export type ExpectedRollup = { l1Registry: Address; rollup: Address; inbox: Address; outbox: Address; rollupVersion: bigint }
-export type RegistryRoles = { admin: Hex; poster: Hex; birthIntake: Hex }
+export type RegistryRoles = { admin: Hex; poster: Hex }
 /** The ASP key, by address, and window a registry is deployed with. */
 export type AspTrust = { aspSigner: Address; aspWindowSec: number }
 /** The registry's constructor arguments as a deploy recorded them; one recorded before it took the ASP pair has none. */
@@ -220,7 +220,7 @@ async function checkTokens(c: OpenContext, tokenClassId: string): Promise<void> 
 }
 
 /** PublicImmutable packs its value first in a WithHash, and PublicMutable of one field holds it, so each role sits at its base slot. */
-async function readRole(c: OpenContext, name: "admin" | "poster" | "birth_intake"): Promise<string> {
+async function readRole(c: OpenContext, name: "admin" | "poster"): Promise<string> {
 	const slot = aspRootRegistryArtifact.storageLayout[name]?.slot
 	if (!slot) throw new Error(`the registry artifact declares no ${name} storage`)
 	return (await c.node.getPublicStorageAt("latest", AztecAddress.fromStringUnsafe(c.registry), slot)).toString()
@@ -259,7 +259,6 @@ async function checkRegistry(c: OpenContext, registryClassId: string): Promise<v
 	if (!roles) return
 	same("registry.admin", await readRole(c, "admin"), roles.admin)
 	same("registry.poster", await readRole(c, "poster"), roles.poster)
-	same("registry.birth_intake", await readRole(c, "birth_intake"), roles.birthIntake)
 }
 
 /**

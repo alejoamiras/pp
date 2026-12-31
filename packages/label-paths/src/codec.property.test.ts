@@ -1,14 +1,4 @@
-import {
-	aspLeaf,
-	assertLeanImtMember,
-	BIRTH_SIDE,
-	BN254_P,
-	buildLeanImt,
-	combinedPath,
-	combineRoots,
-	POOL_SIDE,
-	type Side,
-} from "@pp/bridge-spec"
+import { aspLeaf, assertLeanImtMember, BN254_P, buildLeanImt, registryRoot } from "@pp/bridge-spec"
 import * as fc from "fast-check"
 import { describe, expect, it } from "vitest"
 import { propertyParams } from "../../../vitest.base"
@@ -21,25 +11,14 @@ const field = fc.bigInt({ min: 1n, max: BN254_P - 1n })
 // Small labels repeat, so pool trees with duplicate leaves are common.
 const label = fc.oneof(field, fc.bigInt({ min: 1n, max: 3n }))
 
-const snapshotOf = (poolLabels: bigint[], birthLabels: bigint[], sequence: bigint): AspSnapshot => {
+const snapshotOf = (poolLabels: bigint[], sequence: bigint): AspSnapshot => {
 	const poolLeaves = poolLabels.map(aspLeaf)
-	const birthLeaves = [...new Set(birthLabels.map(aspLeaf))].sort((a, b) => (a < b ? -1 : 1))
-	return {
-		sequence,
-		poolRoot: buildLeanImt(poolLeaves).root,
-		birthRoot: buildLeanImt(birthLeaves).root,
-		poolLeaves,
-		birthLeaves,
-	}
+	return { sequence, poolRoot: buildLeanImt(poolLeaves).root, poolLeaves }
 }
 
 const valid = fc
-	.record({
-		pool: fc.array(label, { maxLength: 12 }),
-		birth: fc.uniqueArray(field, { maxLength: 8 }),
-		sequence: fc.bigInt({ min: 1n, max: 2n ** 64n - 1n }),
-	})
-	.map(({ pool, birth, sequence }) => ({ snap: snapshotOf(pool, birth, sequence), pool, birth }))
+	.record({ pool: fc.array(label, { maxLength: 12 }), sequence: fc.bigInt({ min: 1n, max: 2n ** 64n - 1n }) })
+	.map(({ pool, sequence }) => ({ snap: snapshotOf(pool, sequence), pool }))
 
 const wireOf = (s: AspSnapshot): Wire => JSON.parse(serializeAspSnapshot(s)) as Wire
 
@@ -64,16 +43,15 @@ const badDecimal = fc.oneof(
 	fc.constant(""),
 )
 const hostile = fc.oneof(fc.jsonValue(), badDecimal, fc.array(fc.oneof(badDecimal, fc.jsonValue()), { maxLength: 4 }))
-const KEYS = ["birthLeaves", "birthRoot", "poolLeaves", "poolRoot", "sequence"] as const
+const KEYS = ["poolLeaves", "poolRoot", "sequence"] as const
 
 const mutation = fc.oneof(
 	fc.record({ kind: fc.constant("drop" as const), key: fc.constantFrom(...KEYS) }),
 	fc.record({ kind: fc.constant("extra" as const) }),
 	fc.record({ kind: fc.constant("hostile" as const), key: fc.constantFrom(...KEYS), value: hostile }),
-	fc.record({ kind: fc.constant("root" as const), key: fc.constantFrom("poolRoot" as const, "birthRoot" as const), to: field }),
+	fc.record({ kind: fc.constant("root" as const), to: field }),
 	fc.record({ kind: fc.constant("leaf" as const), at: fc.nat(), to: field }),
 	fc.record({ kind: fc.constant("swapPool" as const), at: fc.nat() }),
-	fc.record({ kind: fc.constant("unsortBirth" as const), at: fc.nat() }),
 	fc.record({ kind: fc.constant("sequence" as const), to: fc.bigInt({ min: 0n, max: 2n ** 65n }) }),
 )
 
@@ -105,7 +83,7 @@ const APPLY: { [K in Mutation["kind"]]: (json: Wire, m: Of<K>) => boolean | null
 	},
 	extra: (json) => set(json, "extra", "1"),
 	hostile: (json, m) => (set(json, m.key, m.value) === null ? null : m.key === "sequence" && validSequence(m.value)),
-	root: (json, m) => set(json, m.key, m.to.toString()),
+	root: (json, m) => set(json, "poolRoot", m.to.toString()),
 	leaf: (json, m) => {
 		const pool = json.poolLeaves as string[]
 		if (pool.length === 0) return null
@@ -115,7 +93,6 @@ const APPLY: { [K in Mutation["kind"]]: (json: Wire, m: Of<K>) => boolean | null
 		return false
 	},
 	swapPool: (json, m) => swap(json.poolLeaves as string[], m.at),
-	unsortBirth: (json, m) => swap(json.birthLeaves as string[], m.at),
 	sequence: (json, m) => (set(json, "sequence", m.to.toString()) === null ? null : validSequence(m.to.toString())),
 }
 
@@ -171,31 +148,25 @@ describe("ASP snapshot codec properties (clients parse a server's bytes)", () =>
 		mutations.testTimeout,
 	)
 
-	const name = "pathFor finds a label in the birth list, else the pool list, at its first offset, under the root over both"
+	const name = "pathFor finds a label at its first offset, left of the pool root under a zero sibling"
 	const paths = propertyParams(import.meta.url, name, 60, 3_000)
 	it(
 		name,
 		() => {
-			const input = valid.chain((v) =>
-				fc.record({ v: fc.constant(v), probe: fc.oneof(fc.constantFrom(...v.pool, ...v.birth, 1n), field) }),
-			)
+			const input = valid.chain((v) => fc.record({ v: fc.constant(v), probe: fc.oneof(fc.constantFrom(...v.pool, 1n), field) }))
 			fc.assert(
 				fc.property(input, ({ v: { snap }, probe }) => {
-					// A registry record always has a pool list, so no record matches a snapshot without one.
-					fc.pre(snap.poolLeaves.length > 0)
 					const leaf = aspLeaf(probe)
-					const atBirth = snap.birthLeaves.indexOf(leaf)
-					const [side, leaves, offset, other] =
-						atBirth >= 0
-							? [BIRTH_SIDE, snap.birthLeaves, atBirth, snap.poolRoot]
-							: [POOL_SIDE, snap.poolLeaves, snap.poolLeaves.indexOf(leaf), snap.birthRoot]
+					const offset = snap.poolLeaves.indexOf(leaf)
 					const path = pathFor(snap, probe)
 					if (offset < 0) {
 						expect(path).toBeNull()
 						return
 					}
-					expect(path).toEqual(combinedPath(buildLeanImt(leaves).path(offset), side as Side, other))
-					assertLeanImtMember(leaf, path!, combineRoots(snap.poolRoot, snap.birthRoot))
+					// One level over the pool tree's path: index bit 0 (left) and sibling 0, already the slot past its depth.
+					const sub = buildLeanImt(snap.poolLeaves).path(offset)
+					expect(path).toEqual({ index: sub.index, depth: sub.depth + 1, siblings: sub.siblings })
+					assertLeanImtMember(leaf, path!, registryRoot(snap.poolRoot))
 				}),
 				paths.fc,
 			)

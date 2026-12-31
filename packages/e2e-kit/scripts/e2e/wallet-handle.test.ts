@@ -27,7 +27,7 @@ const BRIDGE = {
 	hub: aztec(8),
 	token: aztec(9),
 	registry: aztec(10),
-	registryArgs: { admin: aztec(18), poster: aztec(11), birthIntake: aztec(12), aspSigner: evm(19), aspWindowSec: 900 },
+	registryArgs: { admin: aztec(18), poster: aztec(11), aspSigner: evm(19), aspWindowSec: 900 },
 	teeRegistry: evm(15),
 	teeL2Recipient: aztec(17),
 }

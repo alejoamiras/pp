@@ -1,8 +1,8 @@
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
-import { aspLeaf, buildLeanImt, combinedPath, combineRoots, exitContentV1, type LabelPath, POOL_SIDE } from "@pp/bridge-spec"
-import { type AspRecordV1, aspRecordDigestV1 } from "@pp/bridge-spec/aztec/asp-record"
+import { aspLeaf, buildLeanImt, exitContentV1, type LabelPath, registryPath, registryRoot } from "@pp/bridge-spec"
+import { type AspRecordV2, aspRecordDigestV2 } from "@pp/bridge-spec/aztec/asp-record"
 import { assertLeanImtMemberOf } from "@pp/bridge-spec/lean-imt-path"
 import { type RagequitWorld, ragequitWorld } from "@pp/tee-policy/fixtures/ragequit-world"
 import { seededSigner } from "@pp/tee-policy/fixtures/synthetic"
@@ -41,25 +41,23 @@ const ASP_KEY = seededSigner("pp.fixture.asp.signer.v1")
 const CO_LABEL = 0xc01abe1n
 const PAYEE = `0x${"bb".repeat(20)}` as const
 
-/** The ASP's tree: the pool list holds the world's label among others, the birth list two labels of its own. */
+/** The ASP's tree: the pool list holds the world's label among others. */
 function aspOf(w: RagequitWorld) {
 	const label = w.request.spends[0]!.label.toBigInt()
 	const listed = [7n, label, CO_LABEL, 9n]
 	const pool = buildLeanImt(listed.map(aspLeaf))
-	const birth = buildLeanImt([11n, 12n].map(aspLeaf))
-	const record: AspRecordV1 = {
+	const record: AspRecordV2 = {
 		sequence: 3n,
 		poolRoot: pool.root,
-		birthRoot: birth.root,
 		l1Block: 100n,
 		rootTime: w.anchor.globalVariables.timestamp - 90n,
-		root: combineRoots(pool.root, birth.root),
+		root: registryRoot(pool.root),
 		priorRoot: 0n,
 	}
 	const signedAt = record.rootTime + 30n
 	const binding = { chainId: w.core.chainId, rollupVersion: w.core.rollupVersion, registry: w.registry }
-	const liveness: AspLiveness = { record, signedAt, signature: ASP_KEY.sign(aspRecordDigestV1(binding, record, signedAt)) }
-	const paths = new Map<bigint, LabelPath>(listed.map((l, i) => [l, combinedPath(pool.path(i), POOL_SIDE, birth.root)]))
+	const liveness: AspLiveness = { record, signedAt, signature: ASP_KEY.sign(aspRecordDigestV2(binding, record, signedAt)) }
+	const paths = new Map<bigint, LabelPath>(listed.map((l, i) => [l, registryPath(pool.path(i))]))
 	return { label, liveness, paths, record }
 }
 

@@ -63,7 +63,7 @@ export type DeployBridgeOptions = {
 	 * The ASP registry's operators, and the ASP key, by L1 address, and window in seconds it is deployed with; absent,
 	 * the hub and its token get the zero registry.
 	 */
-	registry?: { poster: Hex; birthIntake: Hex; aspSigner: Address; aspWindowSec: number }
+	registry?: { poster: Hex; aspSigner: Address; aspWindowSec: number }
 	/** The enclave registry every portal of the generation takes exit co-signatures from. */
 	teeRegistry: Address
 	/**
@@ -198,18 +198,17 @@ async function l2For(o: DeployBridgeOptions, wallet: Wallet, node: AztecNode): P
 }
 
 /**
- * The deployer is the registry's admin; poster and intake come from the caller (the bot's accounts). Returns the
- * constructor arguments too, which the manifest records: the registry's own views read the current roles.
+ * The deployer is the registry's admin; the poster comes from the caller (the bot's account). Returns the constructor
+ * arguments too, which the manifest records: the registry's own views read the current roles.
  */
 async function deployRegistry(l2: L2Ctx, r: NonNullable<DeployBridgeOptions["registry"]>) {
 	const args = {
 		admin: lc(l2.from.toString()),
 		poster: lc(r.poster),
-		birthIntake: lc(r.birthIntake),
 		aspSigner: lc(r.aspSigner),
 		aspWindowSec: r.aspWindowSec,
 	}
-	const roles = [args.admin, args.poster, args.birthIntake].map((a) => AztecAddress.fromStringUnsafe(a))
+	const roles = [args.admin, args.poster].map((a) => AztecAddress.fromStringUnsafe(a))
 	const encoded = [...roles, EthAddress.fromString(args.aspSigner), args.aspWindowSec]
 	const sent = await Contract.deploy(l2.wallet, aspRootRegistryArtifact, encoded).send(l2.deployOpts as never)
 	return { contract: (sent as unknown as { contract: ContractBase }).contract, args }
@@ -447,14 +446,14 @@ export async function entriesPaused(u: UnopenedBridge): Promise<boolean> {
 	return h.l1.pub.readContract({ address: u.block.factory, abi: PORTAL_FACTORY_ABI, functionName: "entriesPaused" })
 }
 
-/** The registry's admin, poster and birth intake as the deployed contract reports them. */
-export async function registryViews(u: UnopenedBridge): Promise<{ admin: Hex; poster: Hex; birthIntake: Hex }> {
+/** The registry's admin and poster as the deployed contract reports them. */
+export async function registryViews(u: UnopenedBridge): Promise<{ admin: Hex; poster: Hex }> {
 	const h = internals.get(u)
 	if (!h?.registry) throw new Error("registryViews takes a generation deployed with registry inputs")
 	const registry = h.registry
-	const read = async (name: "get_admin" | "get_poster" | "get_birth_intake") => {
+	const read = async (name: "get_admin" | "get_poster") => {
 		const r = (await registry.methods[name]().simulate({ from: h.from } as never)) as { result?: unknown }
 		return lc(String(r.result ?? r))
 	}
-	return { admin: await read("get_admin"), poster: await read("get_poster"), birthIntake: await read("get_birth_intake") }
+	return { admin: await read("get_admin"), poster: await read("get_poster") }
 }

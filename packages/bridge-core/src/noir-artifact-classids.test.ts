@@ -3,6 +3,7 @@ import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { loadContractArtifact } from "@aztec-labs/stdlib/abi"
 import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
+import { REGISTRY_CLASS_ID } from "@pp/label-paths"
 import { describe, expect, it } from "vitest"
 
 /**
@@ -49,6 +50,10 @@ describe("committed bridge Noir artifacts — class-id tripwire (6.0.0)", () => 
 			expect(cls.id.toString()).toBe(pin.classId)
 		})
 	}
+
+	it("label-paths reads the record of the pinned registry class alone", () => {
+		expect(REGISTRY_CLASS_ID).toBe(PINS.find((p) => p.name === "AspRootRegistry")?.classId)
+	})
 
 	it("every artifact self-reports aztec_version 6.0.0", () => {
 		for (const pin of PINS) {

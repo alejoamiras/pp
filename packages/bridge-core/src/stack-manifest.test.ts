@@ -44,7 +44,7 @@ const FULL: StackManifest = {
 		nameWord: aztec(13),
 		symbolWord: aztec(14),
 	},
-	bot: { url: "http://localhost:19002", poster: aztec(11), birthIntake: aztec(12) },
+	bot: { url: "http://localhost:19002", poster: aztec(11) },
 	artifacts: { baseUrl: "http://[::1]:19003/artifacts" },
 }
 
@@ -62,7 +62,7 @@ const RECORDED: StackManifest = {
 	...PINNED,
 	bridge: {
 		...(PINNED.bridge as NonNullable<StackManifest["bridge"]>),
-		registryArgs: { admin: aztec(18), poster: aztec(11), birthIntake: aztec(12), aspSigner: evm(19), aspWindowSec: 900 },
+		registryArgs: { admin: aztec(18), poster: aztec(11), aspSigner: evm(19), aspWindowSec: 900 },
 	},
 }
 
@@ -71,7 +71,7 @@ const RECORDED_BEFORE_ASP: StackManifest = {
 	...PINNED,
 	bridge: {
 		...(PINNED.bridge as NonNullable<StackManifest["bridge"]>),
-		registryArgs: { admin: aztec(18), poster: aztec(11), birthIntake: aztec(12) },
+		registryArgs: { admin: aztec(18), poster: aztec(11) },
 	},
 }
 
@@ -242,7 +242,7 @@ describe("stack manifest", () => {
 
 	it("refuses a registry record without every role, with another key, a role off the field, or half or out of range an ASP pair", () => {
 		const args = (decoded(RECORDED).bridge as { registryArgs: Record<string, unknown> }).registryArgs
-		const { birthIntake: _, ...short } = args
+		const { poster: _, ...short } = args
 		const { aspWindowSec: __, ...keyOnly } = args
 		const { aspSigner: ___, ...windowOnly } = args
 		const bad = [

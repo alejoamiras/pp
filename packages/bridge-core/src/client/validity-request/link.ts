@@ -19,11 +19,8 @@ import { isField, isLeafIndex, WORD } from "./ranges"
  * to the artifact.
  */
 export const HUB_CONSTRUCTOR = FunctionSelector.fromString("0xb79b34bd")
-/**
- * `AspRootRegistry`'s `constructor(AztecAddress, AztecAddress, AztecAddress, EthAddress, u32)`; a test pins it to the
- * artifact.
- */
-export const ASP_REGISTRY_CONSTRUCTOR = FunctionSelector.fromString("0xdfc0df0d")
+/** `AspRootRegistry`'s `constructor(AztecAddress, AztecAddress, EthAddress, u32)`; a test pins it to the artifact. */
+export const ASP_REGISTRY_CONSTRUCTOR = FunctionSelector.fromString("0xf4e5ef0a")
 
 /**
  * Every part of a validity request's link that does not depend on its anchor: `core`, and `proof` but the register
@@ -89,11 +86,11 @@ export function hubConstructorArgs(
 }
 
 /** What the registry's constructor took, as a deploy records it once the registry takes the ASP key and window. */
-export type AspRegistryArgs = { admin: string; poster: string; birthIntake: string; aspSigner: string; aspWindowSec: number }
+export type AspRegistryArgs = { admin: string; poster: string; aspSigner: string; aspWindowSec: number }
 
 /** `r` encoded as `ASP_REGISTRY_CONSTRUCTOR` takes it, which the registry's initialization hash commits to. */
 export function aspRegistryArgs(r: AspRegistryArgs): Fr[] {
-	const roles = [r.admin, r.poster, r.birthIntake].map((a) => AztecAddress.fromStringUnsafe(a).toField())
+	const roles = [r.admin, r.poster].map((a) => AztecAddress.fromStringUnsafe(a).toField())
 	return [...roles, new Fr(BigInt(r.aspSigner)), new Fr(r.aspWindowSec)]
 }
 

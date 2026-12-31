@@ -155,14 +155,7 @@ describe("the screened spends' shared builder", () => {
 
 	it("finds every label's path in one snapshot, or none when one label is unlisted", () => {
 		const pool = [3n, 0x10n, 0x20n].map(aspLeaf)
-		const birth = [11n].map(aspLeaf)
-		const s = {
-			sequence: 1n,
-			poolRoot: buildLeanImt(pool).root,
-			birthRoot: buildLeanImt(birth).root,
-			poolLeaves: pool,
-			birthLeaves: birth,
-		}
+		const s = { sequence: 1n, poolRoot: buildLeanImt(pool).root, poolLeaves: pool }
 		const found = labelPathsIn(s, [0x20n, 0x10n])
 		expect([...(found?.keys() ?? [])]).toEqual([0x20n, 0x10n])
 		expect(found?.get(0x10n)?.depth).toBeGreaterThan(0)

@@ -254,9 +254,9 @@ describe("validityLinkOf", () => {
 
 	/** A deployment whose ASP registry was deployed with `roles` by its admin, and the context that reads it. */
 	async function deployment() {
-		const [admin, poster, birthIntake] = await Promise.all([0, 1, 2].map(() => AztecAddress.random()))
+		const [admin, poster] = await Promise.all([0, 1].map(() => AztecAddress.random()))
 		const asp = { aspSigner: "0x000000000000000000000000000000000000a5a5" as Hex, aspWindowSec: 900 }
-		const roles = [admin!, poster!, birthIntake!].map((a) => a.toField())
+		const roles = [admin!, poster!].map((a) => a.toField())
 		const args = [...roles, new Fr(BigInt(asp.aspSigner)), new Fr(asp.aspWindowSec)]
 		const registry = await instance(ASP_REGISTRY_CONSTRUCTOR, args, new Fr(1n), admin)
 		const token = { ...(await instance(HUB_CONSTRUCTOR, [], new Fr(2n))), originalContractClassId: TOKEN_CLASS }
@@ -289,7 +289,7 @@ describe("validityLinkOf", () => {
 					hub: hex(hub.address),
 					token: hex(token.address),
 					registry: hex(registry.address),
-					registryArgs: { admin: hex(admin!), poster: hex(poster!), birthIntake: hex(birthIntake!), ...asp },
+					registryArgs: { admin: hex(admin!), poster: hex(poster!), ...asp },
 					...tee,
 				},
 			},
@@ -334,7 +334,7 @@ describe("validityLinkOf", () => {
 		const b = c.manifest.bridge!
 		const rotated = (await AztecAddress.random()).toString() as Hex
 		// The bot's current roles are never read: the deploy record alone links the registry.
-		const current = { ...c.manifest, bot: { url: "http://127.0.0.1:1", poster: rotated, birthIntake: rotated } }
+		const current = { ...c.manifest, bot: { url: "http://127.0.0.1:1", poster: rotated } }
 		expect((await validityLinkOf({ ...c, manifest: current })).proof.aspRegistryPreimage.constructorArgs).toEqual(args)
 		// A record that names other roles than the registry was deployed with does not derive it.
 		const misrecorded = { ...b, registryArgs: { ...b.registryArgs!, poster: rotated } }
