@@ -144,16 +144,4 @@ describe("change", () => {
 			[L2, 25n],
 		])
 	})
-
-	test("a request opening and a spend proven from the same state share a tag", async () => {
-		const { holder } = await funded()
-		const opened = await prove(holder, holder.token.methods.open_request())
-		const exit = await prove(holder, ragequit(holder, 15n))
-		for (const proven of [opened, exit]) expect((await land(base.node, proven)).executionResult).toBe(TxExecutionResult.SUCCESS)
-		expect(await sharedTags(opened, exit)).toHaveLength(1)
-		await holds(holder, [
-			[L1, 50n],
-			[L2, 25n],
-		])
-	})
 })

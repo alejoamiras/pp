@@ -54,7 +54,7 @@ export async function deployStub(d: Device): Promise<ContractInstanceWithAddress
 	return instance
 }
 
-/** With a zero `registry`, checked spends and shields fail with "registry unset". */
+/** With a zero `registry`, checked spends fail with "registry unset". */
 export async function deployStage(d: Device, registry: AztecAddress = AztecAddress.ZERO): Promise<Deployed> {
 	const stub = { instance: await deployStub(d) }
 	const word = (s: string) => wordToNoirString(toWord(utf8(s)))
@@ -88,10 +88,6 @@ export async function balance(token: Contract, owner: AztecAddress): Promise<big
 	return BigInt(resultOf<bigint>(await token.methods.balance_of_private(owner).simulate({ from: owner } as never)))
 }
 
-export async function publicBalance(token: Contract, owner: AztecAddress): Promise<bigint> {
-	return BigInt(resultOf<bigint>(await token.methods.balance_of_public(owner).simulate({ from: owner } as never)))
-}
-
 /** `(label, balance)` per label, as the first page of the view returns them. */
 export async function labels(token: Contract, owner: AztecAddress): Promise<[bigint, bigint][]> {
 	const page = resultOf<unknown>(await token.methods.private_balances_by_label(owner, 0).simulate({ from: owner } as never))
@@ -103,20 +99,5 @@ export async function labels(token: Contract, owner: AztecAddress): Promise<[big
 
 export async function values(token: Contract, owner: AztecAddress, label: bigint): Promise<bigint[]> {
 	const page = resultOf<unknown>(await token.methods.private_notes_by_label(owner, label, 0).simulate({ from: owner } as never))
-	return entries(page).map((v) => BigInt(v as bigint))
-}
-
-/** `labels` over `owner`'s public notes: shield births and paid requests. */
-export async function publicNoteLabels(token: Contract, owner: AztecAddress): Promise<[bigint, bigint][]> {
-	const page = resultOf<unknown>(await token.methods.public_note_balances_by_label(owner, 0).simulate({ from: owner } as never))
-	return entries(page).map((e) => {
-		const [label, sum] = Object.values(e as object) as [bigint, bigint]
-		return [BigInt(label), BigInt(sum)]
-	})
-}
-
-/** `values` over `owner`'s public notes. */
-export async function publicNoteValues(token: Contract, owner: AztecAddress, label: bigint): Promise<bigint[]> {
-	const page = resultOf<unknown>(await token.methods.public_notes_by_label(owner, label, 0).simulate({ from: owner } as never))
 	return entries(page).map((v) => BigInt(v as bigint))
 }

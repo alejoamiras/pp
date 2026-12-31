@@ -128,8 +128,8 @@ test("the labelled-token network suite runs as two sets of files, unbounded and 
 	expect(shards.flatMap(([, s]) => s.files).toSorted(), "a new file goes in one set").toEqual(files.toSorted())
 	expect(
 		shards.reduce((n, [, s]) => n + s.expected, 0),
-		"the 32 tests of one run of every file",
-	).toBe(32)
+		"the 17 tests of one run of every file",
+	).toBe(17)
 	for (const [name, { files, expected }] of shards) {
 		const suite = SUITES.find((s) => s.name === name)
 		expect(suite).toMatchObject({ cwd: "packages/labelled-token", command: ["bun", "run", "test:net", ...files], expected })

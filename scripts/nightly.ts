@@ -237,17 +237,10 @@ function pauseRehearsal({ name, part, expected }: { name: string; part: string; 
  * under packages/labelled-token/test/net exactly once, which nightly.test.ts checks against the directory.
  */
 export const LABELLED_TOKEN_NET_SHARDS: Record<string, { files: string[]; expected: number }> = {
-	"labelled-token-net-a": { files: ["test/net/batch.test.ts", "test/net/move.test.ts", "test/net/request.test.ts"], expected: 14 },
+	"labelled-token-net-a": { files: ["test/net/batch.test.ts", "test/net/move.test.ts"], expected: 9 },
 	"labelled-token-net-b": {
-		files: [
-			"test/net/births.test.ts",
-			"test/net/change.test.ts",
-			"test/net/hold.test.ts",
-			"test/net/phase.test.ts",
-			"test/net/recovery.test.ts",
-			"test/net/validity.test.ts",
-		],
-		expected: 18,
+		files: ["test/net/change.test.ts", "test/net/hold.test.ts", "test/net/recovery.test.ts", "test/net/validity.test.ts"],
+		expected: 8,
 	},
 }
 
@@ -519,8 +512,9 @@ export const SUITES: Suite[] = [
 		passed: rehearsedSteps("tee", "outcome"),
 		expected: 43,
 	},
-	// packages/labelled-token owns the cases: the token across three PXEs on one local network, from
-	// discovery with no registered sender to births, run here as two sets of files, each on a network of its own.
+	// packages/labelled-token owns the cases: the token across three PXEs on one local network, run here as two
+	// sets of files, each on a network of its own: batches, discovery with no registered sender and checks at anchor
+	// against inclusion (9); change tags, a held mint and burn, handshake recovery and the S1 (8).
 	// Not bounded here: its global setup boots detached groups, stops them and checks nothing is left. No listing
 	// either: `vitest list` runs that setup. Owning the network runs its idle and expiry cases, which an attached run skips.
 	...Object.entries(LABELLED_TOKEN_NET_SHARDS).map(

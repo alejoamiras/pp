@@ -2,13 +2,11 @@ import { join } from "node:path"
 import { describe, expect, test } from "vitest"
 import { callers, literal, part, sources, statements, topLevel } from "./noir-source"
 
-// A transaction that reads the registry at its anchor must land within a window of it, or an old proof
-// keeps announcing to a rotated intake or spending against a retired root: `SPEND_WINDOW` for a checked
-// spend, `INTAKE_WINDOW` for a shield. A request opening announces nothing and keeps the wallet's default
-// expiry: a code sealed to a rotated intake fails at payment, where `finish_pay_request` checks the intake.
-// One helper sets that expiry; each function that reads at the anchor is named here with how it meets the rule.
-// A screened S1 binds its transaction too: a later spend of its outputs requires it to have landed within
-// `SPEND_WINDOW` of the S1's own anchor, so `publish_validity` expires it then, from the header it proved.
+// A transaction that reads the registry at its anchor must land within `SPEND_WINDOW` of it, or an old proof keeps
+// spending against a retired root. One helper sets that expiry; each function that reads at the anchor is named here
+// with how it meets the rule. A screened S1 binds its transaction too: a later spend of its outputs requires it to
+// have landed within `SPEND_WINDOW` of the S1's own anchor, so `publish_validity` expires it then, from the header it
+// proved.
 
 const AZTEC = join(import.meta.dirname, "../../../contracts/bridge/aztec")
 const LABEL_CHECK = "asp_registry/src/label_check.nr"
@@ -40,9 +38,8 @@ describe("expiry", () => {
 		const everything = [...all.values()].join(" ")
 		expect(everything.match(/\bfn expire_at_anchor\b/g)).toHaveLength(1)
 		expect(everything.match(/\b(let( mut)?|as) expire_at_anchor\b/g)).toBeNull()
-		expect(callers(all, "expire_at_anchor")).toEqual([`${LABEL_CHECK}:live_roots`, `${TOKEN}:shield`])
+		expect(callers(all, "expire_at_anchor")).toEqual([`${LABEL_CHECK}:live_roots`])
 		expect(part(labelCheck, "live_roots", "{")).toContain("expire_at_anchor(context, SPEND_WINDOW)")
-		expect(part(token, "shield", "{")).toContain("expire_at_anchor(self.context, INTAKE_WINDOW)")
 	})
 
 	// The screened entry points, each with the debit that proves its labels: every one reaches `live_roots` and its
@@ -50,8 +47,8 @@ describe("expiry", () => {
 	// anchor must set the expiry itself, and this list fails until it says how.
 	test("is SPEND_WINDOW on every screened entry point, through its debit's label check", () => {
 		expect(labelCheck.match(/\bglobal SPEND_WINDOW\b[^;]*;/g)).toEqual(["global SPEND_WINDOW: u64 = 600;"])
-		const single = ["burn_checked_for_exit", "pay_label", "transfer_private", "unshield"]
-		const pair = ["burn_checked_pair", "transfer_private_pair", "unshield_pair"]
+		const single = ["burn_checked_for_exit", "pay_label", "transfer_private"]
+		const pair = ["burn_checked_pair", "transfer_private_pair"]
 		expect(callers(all, "_checked_debit")).toEqual(single.map((f) => `${TOKEN}:${f}`))
 		expect(callers(all, "_checked_debit_pair")).toEqual(pair.map((f) => `${TOKEN}:${f}`))
 		for (const f of single) expect(statements(token, f, "self\\.internal\\._checked_debit"), f).toBe(1)
@@ -66,7 +63,7 @@ describe("expiry", () => {
 		expect(labelCheck).toMatch(/\bfn check_labels<[^{]*\{ let root = check_label\(context, registry, labels\[0\], paths\[0\]\);/)
 	})
 
-	test("is set by every function that reads the registry at the anchor, except the request pair", () => {
+	test("is set by every function that reads the registry at the anchor", () => {
 		// Discovery reads its minter's link at the header a sync reads, unconstrained and in no transaction: no expiry binds it.
 		expect(callers(all, "get_anchor_block_header", "public_storage_historical_read", "historical_public_storage_read")).toEqual([
 			`${LABEL_CHECK}:birth_intake_at_anchor`,
@@ -79,9 +76,7 @@ describe("expiry", () => {
 		expect(callers(all, "live_roots")).toEqual([`${LABEL_CHECK}:check_label`])
 		expect(statements(labelCheck, "check_label", "live_roots")).toBe(1)
 		expect(statements(labelCheck, "live_roots", "expire_at_anchor")).toBe(1)
-		// `finish_pay_request` reverts unless the intake read here equals the registry's when it runs.
-		expect(callers(all, "birth_intake_at_anchor")).toEqual([`${TOKEN}:open_request`, `${TOKEN}:pay_request`, `${TOKEN}:shield`])
-		expect(statements(token, "shield", "expire_at_anchor")).toBe(1)
-		for (const fn of ["open_request", "pay_request"]) expect(part(token, fn, "{"), fn).not.toMatch(/\bexpire_at_anchor\b/)
+		// The intake read sets no expiry, so no deployed function may make it.
+		expect(callers(all, "birth_intake_at_anchor")).toEqual([])
 	})
 })

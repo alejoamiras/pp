@@ -83,9 +83,7 @@ describe("pay_label pin", () => {
 	test("it catches each way to break it", () => {
 		expect(violations(mutate("#[only_self] fn pay_label", "fn pay_label"))).toContain("pay_label lost #[only_self]")
 		expect(
-			violations(
-				mutate("fn transfer_public(", "fn transfer_public_x() { self.call_self.pay_label(a, b, 1, 2, p); } fn transfer_public("),
-			),
+			violations(mutate("fn emit_validity(", "fn emit_validity_x() { self.call_self.pay_label(a, b, 1, 2, p); } fn emit_validity(")),
 		).toContain("pay_label has 2 call sites, not 1")
 		expect(violations(mutate("let owner = self.msg_sender();", "let mut owner = self.msg_sender(); owner = to;"))).toHaveLength(2)
 		const unbound = "owner is not bound once, immutably, to self.msg_sender() before the call"

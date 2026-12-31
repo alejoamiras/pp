@@ -19,7 +19,7 @@ const CALLS = {
 	mint_two_with_validity: [["mint_from_bridge", "private"]],
 	ragequit: [["burn_for_exit", "private"]],
 	exit_checked: [["burn_checked_for_exit", "private"]],
-	ragequit_public: [["burn_public_for_exit", "public"]],
+	exit_checked_pair: [["burn_checked_pair", "private"]],
 } as const
 const called = new Map(Object.values(CALLS).flatMap((calls) => calls.map(([fn, kind]) => [fn, kind] as const)))
 
