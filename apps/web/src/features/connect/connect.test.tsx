@@ -616,13 +616,13 @@ describe("the shell", () => {
 		await act(async () => code.open())
 		await shown("Signature 1 of 2: your pool keys")
 		screen.getByText(
-			'Your wallet shows "Standardized Secret Derivation", the privacy pool\'s own sign-in. It opens your pool notes on every network. It sends nothing and costs no gas. Anyone with this signature can spend your pool notes, so sign it only in apps you trust with them. Its text names no site: another text would make other keys, and your notes would not open.',
+			'Anyone with this signature can spend your pool notes, so sign it only in an app you trust with them. Your wallet shows the privacy pool\'s own request, SecretDerivation, which begins "This signature is used to deterministically derive application-specific secrets". Scroll it to its end before you confirm. It names no site and no contract, so your wallet may show an address of zeros. It opens your pool notes on every network. It sends nothing and costs no gas. Another text would make other keys, and your notes would not open.',
 		)
 		expect(signTypedData).toHaveBeenCalledOnce()
 		await act(async () => answer(FAKE_SIGNATURE))
 		await shown("Signature 2 of 2: your bridge keys")
 		screen.getByText(
-			/^Your wallet shows "Label bridge" on the local chain \(31337\), for the contract 0x[0-9a-fA-F]{40}\. It opens the keys that find, track and claim your bridges through that contract\. It sends nothing, costs no gas and cannot move your pool notes\. Anyone with this signature can test whether an Aztec account received your bridges, so do not sign it on another site\.$/,
+			/^Anyone with this signature can test whether an Aztec account received your bridges, so do not sign it on another site\. Your wallet shows a request named BridgeKeys, which begins "Derive your Label bridge keys"\. Scroll it to its end before you confirm, and check that it is for the local chain \(31337\) and the contract 0x[0-9a-fA-F]{40}; your wallet may show only the contract's first and last characters\. It opens the keys that find, track and claim your bridges through that contract\. It sends nothing, costs no gas and cannot move your pool notes\.$/,
 		)
 		expect(signTypedData).toHaveBeenCalledTimes(2)
 		await act(async () => answer(FAKE_SIGNATURE))
@@ -676,7 +676,7 @@ describe("the shell", () => {
 		const claims = signingSteps(d)["signing-bridge"].body
 		const reads = signingSteps({ ...d, noExitCosigner: true })["signing-bridge"].body
 		expect(claims).toContain(
-			'"Label bridge" on Sepolia, for the contract 0x00000000000000000000000000000000000000a1. It opens the keys that find, track and claim your bridges',
+			"for Sepolia and the contract 0x00000000000000000000000000000000000000a1; your wallet may show only the contract's first and last characters. It opens the keys that find, track and claim your bridges",
 		)
 		expect(reads).toBe(claims.replace("find, track and claim", "find and track"))
 	})
