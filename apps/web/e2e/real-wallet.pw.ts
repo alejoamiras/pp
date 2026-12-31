@@ -2,8 +2,9 @@
  * The pinned release of the real wallet, driven through its own windows behind the browser-level
  * fence (run with `bun run --cwd packages/e2e-kit test:real-wallet`). Serial: each test builds on
  * the state the previous one left. The wallet holds two accounts and grants both; every flow runs
- * from the first, and "pays the other account" pays the second. Payer: anvil's seeded accounts on L1,
- * the SponsoredFPC on Aztec; the wallet's accounts never hold Fee Juice.
+ * from the first, and "pays the other account" pays the second, first from the label's row, then
+ * the rest from the panel. Payer: anvil's seeded accounts on L1, the SponsoredFPC on Aztec; the
+ * wallet's accounts never hold Fee Juice.
  */
 import type { Page } from "@playwright/test"
 import { createBridgeClient, type KeyValueStore } from "@pp/bridge-core"
@@ -326,10 +327,11 @@ test("withdraws", async ({ realWallet: rw, run }) => {
 })
 
 // The only check of the wallet's discovery across its own accounts. Fails if the wallet cannot prove
-// or send a private transfer to its other account from the app, or if that account's tab does not
-// read the note through the wallet rather than keep the sender's row.
+// or send a private transfer to its other account from the app, from the label's row or from the
+// panel with All, or if that account's tab does not read the notes through the wallet rather than
+// keep the sender's row.
 test("pays the other account", async ({ realWallet: rw, run }) => {
-	test.setTimeout(capOf(ACTIVE_MS, EXECUTE_APPROVAL_MS, PROVED_MS, READ_MS, DISCOVERED_MS))
+	test.setTimeout(capOf(ACTIVE_MS, EXECUTE_APPROVAL_MS, PROVED_MS, READ_MS, EXECUTE_APPROVAL_MS, PROVED_MS, READ_MS, DISCOVERED_MS))
 	if (!left) throw new Error("withdraws left no balance to send")
 	const page = rw.appPage
 	const s = await seededStack(run)
@@ -339,8 +341,15 @@ test("pays the other account", async ({ realWallet: rw, run }) => {
 	if (!to) throw new Error(`no second account among the tabs ${JSON.stringify(tabs)}`)
 	const sent = left.amount / 2n
 	const change = `${formatAmount(left.amount - sent, s.decimals)}${s.symbol}`
-	const credit = `${formatAmount(sent, s.decimals)}${s.symbol}`
+	const credit = `${formatAmount(left.amount, s.decimals)}${s.symbol}`
 	expect(credit, "the credit renders unlike the change, so a stale sender row fails").not.toBe(change)
+	/** The `n`th transaction the wallet sent succeeded, and the SponsoredFPC paid exactly its fee. */
+	const sponsored = async (n: number, what: string) => {
+		const tx = await rw.chain.sentTx(rw.node.sentTxHashes()[n] ?? "")
+		const sponsorship = await rw.chain.sponsorship(tx)
+		expect(tx.succeeded, `the ${what} succeeded`).toBe(true)
+		expect(sponsorship.written, "the SponsoredFPC's balance dropped by exactly the fee").toBe(sponsorship.before - sponsorship.fee)
+	}
 
 	const row = page.locator(`[data-testid="label-row"][data-label="${left.label}"]`)
 	await expect(row).toHaveAttribute("data-state", "ACTIVE", { timeout: ACTIVE_MS })
@@ -353,15 +362,32 @@ test("pays the other account", async ({ realWallet: rw, run }) => {
 	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: PROVED_MS })
 	rw.log(`private send approved to sent in ${((Date.now() - start) / 1000).toFixed(1)} s`)
 	expect(rw.node.sentTxHashes(), "the wallet sent exactly one more transaction").toHaveLength(5)
+	await sponsored(4, "private send")
 	await dialog.getByRole("button", { name: "Close" }).click()
 	await expect(amountOf(row)).toHaveText(change, { timeout: READ_MS })
+
+	// The panel's Send with All takes the label's rest: one approval, one transaction.
+	await page.getByTestId("connect-panel").getByRole("button", { name: "Send", exact: true }).click()
+	await dialog.locator(`[data-testid="own-recipient"][data-address="${to}"]`).click()
+	await dialog.getByRole("button", { name: "All" }).click()
+	const preview = dialog.getByTestId("send-preview")
+	await expect(preview).toContainText("1 approval in your wallet")
+	await expect(preview.locator("[data-label]")).toHaveCount(1)
+	const rest = Date.now()
+	await rw.driver.approveExecute(() => dialog.getByRole("button", { name: "Send", exact: true }).click())
+	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: PROVED_MS })
+	rw.log(`send of the rest approved to sent in ${((Date.now() - rest) / 1000).toFixed(1)} s`)
+	expect(rw.node.sentTxHashes(), "one approval sent exactly one more transaction").toHaveLength(6)
+	await sponsored(5, "send of the rest")
+	await dialog.getByRole("button", { name: "Close" }).click()
+	await expect(row).toHaveCount(0, { timeout: READ_MS })
 
 	await page.locator(`[data-testid="aztec-account"][data-address="${to}"]`).click()
 	await expect(page.getByTestId("connect-panel")).toHaveAttribute("data-account", to)
 	const switched = Date.now()
 	await expect(amountOf(row)).toHaveText(credit, { timeout: DISCOVERED_MS })
 	rw.log(`the other account's tab read the note ${((Date.now() - switched) / 1000).toFixed(1)} s after the switch`)
-	expect(rw.node.sentTxHashes(), "the wallet sent nothing after the transfer").toHaveLength(5)
+	expect(rw.node.sentTxHashes(), "the wallet sent nothing after the transfers").toHaveLength(6)
 })
 
 // On a pool user of its own, from the first account, which "claims" initialized: the cap's claims on a warm account.
