@@ -32,6 +32,13 @@ export async function sponsored(p: ExecutionPayload): Promise<ExecutionPayload> 
 }
 
 /**
+ * The one payload a wallet simulates for a page: the preflight's, the canonical SponsoredFPC's `sponsor_unconditionally`
+ * and nothing else. A simulation's answer carries what the spend's calls asked of the account's keys, so a page that
+ * could simulate a spend would learn its notes' nullifiers before any send.
+ */
+export const preflightPayload = (): Promise<ExecutionPayload> => sponsored(new ExecutionPayload([], [], []))
+
+/**
  * One call to `name` on `to`, its arguments encoded against `artifact`, as aztec.js would build it without a wallet,
  * with `capsules` for its execution.
  * @throws Error `Unknown function <name>` when the artifact has no such private, utility or public function

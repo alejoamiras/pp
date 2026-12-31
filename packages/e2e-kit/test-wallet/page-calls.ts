@@ -9,7 +9,7 @@ import { NO_FROM } from "@aztec-labs/aztec.js/account"
 import type { ProfileOptions, SimulateOptions } from "@aztec-labs/aztec.js/wallet"
 import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import type { ExecutionPayload } from "@aztec-labs/stdlib/tx"
-import { preflightPayload } from "@pp/bridge-core/wallet-schema"
+import { preflightPayload } from "@pp/bridge-core/payload"
 import { wireOf } from "./spend-sends"
 
 export const SIMULATION_REFUSED = "test wallet: a page simulates only the preflight's payload"

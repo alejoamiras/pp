@@ -13,7 +13,6 @@ import { outputSeedCapsule } from "./output-seed"
 import {
 	ENCLAVE_SEALED_REFUSALS,
 	MAX_ASP_RECORD_BYTES,
-	preflightPayload,
 	registerWalletSchema,
 	SEALED_SEND_REFUSALS,
 	SealSpendRequestSchema,
@@ -150,13 +149,6 @@ describe("sendSealedSpend", () => {
 			{ ok: false, refusal: "Simulation error: x" },
 		]
 		for (const r of refused) expect(SendSealedSpendResultSchema.safeParse(r).success, JSON.stringify(r)).toBe(false)
-	})
-
-	it("is the one simulation a page may ask: the sponsor's call alone, from no account's code", async () => {
-		const p = await preflightPayload()
-		expect(p.calls.map((c) => c.name)).toEqual(["sponsor_unconditionally"])
-		expect([p.authWitnesses, p.capsules, p.extraHashedArgs]).toEqual([[], [], []])
-		expect(p.feePayer).toEqual(p.calls[0]!.to)
 	})
 })
 

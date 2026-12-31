@@ -13,12 +13,10 @@
  * host in front of the enclave sees only the request's bucket.
  */
 import { ExecutionPayloadSchema } from "@aztec-labs/aztec.js/wallet"
-import { ExecutionPayload } from "@aztec-labs/stdlib/tx"
 import { BN254_P, exitContentV1, MAX_SUBTREE_DEPTH, ragequitContentV1, U128_MAX } from "@pp/bridge-spec"
 import { VALIDITY_REFUSALS } from "@pp/tee-policy/refusals"
 import type { Address, Hex } from "viem"
 import { z } from "zod"
-import { sponsored } from "./client/payload"
 import { TEE_PIN_REFUSALS } from "./client/tee-pin"
 
 /**
@@ -362,10 +360,3 @@ export function registerWalletSchema(schema: object): void {
 		if (name in target && target[name] !== own) throw new Error(`WalletSchema.${name} is already defined by another patch`)
 	for (const [name, own] of METHODS) if (!(name in target)) target[name] = own
 }
-
-/**
- * The one payload a wallet simulates for a page: the preflight's, the canonical SponsoredFPC's `sponsor_unconditionally`
- * and nothing else. A simulation's answer carries what the spend's calls asked of the account's keys, so a page that
- * could simulate a spend would learn its notes' nullifiers before any send.
- */
-export const preflightPayload = (): Promise<ExecutionPayload> => sponsored(new ExecutionPayload([], [], []))

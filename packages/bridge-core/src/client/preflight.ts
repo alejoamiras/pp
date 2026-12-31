@@ -5,8 +5,7 @@ import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { guarded } from "./boundary"
 import { BridgeClientError } from "./errors"
-import { preflightPayload } from "../wallet-schema"
-import { sponsoredFpcAddress } from "./payload"
+import { preflightPayload, sponsoredFpcAddress } from "./payload"
 
 /** What a passing preflight keeps of the Aztec wallet: enough to ask again whether it holds the recipient, and where. */
 export type BoundWallet = {
