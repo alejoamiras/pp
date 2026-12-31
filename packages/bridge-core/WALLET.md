@@ -17,7 +17,7 @@ page lists where it departs from what a real wallet does.
 
 | Step | Page | Wallet |
 |---|---|---|
-| Connect | Asks for the accounts, contracts and scopes it uses, nothing more | Grants what the user picks; enforces it on every call |
+| Connect | Asks for the accounts, contracts and scopes it uses | Grants what the user picks; enforces it on every call |
 | Read balances | Calls the token's label reads | Answers them for granted accounts, values only |
 | Claim | Builds and sends the claim | Simulates the preflight's payload; sends the claim |
 | Spend (send, withdrawal, ragequit) | Sends an intent; checks the payload against it and the anchor against its own node; relays the sealed request and the sealed answer | Builds, simulates, seals to the enclave it checked; opens the answer, checks the S1, sends once |
@@ -47,9 +47,11 @@ page lists where it departs from what a real wallet does.
    consent, the label's membership included, and again at the simulated anchor, its root on the registry.
 8. Ask consent on every call, a replay included, before any lookup that depends on your accounts. Show the account,
    the network, the token, the recipient or payee, each label and its amount, the enclave, who pays the fee, and that
-   approving sends the transaction once, within a stated time of the approval. A replay shows the time left; it
-   never extends it. If that spend ends while the consent is open (it is sent or being sent, refused or replaced, or
-   runs out), refuse (`SPEND_ENDED`) and build nothing.
+   approving sends the transaction once, within a stated time of the approval. A request for a spend already kept
+   when its consent opens shows the time left and never extends it; if that spend ends while the consent is open (it
+   is sent or being sent, refused or replaced, or runs out), refuse (`SPEND_ENDED`) and build nothing. One whose
+   consent opened before that spend was kept shows the full time and gets the same spend, which may end sooner than
+   shown, never later, since its time runs from the first approval.
 9. Seal only for an account you hold that was imported for the bridge. Keep its nullifier key in memory; it leaves
    only inside sealed plaintext.
 10. Build the payload yourself from the intent; never take a payload, request, link or notes from the page. Put the

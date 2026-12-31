@@ -209,7 +209,13 @@ describe("sealSpend", () => {
 		expect([h.count("simulate"), h.count("seal")]).toEqual([1, 1])
 
 		const open = h.holdSimulation()
-		const pair = [h.ask(intent("06")), h.ask(intent("06"))]
+		const firstAt = h.clock.now
+		const earlier = h.ask(intent("06"))
+		// The second asks a second later, while the first builds past its approval.
+		await until(() => h.count("nhkOf") === 3)
+		h.clock.now += 1_000
+		const laterAt = h.clock.now
+		const pair = [earlier, h.ask(intent("06"))]
 		await until(() => h.count("nhkOf") === 4)
 		open()
 		const [a, b] = await Promise.all(pair)
@@ -217,12 +223,21 @@ describe("sealSpend", () => {
 		expect(b).toEqual(a)
 		// The second never waited its turn, which would have read the pin again.
 		expect([h.count("readPin"), h.count("simulate"), h.count("seal")]).toEqual([4, 2, 2])
+		// Both consents showed the full time, and the build they share runs from the first approval: the later approval's
+		// spend ends sooner than its consent said, never later.
+		expect(h.consents.slice(-2).map((c) => c.sends)).toEqual([
+			{ once: true, withinMs: KEPT_SPEND_MS },
+			{ once: true, withinMs: KEPT_SPEND_MS },
+		])
+		const expires = h.seals.kept.byHandle(a?.ok ? a.handle : "", h.clock.now)?.expires
+		expect(expires).toBe(firstAt + KEPT_SPEND_MS)
+		expect(expires).toBeLessThan(laterAt + KEPT_SPEND_MS)
 
 		h.pins.push(keyAt(11n, "44"))
 		expect((await h.ask()).ok).toBe(true)
 		expect(h.sealed.map((s) => s.x)).toEqual([word("11"), word("11"), word("44")])
 
-		h.clock.now = KEPT_SPEND_MS
+		h.clock.now += KEPT_SPEND_MS
 		h.pins.push(keyAt(11n, "44"))
 		await h.ask()
 		expect(h.count("seal")).toBe(4)
