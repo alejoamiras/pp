@@ -101,6 +101,7 @@ const FAILURE_TEXT: Record<AllowListCode, string> = {
 	LIST_LOADING: "Loading the allow list",
 	LIST_RESETTING: "Allow list being reset",
 	LIST_NOT_POSTED: "No allow list yet",
+	LIST_WRONG_REGISTRY: "Allow list not readable here",
 }
 
 /** The failures whose sentence tells the user to check again, without that advice. */

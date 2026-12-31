@@ -111,8 +111,7 @@ export interface WorldState {
 		rootTime: bigint
 		l1Block: bigint
 		pool: bigint[]
-		birth: bigint[]
-		/** The registry's poster was replaced: the record reads cleared, the lists kept for the next post. */
+		/** The registry's poster was replaced: the record reads cleared, the list kept for the next post. */
 		cleared?: boolean
 	}
 	faults: { fail: { op: FixtureOp; code: string }[]; reprove: string[]; hang: FixtureOp[] }
@@ -165,7 +164,6 @@ export function seedWorld(chainId: number): WorldState {
 			rootTime: GENESIS - 240n,
 			l1Block: 0n,
 			pool: [LABELS.bridgeable, LABELS.active],
-			birth: [],
 		},
 		faults: { fail: [], reprove: [], hang: [] },
 		counter: 0,

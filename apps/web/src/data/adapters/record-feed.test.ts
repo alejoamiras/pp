@@ -14,7 +14,7 @@ const linkWith = (windowSec = WINDOW) =>
 		proof: {
 			hubPreimage: { constructorArgs: [new Fr(1n), new Fr(2n), Fr.fromHexString(BINDING.registry)] },
 			aspRegistryPreimage: {
-				constructorArgs: [new Fr(1n), new Fr(2n), new Fr(3n), new Fr(BigInt(ASP_KEY.address)), new Fr(windowSec)],
+				constructorArgs: [new Fr(1n), new Fr(2n), new Fr(BigInt(ASP_KEY.address)), new Fr(windowSec)],
 			},
 		},
 	}) as unknown as ValidityLink

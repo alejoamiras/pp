@@ -84,11 +84,9 @@ describe("view models", () => {
 		const record = withRoot({
 			sequence: 128n,
 			poolRoot: 1n,
-			birthRoot: 0n,
 			l1Block: 7n,
 			rootTime: 1_000_000n,
 			poolSize: 1n,
-			birthSize: 0n,
 		})
 		expect(await allowListAge(clock, record)).toEqual({ seconds: 240n, text: "4 min ago (chain time)" })
 		expect(clock.aztecNow).toHaveBeenCalledOnce()

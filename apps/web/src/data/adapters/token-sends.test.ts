@@ -72,7 +72,7 @@ function rig(stage: Stage = "2b", kind: WalletKind = "web") {
 	})
 	const allowList: Pick<AllowListPort, "current" | "check"> = {
 		current: async () => ({
-			record: withRoot({ sequence: 1n, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n }),
+			record: withRoot({ sequence: 1n, poolRoot: 9n, l1Block: 1n, rootTime: 1n, poolSize: 1n }),
 			nowSec: 2n,
 		}),
 		check: () => checked,
@@ -128,7 +128,7 @@ describe("the token's checked spends", () => {
 	test("checks the label again against the record that is latest after the first check, and sends nothing if it left", async () => {
 		const r = rig()
 		const first = {
-			record: withRoot({ sequence: 1n, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n }),
+			record: withRoot({ sequence: 1n, poolRoot: 9n, l1Block: 1n, rootTime: 1n, poolSize: 1n }),
 			nowSec: 2n,
 		}
 		const later = { ...first, record: withRoot({ ...first.record, sequence: 2n, poolRoot: 10n }) }
@@ -148,7 +148,7 @@ describe("the token's checked spends", () => {
 	test("takes a path only once the record read after its check has the same roots, and waits for a load while the list moves on", async () => {
 		const r = rig()
 		const view = (sequence: bigint, poolRoot: bigint) => ({
-			record: withRoot({ sequence, poolRoot, birthRoot: 0n, l1Block: 1n, rootTime: sequence, poolSize: 1n, birthSize: 0n }),
+			record: withRoot({ sequence, poolRoot, l1Block: 1n, rootTime: sequence, poolSize: 1n }),
 			nowSec: 2n,
 		})
 		const settled = vi.fn().mockResolvedValueOnce(view(1n, 9n)).mockResolvedValue(view(2n, 9n))
@@ -184,7 +184,7 @@ describe("the token's checked spends", () => {
 		expect(r.wallet.sendTx).toHaveBeenCalledTimes(2)
 	})
 
-	const posted = withRoot({ sequence: 1n, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n })
+	const posted = withRoot({ sequence: 1n, poolRoot: 9n, l1Block: 1n, rootTime: 1n, poolSize: 1n })
 	const through = (r: ReturnType<typeof rig>, current: AllowListPort["current"], check: AllowListPort["check"]) =>
 		sendsOf({ aztec: r.aztec, allowList: { current, check }, sponsoredFpc: FPC, notes: ENOUGH })
 
@@ -193,7 +193,7 @@ describe("the token's checked spends", () => {
 		["active", async () => ACTIVE],
 	])("a clear that lands during the check refuses the spend as stale, whatever the old list's check %s", async (_, answer) => {
 		const r = rig()
-		const cleared = withRoot({ sequence: 2n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n })
+		const cleared = withRoot({ sequence: 2n, poolRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n })
 		const current = vi.fn().mockResolvedValueOnce({ record: posted, nowSec: 2n }).mockResolvedValue({ record: cleared, nowSec: 3n })
 		const check = vi.fn(answer)
 		const spend = through(r, current, check).transferPrivate(ME, { to: YOU, amount: 5n, label: 77n }, on())
@@ -247,7 +247,7 @@ describe("the token's checked spends", () => {
 	test("keeps a path while the record read after its check proves against its root, at any length or age, and checks again otherwise", async () => {
 		const r = rig()
 		const at = (sequence: bigint, poolRoot: bigint, poolSize = 1n, priorRoot = 0n): AllowListView => ({
-			record: withRoot({ sequence, poolRoot, birthRoot: 0n, l1Block: 1n, rootTime: sequence, poolSize, birthSize: 0n, priorRoot }),
+			record: withRoot({ sequence, poolRoot, l1Block: 1n, rootTime: sequence, poolSize, priorRoot }),
 			nowSec: 2n,
 		})
 		const A = at(1n, 9n)
@@ -276,7 +276,7 @@ describe("the token's checked spends", () => {
 
 	test("refuses as stale, checking nothing, a record that carries no list", async () => {
 		const r = rig()
-		const cleared = withRoot({ sequence: 9n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n })
+		const cleared = withRoot({ sequence: 9n, poolRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n })
 		const check = vi.fn().mockResolvedValue(ACTIVE)
 		const sends = sendsOf({
 			aztec: r.aztec,
@@ -296,7 +296,7 @@ describe("the token's checked spends", () => {
 			aztec: r.aztec,
 			allowList: {
 				current: async () => ({
-					record: withRoot({ sequence: 1n, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n }),
+					record: withRoot({ sequence: 1n, poolRoot: 9n, l1Block: 1n, rootTime: 1n, poolSize: 1n }),
 					nowSec: 2n,
 				}),
 				check: async () => {
@@ -353,7 +353,7 @@ describe("a read or build that fails before the handoff", () => {
 		["the payload build", {}, SHORT, /Expected array of length 19 for 'path.siblings'/],
 	] as const)("%s: never asks the wallet to send, and reads as nothing sent", async (_, reads, checked, cause) => {
 		const r = rig()
-		const record = withRoot({ sequence: 1n, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n })
+		const record = withRoot({ sequence: 1n, poolRoot: 9n, l1Block: 1n, rootTime: 1n, poolSize: 1n })
 		const sends = sendsOf({
 			aztec: r.aztec,
 			allowList: { current: async () => ({ record, nowSec: 2n }), check: async () => checked },
@@ -376,7 +376,7 @@ describe("a read or build that fails before the handoff", () => {
 
 describe("a batch of label sends", () => {
 	const view = (sequence: bigint): AllowListView => ({
-		record: withRoot({ sequence, poolRoot: 8n + sequence, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n }),
+		record: withRoot({ sequence, poolRoot: 8n + sequence, l1Block: 1n, rootTime: 1n, poolSize: 1n }),
 		nowSec: 2n,
 	})
 	/** An ACTIVE path naming the label (its index) and the record it was checked against (its first sibling). */
@@ -625,7 +625,7 @@ describe("a batch of label sends", () => {
 
 describe("a checked spend the allow list moves under", () => {
 	const view = (sequence: bigint): AllowListView => ({
-		record: withRoot({ sequence, poolRoot: 8n + sequence, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n }),
+		record: withRoot({ sequence, poolRoot: 8n + sequence, l1Block: 1n, rootTime: 1n, poolSize: 1n }),
 		nowSec: 2n,
 	})
 	/** A record that moves to the next on `move`; each path names the record it was checked against in its first sibling. */

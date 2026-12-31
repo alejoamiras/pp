@@ -148,6 +148,7 @@ export type DepositCode =
  * chain or was larger than any list can be again once its backoff has passed, one whose load was stopped only after
  * a Check again (`HELD_LIST_CODES`), and an unavailable one at its next load. A list not loaded yet is loading. A
  * record that carries no list, before the first post or while the list is being reset, checks nothing until a post.
+ * A registry the page cannot read, of another class than the one it reads or none at its address, checks nothing.
  */
 export type AllowListCode =
 	| "LIST_TIMEOUT"
@@ -158,6 +159,7 @@ export type AllowListCode =
 	| "LIST_LOADING"
 	| "LIST_RESETTING"
 	| "LIST_NOT_POSTED"
+	| "LIST_WRONG_REGISTRY"
 
 export const HELD_LIST_CODES: ReadonlySet<AllowListCode> = new Set(["LIST_TIMEOUT", "LIST_MISMATCH", "LIST_OVERSIZED", "LIST_CANCELLED"])
 
@@ -367,6 +369,8 @@ const MESSAGES: Record<UiCode, string> = {
 	LIST_LOADING: "The page is still loading the allow list, so this label is not checked yet.",
 	LIST_RESETTING: "The allow list is being reset, so no label can be checked against it. Wait for its next post.",
 	LIST_NOT_POSTED: "No allow list has been posted yet, so no label can be checked. Wait for its first post.",
+	LIST_WRONG_REGISTRY:
+		"The allow list's registry on Aztec is not one this page can read, so no label can be checked against it, and trying again does not change that. Use the app built for this bridge.",
 	LABEL_ABSENT: "This label is not in the latest allow list, so nothing was sent.",
 	OVER_NOTE_CAP:
 		"This label's notes changed, and one transaction can no longer spend that amount, so nothing was sent. Check the amount and try again.",

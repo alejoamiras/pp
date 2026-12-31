@@ -30,7 +30,7 @@ export function recordEveryMs(trust: Pick<AspRecordTrust, "windowSec" | "marginS
 export interface RecordFeed {
 	/**
 	 * One read of the bot's latest record: its text replaces the one held when it parses as a signed record with its
-	 * lists; a failed or slow download, a 404 or text that does not parse leaves the held one. A read that comes while
+	 * list; a failed or slow download, a 404 or text that does not parse leaves the held one. A read that comes while
 	 * one is under way is that read, so one download at a time sets the record; one under way when the page stops wanting
 	 * it (a disconnect) still ends. Answers the time to the next read.
 	 * @throws AspRecordRefused `ASP_RECORD_UNTRUSTED` as `recordEveryMs`, before any download; the link's own failure

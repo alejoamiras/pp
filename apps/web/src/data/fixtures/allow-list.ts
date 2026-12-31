@@ -1,8 +1,8 @@
 /**
  * The fixture allow list: one posted record and its snapshot. Its leaves are the labels themselves
- * (the real tree hashes each), and its roots are stand-ins that are 0 for an empty list, as real ones;
- * the record's root stands in for the hash of both and is 0 only once cleared. It keeps no prior root.
- * A check answers at once and builds no tree, so its path is a placeholder.
+ * (the real tree hashes each), and its pool root is a stand-in that is 0 for an empty list, as a real one;
+ * the record's root stands in for the registry's hash of it and is 0 only once cleared. It keeps no prior
+ * root. A check answers at once and builds no tree, so its path is a placeholder.
  */
 import type { AspSnapshot, LabelCheck, LabelState, RootRecord } from "../stack-types"
 import { AllowListError } from "../errors"
@@ -22,51 +22,29 @@ function posted(w: World): Posted {
 	const a = w.s.allowList
 	if (a.cleared)
 		return {
-			record: {
-				sequence: a.sequence,
-				root: 0n,
-				priorRoot: 0n,
-				poolRoot: 0n,
-				birthRoot: 0n,
-				l1Block: 0n,
-				rootTime: 0n,
-				poolSize: 0n,
-				birthSize: 0n,
-			},
-			snapshot: { sequence: a.sequence, poolRoot: 0n, birthRoot: 0n, poolLeaves: [], birthLeaves: [] },
+			record: { sequence: a.sequence, root: 0n, priorRoot: 0n, poolRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n },
+			snapshot: { sequence: a.sequence, poolRoot: 0n, poolLeaves: [] },
 		}
 	const poolRoot = rootOf(a.pool)
-	const birthRoot = rootOf(a.birth)
 	return {
 		record: {
 			sequence: a.sequence,
-			root: rootOf([poolRoot, birthRoot]),
+			root: rootOf([poolRoot]),
 			priorRoot: 0n,
 			poolRoot,
-			birthRoot,
 			l1Block: a.l1Block,
 			rootTime: a.rootTime,
 			poolSize: BigInt(a.pool.length),
-			birthSize: BigInt(a.birth.length),
 		},
-		snapshot: {
-			sequence: a.sequence,
-			poolRoot,
-			birthRoot,
-			poolLeaves: [...a.pool],
-			birthLeaves: [...a.birth].sort((x, y) => (x < y ? -1 : x > y ? 1 : 0)),
-		},
+		snapshot: { sequence: a.sequence, poolRoot, poolLeaves: [...a.pool] },
 	}
 }
 
-/**
- * `@pp/label-paths`' `LabelPathCache.check` over the fixture lists: roots compared, then the label's leaf in
- * either list, the birth list first.
- */
+/** `@pp/label-paths`' `LabelPathCache.check` over the fixture list: roots compared, then the label's leaf in the list. */
 function checkIn({ record: r, snapshot: s }: Posted, label: bigint): LabelCheck {
-	if (s.poolRoot !== r.poolRoot || s.birthRoot !== r.birthRoot) return { state: "STALE_ROOT" }
-	const index = [s.birthLeaves.indexOf(label), s.poolLeaves.indexOf(label)].find((i) => i >= 0)
-	return index === undefined ? { state: "ABSENT" } : { state: "ACTIVE", path: { index, depth: 1, siblings: [] } }
+	if (s.poolRoot !== r.poolRoot) return { state: "STALE_ROOT" }
+	const index = s.poolLeaves.indexOf(label)
+	return index < 0 ? { state: "ABSENT" } : { state: "ACTIVE", path: { index, depth: 1, siblings: [] } }
 }
 
 /** The state a checked spend sees now, at the latest Aztec block; a cleared record carries no list, so it reads as stale. */

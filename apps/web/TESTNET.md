@@ -343,8 +343,7 @@ A canary row gives each run's time, 2026-11-28's first. Two runs give no worst c
 exception is pool1's shield step, whose first run waited through a burst of root updates. The canary
 collects its exits one after another, 2 in the first run and 4 in the second, so a collect's time is
 the run's total divided by that count. The canary runs in Node and makes every proof itself. Those
-runs also shielded into a public balance; today's canary has no shield step, and the token no longer
-has a public balance.
+runs included a shield step; today's canary has none, and the token no longer has a public balance.
 
 One wait is the allow list on Aztec. Until the bot posts a root that holds a newly approved label,
 it reads "Not found in the latest list". The allow-list rows below were measured while the bot waited for Sepolia finality:

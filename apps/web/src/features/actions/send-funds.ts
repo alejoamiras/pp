@@ -3,6 +3,7 @@ import { type Answered, type AnswersAt, rereadFrom, useAnsweredSince } from "../
 import { useApp, usePageMessage } from "../../app/context"
 import { balancesKey, labelNotesKey, useAllowList, useBalances, useBalancesCut, useLabelChecks, useLabelsNotes } from "../../app/queries"
 import { spendCap } from "../../data/chunks"
+import { AllowListError } from "../../data/errors"
 import { type LabelView, labelOpen, listFailureView } from "../../data/labels"
 import type { LabelBalance } from "../../data/ports"
 import type { LabelFunds } from "../../data/send-plan"
@@ -79,7 +80,8 @@ export function useSendFunds(account: AztecAddress, at: AnswersAt | null = null,
 		at,
 		listed.map((b) => labelNotesKey(account, b.label)),
 	)
-	const views = listed.map((_, i) => (allow.isError ? UNREADABLE : labelStateOf(checks[i] ?? { error: null, isError: false }).view))
+	const unreadable = allow.error instanceof AllowListError ? listFailureView(allow.error.code) : UNREADABLE
+	const views = listed.map((_, i) => (allow.isError ? unreadable : labelStateOf(checks[i] ?? { error: null, isError: false }).view))
 	const payable = views.map((v) => v !== null && labelOpen(action, v))
 	const notes = useLabelsNotes(
 		aztec,

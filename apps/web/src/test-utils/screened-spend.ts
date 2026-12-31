@@ -14,7 +14,7 @@ import type { TeePinResult } from "@pp/bridge-core/tee-pin"
 import { type LabelPaths, labelPathsIn, labelsOf, type ScreenedIntent, screenedSpendCalls } from "@pp/bridge-core/transfer-payload"
 import type { ValidityLink } from "@pp/bridge-core/validity-request"
 import { SealSpendResultSchema, SpendIntentV1Schema } from "@pp/bridge-core/wallet-schema"
-import { aspLeaf, buildLeanImt, combineRoots } from "@pp/bridge-spec"
+import { aspLeaf, buildLeanImt, registryRoot } from "@pp/bridge-spec"
 import { NO_HUB_TEE } from "@pp/bridge-spec/aztec/hub-address"
 import type { LabelState } from "@pp/label-paths"
 import type { Hex, PublicClient } from "viem"
@@ -40,7 +40,7 @@ import { hubStorage } from "./hub-tee"
 import { virtualTimer } from "./timer"
 
 export const PIN = { teeRegistry: A20("1e"), pcr0Hash: A32("3c"), teeL2Recipient: A32("1d") }
-const REGISTRY_ARGS = { admin: A32("1a"), poster: A32("1b"), birthIntake: A32("1c"), aspSigner: A20("1f"), aspWindowSec: 900 }
+const REGISTRY_ARGS = { admin: A32("1a"), poster: A32("1b"), aspSigner: A20("1f"), aspWindowSec: 900 }
 export const SEALING = parseStackManifest({
 	...MANIFEST,
 	bridge: { ...MANIFEST.bridge, ...PIN, registryArgs: REGISTRY_ARGS, signer: { url: "http://127.0.0.1:40109" } },
@@ -68,7 +68,7 @@ export const linkWith = (windowSec: bigint) =>
 		proof: {
 			hubPreimage: { constructorArgs: [new Fr(1n), new Fr(2n), Fr.fromHexString(BINDING.registry)] },
 			aspRegistryPreimage: {
-				constructorArgs: [new Fr(1n), new Fr(2n), new Fr(3n), new Fr(BigInt(ASP_KEY.address)), new Fr(windowSec)],
+				constructorArgs: [new Fr(1n), new Fr(2n), new Fr(BigInt(ASP_KEY.address)), new Fr(windowSec)],
 			},
 		},
 	}) as unknown as ValidityLink
@@ -130,7 +130,7 @@ export async function honest(intent: string, tamper: Tamper = (i, paths) => [i, 
 export function listing(labels: readonly bigint[]): { text: string; root: bigint } {
 	const pool = labels.map(aspLeaf)
 	const poolRoot = buildLeanImt(pool).root
-	const root = combineRoots(poolRoot, RECORD.birthRoot)
+	const root = registryRoot(poolRoot)
 	return { text: served({ pool, record: { poolRoot, root } }), root }
 }
 

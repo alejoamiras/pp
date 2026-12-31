@@ -53,7 +53,6 @@ export interface StackManifestJson {
 		readonly registryArgs?: {
 			readonly admin: string
 			readonly poster: string
-			readonly birthIntake: string
 			readonly aspSigner: string
 			readonly aspWindowSec: number
 		}
@@ -253,9 +252,9 @@ function signerFields(file: string, b: Bridge): Partial<StackManifestJson["bridg
 	const { registryArgs: r, teeRegistry, pcr0Hash, teeL2Recipient } = b
 	if (!r?.aspSigner || r.aspWindowSec === undefined || !teeRegistry || !pcr0Hash || !teeL2Recipient)
 		fail(file, "names an enclave signer without the enclave pin or the ASP registry's constructor arguments")
-	const { admin, poster, birthIntake, aspSigner, aspWindowSec } = r
+	const { admin, poster, aspSigner, aspWindowSec } = r
 	return {
-		registryArgs: { admin, poster, birthIntake, aspSigner, aspWindowSec },
+		registryArgs: { admin, poster, aspSigner, aspWindowSec },
 		teeRegistry,
 		pcr0Hash,
 		teeL2Recipient,

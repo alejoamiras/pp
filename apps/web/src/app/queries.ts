@@ -226,9 +226,9 @@ export function useAllowList(source: DataSource, enabled: boolean) {
 }
 
 /**
- * One label's state under `view`, keyed by what the state depends on: whether the record carries lists and
- * both lists' roots and lengths, never the sequence or a time. No record ages out, so a new block or a
- * re-post of the same lists keeps the answer, and other lists show no answer until their own check. Never
+ * One label's state under `view`, keyed by what the state depends on: whether the record carries a list and
+ * the list's root and length, never the sequence or a time. No record ages out, so a new block or a
+ * re-post of the same list keeps the answer, and other lists show no answer until their own check. Never
  * retried: the adapter decides what a failed list costs.
  */
 export function useLabelCheck(source: DataSource, view: AllowListView | undefined, label: bigint) {
@@ -243,16 +243,7 @@ export function useLabelChecks(source: DataSource, view: AllowListView | undefin
 /** A label's check under `view`: the lists it checks, then the label. */
 export function labelCheckKey(view: AllowListView | undefined, label: bigint) {
 	const r = view?.record
-	return [
-		ALLOW_LIST_KEY,
-		"check",
-		r && listPost(r),
-		r?.poolRoot.toString(),
-		r?.birthRoot.toString(),
-		r?.poolSize.toString(),
-		r?.birthSize.toString(),
-		label.toString(),
-	]
+	return [ALLOW_LIST_KEY, "check", r && listPost(r), r?.poolRoot.toString(), r?.poolSize.toString(), label.toString()]
 }
 
 function labelCheck(source: DataSource, view: AllowListView | undefined, label: bigint) {

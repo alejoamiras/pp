@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest"
 import { OTHER_KEY, RECORD, SIGNED_AT, served, signedBeforeTip, TIP, TRUST } from "../../test-utils/asp-record"
 import { virtualTimer } from "../../test-utils/timer"
 import { MAX_ASP_RECORD_BYTES } from "@pp/bridge-core/wallet-schema"
-import { AllowListError, aspRecordMessageOf, codeOf, failureMessageOf, SPEND_REFUSAL_MESSAGES } from "../errors"
+import { aspRecordMessageOf, codeOf, failureMessageOf, SPEND_REFUSAL_MESSAGES } from "../errors"
 import { beforeHandoffOutcome } from "../tx"
 import type { AspRecordTrust } from "../stack-types"
 import { checkRecord } from "./record-check"
@@ -71,8 +71,8 @@ describe("the ASP record a private send checks first", () => {
 	})
 
 	// Fails if a record signed after a pool removal the registry has not posted yet reads as one the posted list is ahead
-	// of ("try again" would not help), or if a record the bot signed before posting a new birth label at the same block
-	// reads as leaving the label out, which would send a listed user to leave to Ethereum.
+	// of ("try again" would not help), or if a record behind a post that lists the label, at a later block or at the
+	// same one, reads as leaving the label out, which would send a listed user to leave to Ethereum.
 	test("refuses a label the record leaves out, and the posted list and both records' Ethereum blocks say which sentence is true", () => {
 		expect(checkRecord({ text: served(), trust: TRUST, tipSec: TIP, labels: [9n] })).toEqual({
 			ok: false,

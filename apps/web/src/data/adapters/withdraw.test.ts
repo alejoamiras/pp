@@ -126,7 +126,7 @@ function rig(check: LabelCheck = ACTIVE, wrong?: Exit) {
 	}
 	const allowList = {
 		current: vi.fn<AllowListPort["current"]>(async () => ({
-			record: withRoot({ sequence: 1n, poolRoot: 9n, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n }),
+			record: withRoot({ sequence: 1n, poolRoot: 9n, l1Block: 1n, rootTime: 1n, poolSize: 1n }),
 			nowSec: 2n,
 		})),
 		check: vi.fn<AllowListPort["check"]>(async () => check),
@@ -214,7 +214,7 @@ describe("withdrawals to Ethereum", () => {
 		const NOT_MEMBER = kitNotMember()
 		const r = rig()
 		const record = (sequence: bigint) => ({
-			record: withRoot({ sequence, poolRoot: 8n + sequence, birthRoot: 0n, l1Block: 1n, rootTime: 1n, poolSize: 1n, birthSize: 0n }),
+			record: withRoot({ sequence, poolRoot: 8n + sequence, l1Block: 1n, rootTime: 1n, poolSize: 1n }),
 			nowSec: 2n,
 		})
 		let sequence = 1n
