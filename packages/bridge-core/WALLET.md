@@ -1,5 +1,9 @@
 # What a wallet implements for this bridge
 
+These are the rules a wallet follows to serve this bridge's two methods, `sealSpendRequest` and `sendSealedSpend`,
+with the test wallet in this repository as the reference implementation. It is not yet a specification an outside
+wallet can build from: that needs the methods' wire format, the seal and test vectors first.
+
 The wallet keeps the account's keys, and everything that recognises its notes: where received ones came from, and the
 nullifiers of spends that were not broadcast. It gives them only to the enclave it checked itself. It builds, asks
 about and sends every spend. The page says what the user wants and carries sealed messages; it sees amounts, labels,
@@ -31,8 +35,10 @@ page lists where it departs from what a real wallet does.
 
 ## `sealSpendRequest(intent, tee)`
 
-5. Bound the intent's length, then parse it yourself: a malformed intent is `INVALID_REQUEST`, not a transport error.
-   Refuse an off-curve recipient, a payee with a bad checksum, and the portal as payee.
+5. Bound the intent's length (`MAX_INTENT_CHARS`, 83,898,368 characters: twice `MAX_ASP_RECORD_BYTES` plus 4 KiB,
+   since a screened intent carries the ASP record as a JSON string), then parse it yourself: a malformed intent is
+   `INVALID_REQUEST`, not a transport error. Refuse an off-curve recipient, a payee with a bad checksum, and the portal
+   as payee.
 6. Read and check the enclave pin on L1 yourself (code, PCR0, registration, key), and seal only to that key. Track the
    latest key by L1 block and never roll it back.
 7. For a screened spend, check the ASP record under trust derived from your own read of the link: at the tip before
@@ -52,7 +58,8 @@ page lists where it departs from what a real wallet does.
     bucket, then seal it.
 14. Keep each sealed spend in memory, bounded, until a fixed time after the approval: its payload, anchor header,
     request, link, digest and the key that opens the enclave's answer. That key never leaves the wallet. Allow one
-    build at a time, with two waiting; past that, `SPEND_BUSY`. The time is at most 10 minutes (the test wallet's
+    build at a time, with two waiting; past that, `SPEND_BUSY`, which the page shows as a request to try again in a
+    moment, keeping the spend's seed. The time is at most 10 minutes (the test wallet's
     `KEPT_SPEND_MS`), an upper bound a wallet may shorten once it has measured its own prover: it must cover the
     approval to a proven transaction, since a spend that expires after its proof needs a new seal. In the test
     wallet every step of that but the proof took under 10 s; a browser prover's time was not measured. A screened
@@ -62,7 +69,8 @@ page lists where it departs from what a real wallet does.
 
 ## `sendSealedSpend(handle, answer)`
 
-16. Bound the answer's length (`MAX_SEALED_ANSWER_CHARS`) and alphabet before decoding it. Find the live kept spend
+16. Bound the answer's length (`MAX_SEALED_ANSWER_CHARS`, 65,536 characters) and alphabet (standard base64, padded)
+    before decoding it. Find the live kept spend
     for the handle, sealed to the latest key; otherwise `SPEND_UNKNOWN`.
 17. Open the answer with the spend's key. An enclave refusal is returned as its code (`ENCLAVE_SEALED_REFUSALS`, or
     `ENCLAVE_REFUSED` for a code not among them). An S1 is checked against your own request: the key's registration
@@ -83,11 +91,34 @@ page lists where it departs from what a real wallet does.
 
 21. On a deployment with a policy signer, refuse every spend the page sends through `sendTx`: a ragequit, a screened
     transfer or exit, the hub's public exit, and every other token call that spends a private note.
-22. Run every send, a sealed one included, under one send slot with a deadline. Before a proven spend reaches the node,
+22. Run every send, a sealed one included, under one send slot with a deadline (`SEND_DEADLINE_MS`, 10 minutes; past
+    it, every send is `SPEND_WALLET_STUCK` until the wallet reloads). Before a proven spend reaches the node,
     check its enqueued calls and the S1 it logs, rebuild the request from the proof's effects and require it to equal
     the kept one.
 23. Refuse a send with `SPEND_SEND_REFUSED`, `SPEND_EXIT_UNSUPPORTED` or `SPEND_WALLET_STUCK` only. An ordinary send
     that fails fails with its own error, prefixed when its text is one of those codes.
+
+## Refusals, and what survives them
+
+Each code of `SPEND_WALLET_REFUSALS` (seal) and `SEALED_SEND_REFUSALS` (send) falls in one row, and a test holds the
+rows to those lists. The seed is the page's output seed for the spend; the kept spend is the wallet's (item 14).
+
+| Call | Codes | What it means | Kept spend | Seed | The page then |
+|---|---|---|---|---|---|
+| seal | `SPEND_BUSY` | One build runs and two wait | none | kept | asks the user to try again in a moment |
+| seal | `SPEND_ENDED` | A replay's kept spend ended while its consent was open | ended | dropped | asks the user to check the wallet's activity first |
+| seal | every other code | Nothing was sealed | none | kept | shows the code's message; the next try costs no digest |
+| send | `UNAVAILABLE`, `BUSY`, `L1_UNAVAILABLE` | The enclave's front or the wallet's L1 read failed for now | kept | kept | lets the user try again: after a new consent the wallet answers the same sealed spend, at no new digest |
+| send | `SPEND_SEND_UNCERTAIN` | The node was called; the spend may be out | taken | dropped | reads the send as unconfirmed and asks the user to check the wallet's activity |
+| send | `SPEND_UNKNOWN` | No live kept spend for the handle: it expired or ended, or the wallet stopped | none | dropped | says nothing was sent; the next try asks for approval again |
+| send | every other code | The wallet or the enclave refused; nothing was sent | ended | dropped | shows the code's message; the next try is a new seal, at one of the note's four digests |
+
+## When the wallet stops
+
+A wallet that is stopped, by a reload or by the browser ending an extension's background worker, forgets its kept
+spends and outcomes: a `sendSealedSpend` it receives afterwards answers `SPEND_UNKNOWN`, which the page shows as
+nothing sent with a request to approve again, and one it was running when it stopped reads to the page as unconfirmed.
+A kept spend holds the request's secrets and the key that opens the enclave's answer, so it is never written to disk.
 
 ## Where the test wallet departs from a real one
 

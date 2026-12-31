@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { WalletSchema } from "@aztec-labs/aztec.js/wallet"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
@@ -24,6 +25,7 @@ import {
 	SPEND_SEND_SEALED,
 	SPEND_WALLET_REFUSALS,
 	SpendIntentV1Schema,
+	TRANSIENT_SEALED_SEND_REFUSALS,
 	WALLET_REFUSALS,
 } from "./wallet-schema"
 
@@ -312,5 +314,36 @@ describe("sealSpendRequest", () => {
 			{ ok: false, refusal: "NOT_A_CODE" },
 		]
 		for (const r of refused) expect(SealSpendResultSchema.safeParse(r).success, JSON.stringify(r)).toBe(false)
+	})
+})
+
+describe("WALLET.md's refusal table", () => {
+	// Fails if a row names a code its call's list does not hold or names one twice, if a call lacks its one row for every
+	// other code, or if the rows that keep the spend are not the transient refusals.
+	it("puts each seal and sealed-send refusal in one row, and keeps the spend only for the transient ones", () => {
+		const doc = readFileSync(new URL("../WALLET.md", import.meta.url), "utf8")
+		const rows = doc
+			.split("\n")
+			.filter((l) => /^\| (seal|send) \|/.test(l))
+			.map((l) => l.split("|").map((c) => c.trim()))
+		const codes = (r: string[]) => [...(r[2] ?? "").matchAll(/`([A-Z0-9_]+)`/g)].map((m) => m[1])
+		for (const [call, list] of [
+			["seal", SPEND_WALLET_REFUSALS],
+			["send", SEALED_SEND_REFUSALS],
+		] as const) {
+			const own = rows.filter((r) => r[1] === call)
+			const named = own.flatMap(codes)
+			expect(
+				named.filter((c) => !(list as readonly string[]).includes(c ?? "")),
+				call,
+			).toEqual([])
+			expect(new Set(named).size, call).toBe(named.length)
+			expect(
+				own.filter((r) => r[2] === "every other code"),
+				call,
+			).toHaveLength(1)
+		}
+		const kept = rows.filter((r) => r[1] === "send" && r[4] === "kept").flatMap(codes)
+		expect(kept).toEqual([...TRANSIENT_SEALED_SEND_REFUSALS])
 	})
 })
