@@ -15,7 +15,10 @@ import { remember } from "./redact"
 /** A key's role decides how it is checked; L2 secrets are field elements, L1 keys secp256k1 private keys. */
 export type KeySpec = { name: string; kind: "l1" | "l2" }
 
-/** Every name the file holds; `testnet.env.example` lists exactly these. */
+/**
+ * Every name this tree reads or writes; `testnet.env.example` lists exactly these. Any other name in the file, such
+ * as one an earlier tree wrote, is neither read nor refused, and its value never leaves the file.
+ */
 export const KEY_NAMES = [
 	{ name: "L1_DEPLOYER_KEY", kind: "l1" },
 	{ name: "POOL_DEPLOYER_KEY", kind: "l1" },
@@ -27,7 +30,6 @@ export const KEY_NAMES = [
 	{ name: "DEMO_SENDER_KEY", kind: "l1" },
 	{ name: "L2_DEPLOYER_SECRET", kind: "l2" },
 	{ name: "BOT_POSTER_SECRET", kind: "l2" },
-	{ name: "BOT_INTAKE_SECRET", kind: "l2" },
 ] as const satisfies readonly KeySpec[]
 
 export type KeyName = (typeof KEY_NAMES)[number]["name"]

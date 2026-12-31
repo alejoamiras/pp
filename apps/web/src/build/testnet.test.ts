@@ -26,8 +26,10 @@ const base = (from = FIXTURE): Draft => JSON.parse(readFileSync(from, "utf8"))
 /** The fixture's hub and token, which this tree's classes decide (`scripts/testnet-fixtures.ts`). */
 const { hub: HUB, token: TOKEN } = base().bridge as { hub: string; token: string }
 const TREE_CLASS = base().expected?.tokenClassId
-const COMMITTED = join(import.meta.dirname, "../../../../packages/testnet/deployments")
-const G2 = join(COMMITTED, "testnet-own-g2.json")
+const TESTNET = join(import.meta.dirname, "../../../../packages/testnet")
+const COMMITTED = join(TESTNET, "deployments")
+/** The own template: generation 1's sections and classes in today's form, its lifetime cap included. */
+const OWN = join(TESTNET, "fixtures", "testnet-own.template.json")
 /** Every string under `v`, hex without its prefix: each is a value the fixture makes distinct. */
 const leaves = (v: unknown): string[] =>
 	typeof v === "string" ? [v.replace(/^0x/, "")] : typeof v === "object" && v !== null ? Object.values(v).flatMap(leaves) : []
@@ -188,7 +190,7 @@ describe("testnetTarget", { timeout: 60_000 }, () => {
 	})
 
 	test("refuses a file that names a lifetime cap, which only generations deployed before its removal record", async () => {
-		await expect(testnetTarget(G2, {}, FPC)).rejects.toThrow(/testnet-own-g2\.json names expected\.lifetimeCap/)
+		await expect(testnetTarget(OWN, {}, FPC)).rejects.toThrow(/testnet-own\.template\.json names expected\.lifetimeCap/)
 		await expect(
 			testnetTarget(
 				file((f) => (f.expected = { ...f.expected, lifetimeCap: "1" })),
@@ -203,7 +205,7 @@ describe("testnetTarget", { timeout: 60_000 }, () => {
 		const uncapped = file((f) => {
 			const { lifetimeCap: _, ...rest } = f.expected ?? {}
 			f.expected = rest
-		}, G2)
+		}, OWN)
 		await expect(testnetTarget(uncapped, {}, FPC)).rejects.toThrow(
 			new RegExp(`expected\\.tokenClassId 0x[0-9a-f]{64} is not this tree's LabelledToken class ${TREE_CLASS}`),
 		)
@@ -278,12 +280,12 @@ describe("testnetTarget", { timeout: 60_000 }, () => {
 	})
 })
 
-test("every committed deployment file parses under the schema the build reads them with", () => {
-	const committed = COMMITTED
-	const files = readdirSync(committed).filter((f) => f.endsWith(".json"))
-	expect(files.length).toBeGreaterThan(0)
-	for (const f of [...files.map((f) => join(committed, f)), FIXTURE])
-		expect(() => parseDeployment(JSON.parse(readFileSync(f, "utf8"))), f).not.toThrow()
+test("every committed deployment file and template parses under the schema the build reads them with", () => {
+	const files = readdirSync(COMMITTED)
+		.filter((f) => f.endsWith(".json"))
+		.map((f) => join(COMMITTED, f))
+	const templates = ["own", "pool1"].map((t) => join(TESTNET, "fixtures", `testnet-${t}.template.json`))
+	for (const f of [...files, ...templates, FIXTURE]) expect(() => parseDeployment(JSON.parse(readFileSync(f, "utf8"))), f).not.toThrow()
 })
 
 test("the fixture names the SponsoredFPC the build derives", async () => {

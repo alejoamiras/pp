@@ -8,8 +8,8 @@ import { generationName } from "./schema"
 import type { Full } from "./tee-targets"
 
 /**
- * Refuses a file this tree did not make, by class, as the page does: the bot names the empty birth list in every
- * post, and an older generation's registry may name another.
+ * Refuses a file this tree did not make, by class, as the page does: the bot posts the pool root alone, as this tree's
+ * registry takes it, and an older generation's registry takes another post.
  * @throws GuardError `generation` naming the class that differs
  */
 export async function assertBotGeneration(d: Pick<Full, "bridge" | "expected">): Promise<void> {

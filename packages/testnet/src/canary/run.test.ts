@@ -106,7 +106,7 @@ describe("the canary's checks that need no key", () => {
 			until: o.until,
 			spendIo: {
 				tip: async () => called("tip", { number: 7, hash: h(70), timestamp: 0n }),
-				record: async () => ({ sequence: 5n, poolSize: 1n, birthRoot: 0n, birthSize: 0n }),
+				record: async () => ({ sequence: 5n, poolSize: 1n }),
 				snapshot: async () => called("snapshot", o.snapshot === false ? undefined : {}),
 			},
 		}
@@ -130,26 +130,15 @@ describe("the canary's checks that need no key", () => {
 			await expect(attachKeyless(a.c, a.readKeys), name).rejects.toMatchObject({ errorClass })
 			expect(a.calls, name).toEqual(calls)
 		}
-		const watched: [string, () => void, string][] = [
-			["a birth list", () => m.watchLists.mockReturnValue("sequence 5 declares a birth list"), "BIRTH_LIST"],
-			[
-				"not the record's",
-				() =>
-					m.watchLists.mockImplementation(() => {
-						throw new SnapshotError("SizeMismatch", "birthSize")
-					}),
-				"BOT_SNAPSHOT",
-			],
-		]
-		for (const [name, arrange, errorClass] of watched) {
-			arrange()
-			const a = attachable()
-			await expect(attachKeyless(a.c, a.readKeys), name).rejects.toMatchObject({ errorClass })
-			expect(a.readKeys, name).not.toHaveBeenCalled()
-		}
+		m.watchLists.mockImplementation(() => {
+			throw new SnapshotError("SizeMismatch", "poolLeaves")
+		})
+		const unlike = attachable()
+		await expect(attachKeyless(unlike.c, unlike.readKeys), "not the record's").rejects.toMatchObject({ errorClass: "BOT_SNAPSHOT" })
+		expect(unlike.readKeys).not.toHaveBeenCalled()
 		m.watchLists.mockReset()
 		m.watchLists.mockReturnValue(undefined)
-		// A file another tree made may hold that tree's births: the watch reads nothing of it.
+		// A file another tree made names classes this tree's readers do not lay out: the watch reads nothing of it.
 		m.olderGeneration.mockResolvedValueOnce("expected.tokenClassId 0x1 is not this tree's")
 		const older = attachable()
 		await expect(attachKeyless(older.c, older.readKeys)).rejects.toMatchObject({ errorClass: "OLDER_GENERATION" })

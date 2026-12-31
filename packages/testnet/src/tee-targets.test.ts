@@ -8,7 +8,7 @@ import { addressWord, pcr0Hash, TEST_ONLY_PCR0_HASHES, uintWord } from "./tee-pi
 import { checkedTargets, checkedTeePin, type Full } from "./tee-targets"
 import { deployedRuntime } from "./test-support"
 
-const g7 = JSON.parse(readFileSync(resolve(import.meta.dirname, "../deployments/testnet-own-g7.json"), "utf8"))
+const own = JSON.parse(readFileSync(resolve(import.meta.dirname, "../fixtures/testnet-own.template.json"), "utf8"))
 const RECIPIENT: Hex = `0x${"0c1d".padStart(64, "0")}`
 const PCR0: Hex = `0x${"d9".repeat(48)}`
 const tee = {
@@ -18,10 +18,10 @@ const tee = {
 } as const
 const pinned = (hash: Hex, section: Partial<typeof tee> = {}) =>
 	parseDeployment({
-		...g7,
+		...own,
 		tee: { ...tee, ...section, deployBlock: "1" },
-		expected: { ...g7.expected, teeL2Recipient: RECIPIENT },
-		bridge: { ...g7.bridge, teeRegistry: tee.registry, pcr0Hash: hash, teeL2Recipient: RECIPIENT },
+		expected: { ...own.expected, teeL2Recipient: RECIPIENT },
+		bridge: { ...own.bridge, teeRegistry: tee.registry, pcr0Hash: hash, teeL2Recipient: RECIPIENT },
 	}) as Full
 
 function reader(code: Record<Address, Hex>) {
@@ -41,7 +41,7 @@ function reader(code: Record<Address, Hex>) {
 describe("a bridge pinned to a standalone registry", () => {
 	it("reads nothing without a pin, and refuses a TEST-ONLY image's hash off the local chain before any read", async () => {
 		const { l1, reads } = reader({})
-		await expect(checkedTeePin(l1, parseDeployment(g7) as Full)).resolves.toBeUndefined()
+		await expect(checkedTeePin(l1, parseDeployment(own) as Full)).resolves.toBeUndefined()
 		for (const hash of TEST_ONLY_PCR0_HASHES)
 			await expect(checkedTeePin(l1, pinned(hash))).rejects.toMatchObject({
 				guard: "pins",
@@ -64,7 +64,7 @@ describe("a bridge pinned to a standalone registry", () => {
 		expect(reads).toEqual([])
 		// The pin's own image passes on to the chain, where this reader holds no portal.
 		await expect(checkedTargets(l1, pinned(pcr0Hash(PCR0)), PCR0)).rejects.toMatchObject({ message: expect.stringMatching(/clone/) })
-		expect(reads).toEqual([g7.bridge.portal])
+		expect(reads).toEqual([own.bridge.portal])
 	})
 
 	// The build is forge's output; the unit-test job, which has none, skips this.
@@ -74,8 +74,8 @@ describe("a bridge pinned to a standalone registry", () => {
 			const words = {
 				TEE_CERT_MANAGER: addressWord(tee.certManager),
 				TEE_NITRO_VALIDATOR: addressWord(tee.nitroValidator),
-				INBOX: addressWord(g7.network.inbox),
-				ROLLUP_VERSION: uintWord(BigInt(g7.network.rollupVersion)),
+				INBOX: addressWord(own.network.inbox),
+				ROLLUP_VERSION: uintWord(BigInt(own.network.rollupVersion)),
 				L2_RECIPIENT: RECIPIENT,
 				PCR0_HASH: pcr0Hash(PCR0),
 			}

@@ -4,8 +4,8 @@
 // Otherwise also the bridge: the factory's creation transaction, the token class, the registry roles,
 // entries paused (open with --opened, which refuses paused ones), `checkBeforeOpen` and, for a bridge pinned to a
 // standalone TEE registry, that registry on its pins; with --bot, the
-// record against the registry's root and its block, the bot's snapshot of it, and no birth list, on a
-// file of this tree's classes only; with --label, that label ACTIVE in the bot's latest snapshot at or
+// record against the registry's root and its block and the bot's snapshot of it, on a file of this
+// tree's classes only; with --label, that label ACTIVE in the bot's latest snapshot at or
 // after --min-sequence.
 import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { BlockNumber } from "@aztec-labs/foundation/branded-types"
@@ -66,17 +66,15 @@ async function snapshotAt(d: Full, at: bigint) {
 
 type At = { number: number; hash: `0x${string}` }
 
-/** The list watch at the tip's record: a declared birth list fails. Returns the record's snapshot, verified against it. */
+/** The list watch at the tip's record. Returns the record's snapshot, verified against it. */
 async function checkLists(d: Full, record: Awaited<ReturnType<typeof readRootRecord>>) {
 	const snapshot = await snapshotAt(d, record.sequence)
-	let alarm: string | undefined
 	try {
-		alarm = watchLists(record, snapshot)
+		watchLists(record, snapshot)
 	} catch (e) {
 		throw e instanceof SnapshotError ? new VerifyError("bot snapshot", e.message) : e
 	}
 	report("bot-lists", watchFields(record))
-	if (alarm) throw new VerifyError("birth list", alarm)
 	return snapshot
 }
 

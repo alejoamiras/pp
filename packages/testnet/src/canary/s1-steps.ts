@@ -133,8 +133,8 @@ export async function claimWithS1(c: S1Context, h: Holder, s: BridgeSession, r: 
 }
 
 const snapshotOf = (x: SignedAspLists): AspSnapshot => {
-	const { sequence, poolRoot, birthRoot } = x.signed.record
-	return { sequence, poolRoot, birthRoot, poolLeaves: [...x.lists.pool], birthLeaves: [...x.lists.birth] }
+	const { sequence, poolRoot } = x.signed.record
+	return { sequence, poolRoot, poolLeaves: [...x.lists.pool] }
 }
 
 type Simulated = Awaited<ReturnType<Holder["device"]["wallet"]["simulateTx"]>>

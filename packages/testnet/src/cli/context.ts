@@ -34,7 +34,7 @@ export function openContextOf(d: Full, l1: PublicClient, node: unknown): OpenCon
 			guardian: d.expected.guardian,
 			pool: d.pool.poolVault,
 			rollup: expectedRollupOf(d),
-			registryRoles: { admin: d.expected.l2Deployer, poster: d.expected.botPoster, birthIntake: d.expected.birthIntake },
+			registryRoles: { admin: d.expected.l2Deployer, poster: d.expected.botPoster },
 			asp: aspSigner && aspWindowSec !== undefined ? { aspSigner, aspWindowSec } : undefined,
 			teeRegistry: d.bridge.teeRegistry,
 			hubTee: hubTeeOf(d.bridge),

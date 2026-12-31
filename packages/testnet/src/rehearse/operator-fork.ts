@@ -165,7 +165,7 @@ async function aspFronts(runId: string, forkUrl: string, pool: Pool, push: (stop
 export const operatorForkRehearsal = (target: string, log: (line: string) => void): Promise<OperatorForkResult> =>
 	onFork(`pp-testnet-rehearse-${target}-${process.pid}`, target, log, async ({ runId, dir, block, fork, env, cleanup }) => {
 		const committed = parseDeployment(
-			JSON.parse(readFileSync(fileURLToPath(new URL(`../../deployments/testnet-${target}.json`, import.meta.url)), "utf8")),
+			JSON.parse(readFileSync(fileURLToPath(new URL(`../../fixtures/testnet-${target}.template.json`, import.meta.url)), "utf8")),
 		)
 		if (committed.target === "own" || !committed.pool || !committed.operator || !committed.expected)
 			throw new Error(`target ${target} is not an operator target with its expected, pool and operator sections`)

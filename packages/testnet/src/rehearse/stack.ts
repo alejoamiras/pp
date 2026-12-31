@@ -40,7 +40,7 @@ import { burnsOf, canaryToEnd, expectAll, fullRunChecks, settleChecks } from "./
 import { signerFlag, type StandIn, standIn } from "./stand-in"
 import { STACK_STEPS, stepsOf } from "./steps"
 
-const OWN = fileURLToPath(new URL("../../deployments/testnet-own.json", import.meta.url))
+const OWN = fileURLToPath(new URL("../../fixtures/testnet-own.template.json", import.meta.url))
 const ANVIL_MNEMONIC = "test test test test test test test test test test test junk"
 /**
  * Anvil indices: 0 publishes for the node and 12 to 15 are the stack's actors, so this part signs with 2 to 4.
@@ -226,13 +226,16 @@ async function openedWithBot(s: Scratch): Promise<void> {
 		throw new Error(`verify-deployment --opened --bot reported ${JSON.stringify(opened)}, not open entries and a bot record`)
 }
 
-/** `verify-deployment --opened --bot` after the canary: open entries, and a list watch that finds no birth list. */
+/**
+ * `verify-deployment --opened --bot` after the canary: open entries, and a list watch that verified the bot's snapshot
+ * of a pool list holding at least the canary's label.
+ */
 async function openedWithLists(s: Scratch): Promise<void> {
 	const opened = await must(s, "verify-deployment", [s.file, "--opened", "--bot"])
 	const bridge = opened.find((e) => e.event === "bridge")
 	const lists = opened.find((e) => e.event === "bot-lists")
-	if (bridge?.paused !== false || lists?.birthRoot !== "0x0" || String(lists?.birthSize) !== "0")
-		throw new Error(`verify-deployment --opened --bot reported ${JSON.stringify(opened)}, not open entries and no birth list`)
+	if (bridge?.paused !== false || !/^[1-9][0-9]*$/.test(String(lists?.poolSize)))
+		throw new Error(`verify-deployment --opened --bot reported ${JSON.stringify(opened)}, not open entries and a non-empty pool list`)
 }
 
 /** `deploy`, then `verify-deployment` on the promoted bridge; returns its factory. */

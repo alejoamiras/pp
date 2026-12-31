@@ -32,14 +32,24 @@ import { DEPLOYED_BRIDGE_FIELDS } from "@pp/bridge-core/deploy"
 import { LOCAL_ASP } from "@pp/bridge-core/sandbox"
 import { ASP_RECORD_MARGIN_SEC, type ValidityLinkContext, ValidityRequestError, validityLinkOf } from "@pp/bridge-core/validity-request"
 import { loopback } from "./network"
-import { BRIDGE_FIELDS, configuredTarget, parseDeployment, requireSections, serializeDeployment, type TestnetDeployment } from "./schema"
+import {
+	BRIDGE_FIELDS,
+	configuredTarget,
+	MADE_BY_AN_EARLIER_TREE,
+	parseDeployment,
+	requireSections,
+	serializeDeployment,
+	type TestnetDeployment,
+} from "./schema"
 
 const DIR = fileURLToPath(new URL("../deployments/", import.meta.url))
-// Sorted: Bun's readdirSync returns the filesystem's own order, which differs between hosts.
-const committed = readdirSync(DIR)
-	.sort()
-	.map((f) => [f, JSON.parse(readFileSync(`${DIR}${f}`, "utf8"))] as const)
-const ownJson = committed.find(([f]) => f === "testnet-own.json")?.[1]
+const EARLIER = join(DIR, "earlier")
+const read = (path: string) => JSON.parse(readFileSync(path, "utf8"))
+const templates = [
+	["testnet-own.template.json", read(fileURLToPath(new URL("../fixtures/testnet-own.template.json", import.meta.url)))],
+	["testnet-pool1.template.json", read(fileURLToPath(new URL("../fixtures/testnet-pool1.template.json", import.meta.url)))],
+] as const
+const [[, ownJson], [, pool1Json]] = templates
 const own = parseDeployment(ownJson)
 const LIVE: Mode = { kind: "live" }
 const REHEARSE: Mode = { kind: "rehearse", manifest: "/m.json" }
@@ -57,12 +67,22 @@ const stackManifest = (n: TestnetDeployment["network"]): string => {
 	return path
 }
 const refusedBy = (guard: string) => expect.objectContaining({ name: "GuardError", guard })
-/** The ASP key and window these tests add to testnet-own.json, which names neither. */
+/** The ASP key and window these tests add to the own template, which names neither. */
 const ASP = { aspSigner: "0x000000000000000000000000000000000000a5a5" as Address, aspWindowSec: 900 }
 const addressOf = (k: Hex) => privateKeyToAccount(k).address
 
 describe("the deployment file", () => {
-	it.each(committed)("%s parses, round-trips, and passes the live transport guard", (_, json) => {
+	it("holds none in the committed folder, and refuses each file an earlier tree made as one", () => {
+		expect(readdirSync(DIR).filter((f) => f.endsWith(".json"))).toEqual([])
+		// Sorted: Bun's readdirSync returns the filesystem's own order, which differs between hosts.
+		const files = readdirSync(EARLIER)
+			.filter((f) => f.endsWith(".json"))
+			.sort()
+		expect(files).toHaveLength(15)
+		for (const f of files) expect(() => parseDeployment(read(join(EARLIER, f))), f).toThrow(MADE_BY_AN_EARLIER_TREE)
+	})
+
+	it.each(templates)("%s parses, round-trips, and passes the live transport guard", (_, json) => {
 		const d = parseDeployment(json)
 		expect(parseDeployment(JSON.parse(serializeDeployment(d)))).toEqual(d)
 		expect(() => assertTransport(d, LIVE, true)).not.toThrow()
@@ -95,7 +115,7 @@ describe("the deployment file", () => {
 	})
 
 	it("takes an operator block that names its pool's own contracts, and the operator's ASP or a loopback stand-in", () => {
-		const pool1 = committed.find(([f]) => f === "testnet-pool1.json")?.[1]
+		const pool1 = pool1Json
 		const other = `0x${"12".repeat(20)}`
 		const withCode = (vault: string) => ({
 			...pool1.operator,
@@ -121,8 +141,7 @@ describe("the deployment file", () => {
 	})
 
 	it("projects a live generation as one that settles through the enclave's policy", () => {
-		const g8 = committed.find(([f]) => f === "testnet-own-g8.json")?.[1]
-		expect(settlesThroughPolicy(toStackManifest(parseDeployment(g8)))).toBe(true)
+		expect(settlesThroughPolicy(toStackManifest(own))).toBe(true)
 	})
 
 	it("projects a stack manifest without the factory's transaction once pool and bridge exist, and the bot once expected names it", () => {
@@ -161,12 +180,8 @@ describe("the deployment file", () => {
 		expect(m.bridge).not.toHaveProperty("factoryTx")
 		expect(m.pool).not.toHaveProperty("accessRouter")
 		expect(m.bot).toBeUndefined()
-		expect(toStackManifest({ ...d, expected }).bot).toEqual({
-			url: loopback(own.network.botPort),
-			poster: expected?.botPoster,
-			birthIntake: expected?.birthIntake,
-		})
-		const roles = { admin: word, poster: `0x${"22".repeat(32)}` as Hex, birthIntake: `0x${"12".repeat(32)}` as Hex }
+		expect(toStackManifest({ ...d, expected }).bot).toEqual({ url: loopback(own.network.botPort), poster: expected?.botPoster })
+		const roles = { admin: word, poster: `0x${"22".repeat(32)}` as Hex }
 		const registryArgs = { ...roles, ...ASP }
 		const recorded = (r: unknown) =>
 			JSON.parse(
@@ -189,7 +204,7 @@ describe("the deployment file", () => {
 
 	it("still parses a record from before the registry took the ASP key and window, and links no validity request to it", async () => {
 		const word = `0x${"11".repeat(32)}` as Hex
-		const roles = { admin: word, poster: `0x${"22".repeat(32)}` as Hex, birthIntake: `0x${"12".repeat(32)}` as Hex }
+		const roles = { admin: word, poster: `0x${"22".repeat(32)}` as Hex }
 		const a = "0x00000000000000000000000000000000000000a1" as Address
 		const pool = { poolVault: a, entrypoint: a, aspRegistry: a, keystore: a, asset: a, deployBlock: 5n, accessRouter: a, relay: a }
 		const bridge = { factory: a, portal: a, hub: word, token: word, registry: word, registryArgs: roles, deployBlock: 6n }
@@ -515,7 +530,7 @@ describe("the guards", () => {
 			`${own.network.l1Rpc} is not the pinned L1 send URL`,
 		)
 		expect(() => assertTransport(local, REHEARSE, false)).toThrow(/manifest \/m\.json cannot be read: ENOENT/)
-		const pool1 = parseDeployment(committed.find(([f]) => f === "testnet-pool1.json")?.[1])
+		const pool1 = parseDeployment(pool1Json)
 		expect(() => assertTransport({ ...pool1, pool: undefined }, LIVE, true)).not.toThrow()
 	})
 

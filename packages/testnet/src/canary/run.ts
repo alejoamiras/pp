@@ -100,7 +100,7 @@ async function approvedNote(c: CanaryContext, s: BridgeSession) {
 	)
 }
 
-/** Step 1's list watch at the tip's record, on a file of this tree's classes only: a declared birth list fails. */
+/** Step 1's list watch at the tip's record, on a file of this tree's classes only. */
 async function watch(c: Keyless): Promise<void> {
 	const older = await olderGeneration(c.d)
 	if (older) throw new CanaryError("FAILED", "OLDER_GENERATION", older)
@@ -109,14 +109,12 @@ async function watch(c: Keyless): Promise<void> {
 	const record = await c.spendIo.record(tip.hash)
 	const snapshot = await c.spendIo.snapshot(record.sequence)
 	if (!snapshot) throw new CanaryError("FAILED", "BOT_SNAPSHOT", `the bot holds no snapshot for sequence ${record.sequence}`)
-	let alarm: string | undefined
 	try {
-		alarm = watchLists(record, snapshot)
+		watchLists(record, snapshot)
 	} catch (e) {
 		throw e instanceof SnapshotError ? new CanaryError("FAILED", "BOT_SNAPSHOT", e.message) : e
 	}
 	report("lists", watchFields(record))
-	if (alarm) throw new CanaryError("FAILED", "BIRTH_LIST", alarm)
 }
 
 /**

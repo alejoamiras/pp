@@ -10,7 +10,6 @@ import type { AztecNode } from "@aztec-labs/stdlib/interfaces/client"
 import type { ProvenTx, SendOutcome } from "@pp/bridge-core/account"
 import {
 	type AspSnapshot,
-	combineRoots,
 	type LabelPath,
 	labelState,
 	parseAspSnapshot,
@@ -18,6 +17,7 @@ import {
 	provesAgainst,
 	type RootRecord,
 	readRootRecord,
+	registryRoot,
 	SPEND_WINDOW,
 } from "@pp/label-paths"
 import {
@@ -93,8 +93,8 @@ export function assessSpend(f: SpendFacts): SpendVerdict {
 		["post-canonical", sameHash(f.canonical.post, f.post.blockHash)],
 		["sequence", f.record.sequence >= f.minSequence],
 		["label", pathFor(f.snapshot, f.label) !== null],
-		// The path proves against the snapshot's lists: the anchor's record must hold them as its root or its prior.
-		["live-root", provesAgainst(f.record, combineRoots(f.snapshot.poolRoot, f.snapshot.birthRoot))],
+		// The path proves against the snapshot's list: the anchor's record must hold it as its root or its prior.
+		["live-root", provesAgainst(f.record, registryRoot(f.snapshot.poolRoot))],
 		["pool-root", parity.poolRoot && f.l1.l1Block === f.record.l1Block],
 		["root-time", parity.rootTime],
 		// The token bounds a checked spend to `SPEND_WINDOW` after its anchor; another bound may only be earlier.
