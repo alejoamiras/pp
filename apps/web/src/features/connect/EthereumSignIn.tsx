@@ -20,17 +20,30 @@ export const SIGNED_NOT_OPENED: Record<Signed, string> = {
 export const SIGN_IN_INTRO =
 	"Sign in with the Ethereum account that owns your pool notes. Your wallet asks for two signatures, one after the other: the first opens your pool notes, the second your bridges. Neither sends a transaction or costs gas."
 
-/** The two prompts' steps. The bridge's names what the wallet shows for this deployment, and claims only where the build can. */
+/**
+ * What a wallet shows of each payload, as the steps quote it: its primary type and the first words of its purpose.
+ * Importing the payloads would load the pool code before sign-in; `sign-in-steps.test.ts` holds each quote to the
+ * payload the session signs.
+ */
+const SHOWN = {
+	pool: { type: "SecretDerivation", begins: "This signature is used to deterministically derive application-specific secrets" },
+	bridge: { type: "BridgeKeys", begins: "Derive your Label bridge keys" },
+} as const
+
+/**
+ * The two prompts' steps, the warning first; each asks the user to read the request to its end. The bridge's names
+ * the deployment's chain and portal, and claims only where the build can.
+ */
 export function signingSteps(d: Pick<Deployment, "chainId" | "portal" | "noExitCosigner">) {
 	const opens = readsOnly(d) ? "find and track" : "find, track and claim"
 	return {
 		"signing-pool": {
 			title: "Signature 1 of 2: your pool keys",
-			body: 'Your wallet shows "Standardized Secret Derivation", the privacy pool\'s own sign-in. It opens your pool notes on every network. It sends nothing and costs no gas. Anyone with this signature can spend your pool notes, so sign it only in apps you trust with them. Its text names no site: another text would make other keys, and your notes would not open.',
+			body: `Anyone with this signature can spend your pool notes, so sign it only in an app you trust with them. Your wallet shows the privacy pool's own request, ${SHOWN.pool.type}, which begins "${SHOWN.pool.begins}". Scroll it to its end before you confirm. It names no site and no contract, so your wallet may show an address of zeros. It opens your pool notes on every network. It sends nothing and costs no gas. Another text would make other keys, and your notes would not open.`,
 		},
 		"signing-bridge": {
 			title: "Signature 2 of 2: your bridge keys",
-			body: `Your wallet shows "Label bridge" on ${chainName(d.chainId)}, for the contract ${d.portal}. It opens the keys that ${opens} your bridges through that contract. It sends nothing, costs no gas and cannot move your pool notes. Anyone with this signature can test whether an Aztec account received your bridges, so do not sign it on another site.`,
+			body: `Anyone with this signature can test whether an Aztec account received your bridges, so do not sign it on another site. Your wallet shows a request named ${SHOWN.bridge.type}, which begins "${SHOWN.bridge.begins}". Scroll it to its end before you confirm, and check that it is for ${chainName(d.chainId)} and the contract ${d.portal}; your wallet may show only the contract's first and last characters. It opens the keys that ${opens} your bridges through that contract. It sends nothing, costs no gas and cannot move your pool notes.`,
 		},
 	}
 }
@@ -67,7 +80,8 @@ export function EthereumSignIn() {
 		const wait = waitOf(status.on, source.deployment)
 		return (
 			<Callout tone="wait" busy role="status" title={wait.title}>
-				{wait.body}
+				{/* The bridge's step names its portal in full: one 42-character word, which must wrap on a phone. */}
+				<span className="[overflow-wrap:anywhere]">{wait.body}</span>
 			</Callout>
 		)
 	}
