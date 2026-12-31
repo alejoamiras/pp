@@ -1,6 +1,14 @@
 import { describe, expect, test } from "vitest"
 import type { AztecAddress } from "./stack-types"
-import { offersCollect, offersPrivateExits, offersRagequit, pageOffers, requiredScopes, stageManifest } from "./capabilities"
+import {
+	type CheckedHubPolicy,
+	offersCollect,
+	offersPrivateExits,
+	offersRagequit,
+	pageOffers,
+	requiredScopes,
+	stageManifest,
+} from "./capabilities"
 import { CHECKED_HUB } from "./adapters/checked-hub"
 import type { Stage } from "./ports"
 
@@ -87,6 +95,19 @@ describe("what the page simulates", () => {
 				requiredScopes(action, T).filter((k) => k.startsWith("simulation.")),
 				action,
 			).toEqual([])
+	})
+
+	// Fails if a build that asks for sends but not the claim still asks to simulate the sponsor's call, which only the
+	// claim's preflight runs.
+	test("asks to simulate nothing where it asks for no claim, and still sends the sponsor's call", () => {
+		const refusesClaim: CheckedHubPolicy = { marker: "test", refused: { transferPair: "UNSIGNED_OUTPUTS", claim: "READ_ONLY" } }
+		const noClaim = { ...T, claimS1: true, checkedHub: refusesClaim }
+		const m = stageManifest("2e", noClaim)
+		const sim = m.capabilities.find((c) => c.type === "simulation")
+		expect(sim?.type === "simulation" ? sim.transactions : "no simulation").toBeUndefined()
+		const sent = m.capabilities.find((c) => c.type === "transaction")
+		expect(sent?.type === "transaction" ? sent.scope : []).toContainEqual(sponsor)
+		expect(requiredScopes("ragequit", noClaim).filter((k) => k.startsWith("simulation."))).toEqual([])
 	})
 })
 

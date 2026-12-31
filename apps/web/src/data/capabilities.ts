@@ -265,10 +265,12 @@ function scopesIn(bucket: ScopeBucket, stage: Stage, t: CapabilityTargets): Func
 		if (kind === "send")
 			out.push(...ridersOf(a, t).filter((r) => !out.some((s) => s.contract === r.contract && s.function === r.function)))
 	}
-	// The sponsor rides in each send, and the claim's preflight simulates its call alone, so a build that asks for no
-	// send asks for it neither.
-	if (bucket !== "simulation.utilities" && asked.some((a) => ACTIONS[a].kind === "send"))
-		out.push({ contract: t.sponsoredFpc, function: SPONSOR })
+	// The sponsor rides in each send, and only the claim's preflight simulates its call, alone.
+	const sponsors =
+		bucket === "transaction"
+			? asked.some((a) => ACTIONS[a].kind === "send")
+			: bucket === "simulation.transactions" && asked.includes("claim")
+	if (sponsors) out.push({ contract: t.sponsoredFpc, function: SPONSOR })
 	return out
 }
 
