@@ -123,10 +123,11 @@ export function grantedAliases(answer: unknown, accounts: readonly AztecAddress[
 }
 
 /**
- * The request intersected with the answer. A requested contract is kept only when the answer lists it
- * with `canRegister: true` and returns every scope the request named on it; a scope on a contract the
- * request does not register (the fee contract) is kept on its own. Anything the request did not name
- * is ignored, and a `"*"` on either side (a contract, a function or `additionalScopes`) grants nothing at all.
+ * The request intersected with the answer, read only in the capability types the page asks for: an
+ * answer's other types, `data` among them, are ignored like anything else the request did not name. A
+ * requested contract is kept only when the answer lists it with `canRegister: true` and returns every
+ * scope the request named on it; a scope on a contract the request does not register (the fee contract)
+ * is kept on its own. A `"*"` on either side (a contract, a function or `additionalScopes`) grants nothing at all.
  */
 export function parseGrant(request: unknown, answer: unknown): Grant {
 	const accounts = grantedAccounts(answer)

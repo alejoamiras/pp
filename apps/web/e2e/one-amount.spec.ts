@@ -4,7 +4,8 @@
  * a fresh Aztec account; the panel's Withdraw to Ethereum takes all of them in one approval, as one
  * `exit_private_pair` and one `exit_private`: two tickets to a fresh payee that Exits lists and Collect
  * all pays in one Multicall3 transaction. Payer: anvil's dev accounts and the SponsoredFPC. Estimated
- * 2 min, the actor's setup not counted.
+ * 2 min; measured 2.0 min inside the suite on a 192-core host under a load of about 165, the actor's setup
+ * not counted.
  */
 import { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
 import { TxHash } from "@aztec-labs/aztec.js/tx"

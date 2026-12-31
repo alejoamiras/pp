@@ -139,7 +139,9 @@ file path it is given is absolute.
 2. Open `http://localhost:28600` in Chrome. Always use this exact address. Your wallets' permissions
    belong to it. Another port or `127.0.0.1` is a new site to them.
 3. In MetaMask, select the owner account, then press **Sign in with Ethereum** on the page. MetaMask
-   asks to connect this site, then to sign.
+   asks to connect this site, then for two signatures: the pool's own sign-in (`SecretDerivation`),
+   then `BridgeKeys` for the bridge's portal on Sepolia. Each step on the page says what to check;
+   scroll each request to its end before you confirm. Neither sends a transaction.
 4. Press **Connect Aztec wallet** and choose Nulo. The page shows nine symbols: press **They match** only
    if Nulo shows the same nine, in the same order, and **They differ** otherwise.
 

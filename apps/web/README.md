@@ -102,17 +102,18 @@ The same build's hub is checked (`#checked-hub`): the token's discovery reads a 
 recipient from the hub, and under a hub that holds them a wallet keeps a protected note only under an S1
 of the link they name, and only one a later spend can use: its transaction holds it once, the S1's anchor
 is a block of the PXE's own chain, and a screened S1's transaction landed within its window. Every build
-reads that pair from the hub through the node before the wallet first learns the token, and refuses a hub
-whose pair is not the one the build expects, the manifest's `teeRegistry` and `teeL2Recipient` here and
-zero on every other build, as a deployment mismatch with nothing registered. The token is registered at
+that sends reads that pair from the hub through the node before the wallet first learns the token, and
+refuses a hub whose pair is not the one the build expects, the manifest's `teeRegistry` and `teeL2Recipient`
+here and zero on every other build, as a deployment mismatch with nothing registered. A build without an exit
+co-signer sends nothing, so it takes a hub of either kind and shows what the wallet keeps under it. The token is registered at
 the bridge's preflight, after its own checks, and again at the spend, so a build facing a hub of the
 other kind spends nothing on Ethereum. A spend whose notes no S1 covers (the pair send
 `transfer_private_pair`, which the wallet's seal never builds) would leave notes the wallet never shows, so it
 is closed before any wallet request, with the reason in words, and the connect request leaves it out. A private
 send, from one label or from several in one transaction, and a withdrawal from a label, from one label or two in
 one transaction, publish an S1, and stay open (below). Every other build bundles
-`checked-hub.stub.ts`, which closes nothing: its hub is unchecked, so the token stores every protected
-output as a standard note.
+`checked-hub.stub.ts`, which closes nothing: where it sends, its hub is unchecked, so the token stores every
+protected output as a standard note; a build that sends nothing takes a hub of either kind, as above.
 
 The same build's ragequit goes out through the enclave (`#ragequit-s1`). The wallet builds the hub's
 sponsored ragequit for the page's intent (payee, amount, label and an output seed the page draws) and
@@ -213,7 +214,7 @@ so another tab can collect it at the same time. An Aztec send whose outcome the 
 one the node dropped, holds its account's sends until a Refresh reads that transaction included,
 reverted, or unknown to the node past its own deadline (see When a send is done); one whose wallet call
 failed after it was handed over holds until the page reloads. A send with no public step (a private
-send, opening a request) cannot revert, so a reverted answer for one holds the same way and only a read
+send) cannot revert, so a reverted answer for one holds the same way and only a read
 of it included, or unknown past its deadline, releases it. Such a send holds no other account: a second
 payment may be meant. Every dialog that pays someone says another account has one, by its name while
 the connection shares it, and the held texts say that switching accounts does not show that it failed.
@@ -257,7 +258,7 @@ still reads the transaction reverted or unknown, and the node answers the next s
 after that one returned, the same way. When the node cannot answer that request, the page reads the
 transaction alone once the node's finalized block reaches the block it reverted in. A ragequit is
 never held, and its dialog says meanwhile that the withdrawal may still land and that leaving to the
-same address could pay it twice. Exits, sends and claims stay open. The page reads the transaction again before it
+same address could pay it twice. Sends and claims stay open. The page reads the transaction again before it
 ends any hold. If it reads included, the page shows it as done by the same rule, in the dialog that sent it
 too, and ends the hold. A transaction the node still lists as pending keeps the hold, past the
 deadline too. Without the transaction's own deadline (below) and without the reverted block's
@@ -353,6 +354,13 @@ kept per server process.
   bridges to one recipient sent in separate Ethereum transactions, up to four to an Aztec
   transaction, and so shows that they share a recipient. Revisit if a claim transaction ever names
   its recipient.
+- **A wallet must sign each sign-in payload the same way every time.** Sign-in asks for two
+  signatures, the pool's own and a second that opens the bridge's own keys, and each derives keys
+  from its `r`. A wallet whose signatures of one payload differ between sign-ins (a threshold or MPC
+  signer with random nonces) gets other keys each time: a bridge sent under one cannot be claimed
+  under the next, and its funds stay in the portal. The pool keystore's registration shows a changed
+  first signature at the next sign-in; nothing checks the second before a bridge. Revisit before real
+  money, or before such wallets are supported.
 - **Configured web-wallet frames are not sandboxed.** The wallet SDK mounts each web wallet in an
   iframe without a `sandbox` attribute, so after a click inside its frame the wallet's page can
   navigate the top window, for example to a lookalike that asks the Ethereum wallet for the signature

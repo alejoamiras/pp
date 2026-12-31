@@ -1280,7 +1280,7 @@ describe("a bridge of several notes the page's signer verdict holds", () => {
 		// The refused send of the rest sent nothing, so its notes read Not sent, not the earlier batch's Reverted.
 		await waitFor(() => expect([B, C].map((n) => pickRow(n).getByText(/^Not sent/).textContent)).toEqual(["Not sent", "Not sent"]))
 		expect(alert().getByTestId("batch-held").textContent).toBe(
-			"Its notes left to send stay in the pool. Its notes waiting for Aztec or ready to claim stay unclaimed, and can be picked up again from your Ethereum signature and the chain.",
+			"Its notes left to send stay in the pool. Its notes waiting for Aztec or ready to claim stay unclaimed, and can be picked up again from your bridge-keys signature and the chain.",
 		)
 		act(() => app.control.advance(6))
 		await waitFor(() => expect(pickRow(A).getByText("Ready to claim")).toBeDefined())
@@ -1310,7 +1310,7 @@ describe("a bridge of several notes the page's signer verdict holds", () => {
 		const alert = () => within(screen.getByRole("alert"))
 		await waitFor(() => alert().getByText(messageOf("SIGNER_UNTRUSTED")))
 		expect(alert().getByTestId("batch-held").textContent).toBe(
-			"Its notes waiting for Aztec or ready to claim stay unclaimed, and can be picked up again from your Ethereum signature and the chain. Check again only reads, and sends nothing.",
+			"Its notes waiting for Aztec or ready to claim stay unclaimed, and can be picked up again from your bridge-keys signature and the chain. Check again only reads, and sends nothing.",
 		)
 		alert().getByText(messageOf("UNCERTAIN"))
 		expect(alert().queryByText(UNCERTAIN_WORST_CASE)).toBeNull()

@@ -19,6 +19,7 @@ import {
 	PORTAL_FACTORY_ABI,
 	prepareBridgeSpend,
 } from "@pp/bridge-core"
+import { bridgeKeysTypedData } from "@pp/bridge-spec"
 import { secretDerivationTypedData } from "@pp/pool-client"
 import { circuitsDir } from "@pp/pool-client/testing"
 import { erc20Abi, type Hex, isAddressEqual } from "viem"
@@ -65,14 +66,21 @@ export async function resolvePost(c: Pick<Keyless, "node" | "postHash">): Promis
 	return { block: Number(block), blockHash: data.blockHash.toString() as Hex }
 }
 
-/** The owner's bridge session, under the file's circuit bundle. The signature is never printed. */
+/** The owner's bridge session, under the file's circuit bundle, from both sign-in signatures. Neither is ever printed. */
 async function openSession(c: CanaryContext): Promise<BridgeSession> {
-	const signature = await privateKeyToAccount(c.ownerKey).signTypedData(secretDerivationTypedData(c.payee))
-	remember([signature])
+	const owner = privateKeyToAccount(c.ownerKey)
+	const manifest = toStackManifest(c.d)
+	// Each signature's r roots keys on its own, so each is redacted, in full and alone, as soon as it exists.
+	const signature = await owner.signTypedData(secretDerivationTypedData(c.payee))
+	remember([signature, signature.slice(0, 66)])
+	const keys = bridgeKeysTypedData({ l1Address: c.payee, chainId: manifest.chainId, portal: c.d.bridge.portal })
+	const bridgeSignature = await owner.signTypedData(keys)
+	remember([bridgeSignature, bridgeSignature.slice(0, 66)])
 	return openBridgeSession({
-		manifest: toStackManifest(c.d),
+		manifest,
 		l1Address: c.payee,
 		signature,
+		bridgeSignature,
 		artifacts: { kind: "dir", path: c.circuits, bundle: c.d.bundle },
 	})
 }

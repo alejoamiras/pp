@@ -15,6 +15,10 @@
 		"tests": 1,
 		"seconds": 57
 	},
+	"send.spec.ts": {
+		"tests": 1,
+		"seconds": 132
+	},
 	"withdraw.spec.ts": {
 		"tests": 1,
 		"seconds": 54

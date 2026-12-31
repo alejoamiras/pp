@@ -66,6 +66,30 @@ describe("an open dialog's balance", () => {
 		await dialog.findByText(upTo(app, opened + more))
 	})
 
+	test("a label balance that drops while its send is open lowers the dialog's cap at the next refetch", async () => {
+		pollEverySixSeconds()
+		const app = renderApp({ poll: 6_000 })
+		await connectAztec(app.user)
+		const opened = await activeTotal(app)
+		const dialog = await open(app, onLabel("Send from this label"))
+		await dialog.findByText(upTo(app, opened))
+		// Elsewhere, 10 leaves the label.
+		await act(() =>
+			app.source.aztec.transferPrivate(
+				ACCOUNTS.aztec,
+				{ to: ACCOUNTS.aztec2, amount: 10_000_000n, label: LABELS.active },
+				{ epoch: 0, handoff: () => {}, live: () => true },
+			),
+		)
+		await act(() => vi.advanceTimersByTimeAsync(6_000))
+		const row = () => screen.getAllByTestId("label-row").find((r) => r.dataset.label === LABELS.active.toString())
+		await waitFor(() => expect(row()?.textContent).toContain(formatAmount(opened - 10_000_000n, decimals(app))))
+		await dialog.findByText(upTo(app, opened - 10_000_000n))
+		await app.user.type(dialog.getByLabelText("Recipient on Aztec"), ACCOUNTS.aztec2)
+		await app.user.type(dialog.getByLabelText(/Amount/), plainAmount(opened, decimals(app)))
+		expect(disabled(dialog.getByRole("button", { name: "Enter a valid amount" }))).toBe(true)
+	})
+
 	test("a balance read that fails under an open dialog leaves nothing to spend until the next good read", async () => {
 		// Timeouts too: the page asks a failed read once more after 1 s, which fake time steps past.
 		pollEverySixSeconds(true)

@@ -113,12 +113,18 @@ export interface WalletPort {
 	onDisconnect(f: () => void): () => void
 }
 
+/** Which sign-in signature a prompt asks for: the pool's own, then the one that roots the bridge's keys. */
+export type SignStep = "pool" | "bridge"
+
 export interface SessionPort {
-	/** Asks `sign` for the secret-derivation signature, which stays inside the session. */
-	open(a: { owner: Address; sign(td: TypedDataDefinition): Promise<Hex> }): Promise<Session>
+	/**
+	 * Asks `sign` for the pool's sign-in signature, checks it, then asks for the bridge-keys signature; both stay
+	 * inside the session. A signature the pool's check refuses is never followed by the second prompt.
+	 */
+	open(a: { owner: Address; sign(td: TypedDataDefinition, step: SignStep): Promise<Hex> }): Promise<Session>
 	/**
 	 * Deletes every bridge record this device keeps, and the seed and anchor kept for each claim that did not land. A
-	 * bridge already mined stays recoverable from the signature and the chain (`recover`); an unmined one is forgotten,
+	 * bridge already mined stays recoverable from the bridge-keys signature and the chain (`recover`); an unmined one is forgotten,
 	 * so its note bridges again with no override.
 	 */
 	forget(): Promise<void>

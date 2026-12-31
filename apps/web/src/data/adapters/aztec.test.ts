@@ -21,6 +21,7 @@ import {
 	type AztecDeps,
 	aztecDeps,
 	entries,
+	type HubExpected,
 	type HubTee,
 	grantedPayload,
 	noteValues,
@@ -41,6 +42,7 @@ const [HUB, TOKEN, FPC, ME, STRANGER] = [at("08"), at("09"), at("0c"), at("1c"),
 const MANIFEST = stageManifest("2a", { hub: HUB, token: TOKEN, sponsoredFpc: FPC })
 /** A checked hub's TEE pair. */
 const PAIR: HubTee = { teeRegistry: `0x${"1e".repeat(20)}`, teeL2Recipient: at("1d") }
+const OTHER_PAIR: HubTee = { teeRegistry: `0x${"2e".repeat(20)}`, teeL2Recipient: at("1d") }
 
 function grant(contracts = [HUB, TOKEN]) {
 	return parseGrant(MANIFEST, {
@@ -67,8 +69,8 @@ type RigOptions = {
 	served?: (a: { toString(): string }) => unknown
 	ok?: boolean
 	kind?: WalletKind
-	/** The TEE pair the build expects of the hub, `null` for an unchecked one, and the one the hub holds. */
-	hubTee?: { expects: HubTee | null; holds: HubTee }
+	/** The hub the build takes, `null` for an unchecked one, and the TEE pair the hub holds. */
+	hubTee?: { expects: HubExpected | null; holds: HubTee }
 }
 
 function rig(o: RigOptions = {}) {
@@ -466,6 +468,7 @@ describe("the Aztec adapter", () => {
 	test.each([
 		{ build: "without a signer", expects: null, holds: PAIR },
 		{ build: "with a signer", expects: PAIR, holds: NO_HUB_TEE },
+		{ build: "with a signer", expects: PAIR, holds: OTHER_PAIR },
 	])("a build $build refuses a hub of the other kind before the wallet learns the token", async ({ expects, holds }) => {
 		const r = rig({ hubTee: { expects, holds } })
 		await expect(registerScoped(r.d, r.held, ["token"])).rejects.toMatchObject({ code: "DEPLOYMENT_MISMATCH" })
@@ -474,6 +477,18 @@ describe("the Aztec adapter", () => {
 		const kept = rig({ hubTee: { expects, holds: expects ?? NO_HUB_TEE } })
 		await registerScoped(kept.d, kept.held, ["token"])
 		expect(kept.wallet.registerContract).toHaveBeenCalledOnce()
+	})
+
+	// Fails if a build that sends nothing refuses a hub of either kind, which leaves its page reading no balance: what it
+	// shows is what its wallet's discovery keeps under that hub's own rule.
+	test.each([
+		{ hub: "a checked hub", holds: PAIR },
+		{ hub: "an unchecked hub", holds: NO_HUB_TEE },
+	])("a build that sends nothing teaches its wallet the token under $hub and reads it", async ({ holds }) => {
+		const r = rig({ hubTee: { expects: "either", holds } })
+		viewing({ private_notes_by_label: [{ storage: [7n], len: 1n }] })
+		await expect(stackAztec(r.d).notesByLabel(ME, 1n)).resolves.toEqual([7n])
+		expect(r.wallet.registerContract).toHaveBeenCalledOnce()
 	})
 
 	test("reads the token's views only for a granted account of the live connection, after teaching its wallet the token", async () => {

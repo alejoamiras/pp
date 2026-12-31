@@ -127,7 +127,7 @@ describe("view models", () => {
 		const bridged = (note: bigint, claim: "waiting" | "ready" | "pending" | "unread") =>
 			({ note, amount: 1n, state: "bridged", claim }) as const
 		const STAYS =
-			"Its notes waiting for Aztec or ready to claim stay unclaimed, and can be picked up again from your Ethereum signature and the chain."
+			"Its notes waiting for Aztec or ready to claim stay unclaimed, and can be picked up again from your bridge-keys signature and the chain."
 		expect(heldNotesLine([bridged(1n, "pending"), bridged(2n, "ready")], false)).toBe(STAYS)
 		expect(heldNotesLine([bridged(1n, "pending")], false)).toBe("")
 		expect(heldNotesLine([bridged(1n, "unread")], false)).toBe("Check again only reads, and sends nothing.")

@@ -42,23 +42,29 @@ export interface AztecDeps {
 	current(): HeldWallet | null
 	/**
 	 * The TEE pair the hub must hold, as hex: the token's discovery reads it from the hub, so it decides which protected
-	 * outputs a wallet stores. `NO_HUB_TEE` for an unchecked hub.
+	 * outputs a wallet stores. `NO_HUB_TEE` for an unchecked hub; `"either"` on a build that sends nothing.
 	 */
-	hubTee: HubTee
+	hubTee: HubExpected
 }
 
 /** A hub's TEE registry and that registry's L2 recipient, as `NO_HUB_TEE` spells them. */
 export type HubTee = { readonly teeRegistry: string; readonly teeL2Recipient: string }
 
 /**
+ * The hub a build takes: one holding this pair, or `"either"` kind on a build that sends nothing, which only shows what
+ * its wallet's discovery keeps under that hub's rule.
+ */
+export type HubExpected = HubTee | "either"
+
+/**
  * The deps over the target's node, each request ending at the bridge node's deadline; `current` is the page's connector's.
- * `hubTee` is the checked hub's pair, or `null` where the hub must be unchecked.
+ * `hubTee` is as `AztecDeps.hubTee`, with `null` for an unchecked hub.
  */
 export function aztecDeps(
 	nodeUrl: string,
 	deployment: AztecDeps["deployment"],
 	current: AztecDeps["current"],
-	hubTee: HubTee | null,
+	hubTee: HubExpected | null,
 ): AztecDeps {
 	return { deployment, node: bridgeNode(nodeUrl), current, hubTee: hubTee ?? NO_HUB_TEE }
 }
@@ -131,10 +137,11 @@ const registrations = new WeakMap<Wallet, Map<string, Promise<void>>>()
 /**
  * Refuses a hub whose TEE pair is not `d.hubTee`. The token's discovery reads that pair from the hub: under a hub of the
  * other kind, a wallet either keeps protected outputs no S1 vouches for, which a build that seals S1s relies on it to
- * drop, or drops those of a build whose transactions publish no S1.
+ * drop, or drops those of a build whose transactions publish no S1. A build that sends nothing takes either kind.
  * @throws BridgeFailure `DEPLOYMENT_MISMATCH`; a failed read as it is
  */
 async function assertHubTee(d: AztecDeps): Promise<void> {
+	if (d.hubTee === "either") return
 	if (!hubTeeIs(await hubTeeAt(d.node, d.deployment.hub), d.hubTee)) throw new BridgeFailure("DEPLOYMENT_MISMATCH")
 }
 
