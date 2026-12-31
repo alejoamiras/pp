@@ -1104,7 +1104,7 @@ describe("the action dialogs", () => {
 		expect(screen.queryByTestId("landed-notice")).toBeNull()
 	})
 
-	test("while a label's withdrawal's revert waits, its confirm says why it is closed, and the landing names the amount that landed, not the one typed since", async () => {
+	test("while a label's withdrawal's revert waits, its confirm says why it is closed, and the landing names the amount and payee that landed, not the ones typed since", async () => {
 		let included = false
 		const app = renderApp({
 			poll: 50,
@@ -1132,11 +1132,14 @@ describe("the action dialogs", () => {
 		await app.user.click(within(dialog.getByTestId("exit-review")).getByRole("button", { name: "Back" }))
 		await app.user.clear(dialog.getByLabelText(/Amount/))
 		await app.user.type(dialog.getByLabelText(/Amount/), "8")
+		await app.user.clear(dialog.getByLabelText("Payee on Ethereum"))
+		await app.user.type(dialog.getByLabelText("Payee on Ethereum"), ACCOUNTS.owner)
 		included = true
 		await waitFor(() => expect(screen.getByTestId("action-dialog").dataset.state).toBe("done"))
 		dialog.getByText("5 USDC")
 		expect(dialog.queryByText("8 USDC")).toBeNull()
 		dialog.getByText(ACCOUNTS.sender)
+		expect(dialog.queryByText(ACCOUNTS.owner)).toBeNull()
 		// The dialog that sent it says so; the panel adds nothing.
 		expect(screen.queryByTestId("landed-notice")).toBeNull()
 	})
