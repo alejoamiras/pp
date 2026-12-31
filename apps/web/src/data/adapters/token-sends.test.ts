@@ -328,6 +328,7 @@ describe("the token's checked spends", () => {
 			[FPC, "sponsor_unconditionally"],
 			[TOKEN, "transfer_private"],
 		])
+		expect(payload.feePayer?.toString()).toBe(FPC)
 		const args = payload.calls[1]?.args.map((a) => a.toBigInt())
 		expect(args?.slice(0, 6)).toEqual([BigInt(YOU), 5n, 77n, 1n, 1n, 7n])
 		for (const [check, code] of [
@@ -507,6 +508,7 @@ describe("a batch of label sends", () => {
 			[FPC, "sponsor_unconditionally"],
 			[TOKEN, "transfer_private_labels"],
 		])
+		expect(payload.feePayer?.toString()).toBe(FPC)
 		// (to, amounts[8], labels[8], paths[8]), a path as index, depth and 19 siblings: unused slots are all zero.
 		const args = (payload.calls[1]?.args ?? []).map((a) => a.toBigInt())
 		const PATH = 21
@@ -604,7 +606,7 @@ describe("a batch of label sends", () => {
 		expect([handoff.mock.calls.length, r.wallet.sendTx.mock.calls.length]).toEqual([0, 0])
 	})
 
-	test("each spend's transaction carries one output seed for the token, fresh per transaction, however many calls it batches", async () => {
+	test("each spend's transaction carries one output seed for the token, fresh per transaction, whichever transfer function it calls", async () => {
 		const r = batchRig()
 		await r.sends.transferPrivate(ME, { to: YOU, amount: 1n, label: 5n }, on())
 		await r.sends.transferBatch(ME, { to: YOU, sends: [part(5n), part(6n)] }, on())
