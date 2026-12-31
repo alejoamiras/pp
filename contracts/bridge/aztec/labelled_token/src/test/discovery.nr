@@ -14,10 +14,8 @@ use crate::{
 use asp_registry::label_check::SPEND_WINDOW;
 use aztec::{
     messages::{
-        encoding::encode_message,
         encryption::{aes128::AES128, message_encryption::MessageEncryption},
         logs::note::{encode_private_note_message, encode_private_note_message_with_msg_type_id},
-        msg_type::PARTIAL_NOTE_PRIVATE_MSG_TYPE_ID,
         processing::{offchain::{MAX_OFFCHAIN_MESSAGES_PER_RECEIVE_CALL, OffchainMessage}, ResolvedTx},
     },
     note::note_interface::{NoteHash, NoteType},
@@ -455,14 +453,17 @@ unconstrained fn discovery_stores_nothing_from_a_standard_note_message() {
     assert_eq(balance(s, s.user), 5);
 }
 
-/// A partial note message with no completion stores nothing.
+/// A partial note's completion reaches only sync's compute functions, and each returns none for a `LabelledNote` in
+/// `private_balances`, which the generated ones would store. Checked directly: TXE drops a test's public logs, and only
+/// a token function could emit a completion at the token's address.
 #[test]
-unconstrained fn discovery_stores_nothing_from_a_partial_note_message_with_no_completion() {
-    let s = setup();
-    let tx = land_note(s, LabelledNote { label: L, value: 5 }, 0x53);
-    let content = [s.user.to_field(), 0x53, 0x7a6, L];
-    receive(s, tx, encode_message(PARTIAL_NOTE_PRIVATE_MSG_TYPE_ID, LabelledNote::get_id() as u64, content));
-    assert_eq(balance(s, s.user), 0);
+unconstrained fn discovery_compute_functions_return_none_for_a_balance_note() {
+    let (owner, token) = (AztecAddress::from_field(0x0a), AztecAddress::from_field(0x0b));
+    let packed = BoundedVec::from_array(LabelledNote { label: L, value: 5 }.pack());
+    let (slot, id) = (LabelledToken::storage_layout().private_balances.slot, LabelledNote::get_id());
+    assert(LabelledToken::_compute_note_hash(packed, owner, slot, id, token, 0x53).is_none());
+    assert(LabelledToken::_compute_note_nullifier(0x1, packed, owner, slot, id, token, 0x53).is_none());
+    assert(LabelledToken::_compute_note_hash_and_nullifier(packed, owner, slot, id, token, 0x53, 0x2).is_none());
 }
 
 /// A token whose minter is a stub that holds nothing: no TEE registry, no recipient, no portal.

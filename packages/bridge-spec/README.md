@@ -42,11 +42,11 @@ Tags are ASCII strings read as big-endian integers, below 2^248 and so also fiel
 |---|---|---|---|
 | `TransactParams.data` | `DATA_V1, secretHash` | 64 | Solidity, TS |
 | Inbox content | `H(IN_V1, nullifier, changeCommitment, amount)` | 128 | Solidity, TS, Noir |
-| Screened public-exit content | `H(OUT_V1, payee, amount)` | 96 | Solidity, TS, Noir |
+| Screened exit content | `H(OUT_V1, payee, amount)` | 96 | Solidity, TS, Noir |
 | Ragequit content | `H(RAGEQUIT_V1, payee, amount, label)` | 128 | Solidity, TS, Noir |
 
 The two exit contents differ in tag and length; each settle function rebuilds its own. Label 0 is
-refused in the ragequit content, so an `ExitSettled` label of 0 always means the public exit.
+refused in the ragequit content, so an `ExitSettled` label of 0 always means a screened exit.
 
 ## Widths and rejection names
 
@@ -85,7 +85,7 @@ content hash; `bridge_message` therefore asserts the payee width itself.
 
 | Check | Owner |
 |---|---|
-| `payee ≠ portal` | the portal's `settleRagequit` and `settlePublicExit`; the hub's `ragequit`, `exit_public`, `exit_private` and `exit_private_pair` |
+| `payee ≠ portal` | the portal's `settleRagequit` and `settlePublicExit`; the hub's `ragequit`, `exit_private` and `exit_private_pair` |
 | the claim's recipient | the portal builds `TransactParams`; the hub derives the claim secret from its caller |
 | the record's live roots and every label under the one root it matched | the registry's `check_label` and `check_labels`, the token |
 | signer and payload of the claim-key signature | `@pp/pool-client` (§ Claim key and salt) |

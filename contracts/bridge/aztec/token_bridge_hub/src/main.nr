@@ -243,8 +243,8 @@ pub contract TokenBridgeHub {
 
     // ── Discovery ──────────────────────────────────────────────────────────────────────────
 
-    // Zero when unregistered — discovery must not revert. The claim and both exits use the
-    // hard-reverting read.
+    // Zero when unregistered — discovery must not revert. The claim, the ragequit and both private
+    // exits use the hard-reverting read.
     #[external("public")]
     #[view]
     fn token_for(erc20: EthAddress) -> AztecAddress {

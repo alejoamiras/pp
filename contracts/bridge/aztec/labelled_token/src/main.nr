@@ -302,7 +302,7 @@ pub contract LabelledToken {
 
     #[contract_library_method]
     #[allow(dead_code)]
-    unconstrained fn _compute_note_hash_and_nullifier(
+    pub(crate) unconstrained fn _compute_note_hash_and_nullifier(
         _packed_note: BoundedVec<Field, MAX_NOTE_PACKED_LEN>,
         _owner: AztecAddress,
         _storage_slot: Field,
@@ -321,7 +321,7 @@ pub contract LabelledToken {
         assert(caller == minter, "caller is not minter");
     }
 
-    // A note or announcement to an off-curve address is encrypted to a random key: nobody could read,
+    // A note to an off-curve address is encrypted to a random key: nobody could read,
     // spend or exit it.
     #[contract_library_method]
     fn assert_deliverable(to: AztecAddress) {

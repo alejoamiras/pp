@@ -4,7 +4,7 @@ import { describe, expect, test } from "vitest"
 import { labelledTokenArtifact } from "../src/index"
 import { clean, sources, topLevel } from "./noir-source"
 
-type RawFunction = { name: string; abi: { parameters: { name: string }[] } }
+type RawFunction = { name: string; custom_attributes: string[]; abi: { parameters: { name: string }[] } }
 
 const AZTEC = join(import.meta.dirname, "../../../contracts/bridge/aztec")
 
@@ -54,11 +54,26 @@ const ABSENT = [
 	"unshield_pair",
 	"unshield_public_notes",
 ]
+// Every public entry point, by its parameters: the metadata, the constructor, and the checked burn's root check.
+const PUBLIC = {
+	constructor: ["name", "symbol", "decimals", "minter", "registry"],
+	decimals: [],
+	finish_checked_burn: ["anchored_root"],
+	name: [],
+	public_dispatch: ["selector"],
+	symbol: [],
+}
+// The crate's local dependencies: the scan below reads the modules it takes from these crates and nothing else.
+const LOCAL_DEPS = { asp_registry: "../asp_registry", bridge_stub: "../bridge_stub", pp_hash: "../pp_hash" }
 // A note's hash commits to its storage slot, so every note already on chain is spendable only under these slots.
 const STORAGE = { name: 1n, symbol: 3n, decimals: 5n, config: 7n, private_balances: 10n }
 
-// The code a token frame runs, outside aztec-nr: the token's crate and the local modules it imports, tests left out.
-const RUNS_IN_TOKEN = /^(labelled_token\/src|pp_hash\/src|asp_registry\/src\/(label_check|update_lock)\.nr$)/
+// The code a token frame runs, outside aztec-nr: the token's crate and the local modules it imports, each a file or a
+// folder, tests left out.
+const RUNS_IN_TOKEN = /^(labelled_token\/src\/|pp_hash\/src\/|asp_registry\/src\/(label_check|update_lock)(\.nr$|\/))/
+const IN_TEST = /(^|\/)src\/test(\.nr$|\/)/
+/** The files of `tree` (path → cleaned code) a token frame runs. */
+const scanned = (tree: Map<string, string>) => new Map([...tree].filter(([path]) => RUNS_IN_TOKEN.test(path) && !IN_TEST.test(path)))
 // The token's own oracle declarations; aztec-nr reaches the AVM's log opcode through one (`aztec_avm_emitPublicLog`).
 const ORACLES = ["aztec_utl_getBlockHeader"]
 /**
@@ -104,6 +119,24 @@ describe("contract surface", () => {
 		expect(artifact.functions.map((f) => f.name).sort()).toEqual([...DECLARED, ...GENERATED].sort())
 	})
 
+	test("runs exactly these public functions", () => {
+		const pub = artifact.functions.filter((f) => f.custom_attributes.includes("abi_public"))
+		expect(Object.fromEntries(pub.map((f) => [f.name, params(f)]))).toEqual(PUBLIC)
+	})
+
+	test("depends on no local crate but these", () => {
+		const toml = readFileSync(join(AZTEC, "labelled_token/Nargo.toml"), "utf8")
+		// One dependency table, every entry on one line; anything else fails here before it can hide a crate.
+		const [, table = "", ...more] = toml.split(/^\[dependencies\]$/m)
+		expect(more).toEqual([])
+		const [body = ""] = table.split(/^\[/m)
+		const entries = body.split("\n").filter((l) => l.trim() !== "" && !l.startsWith("#"))
+		const deps = entries.map((l) => /^(\w+) = \{ (git|path) = "([^"]+)"/.exec(l) ?? l)
+		expect(deps.filter((d) => typeof d === "string")).toEqual([])
+		const local = deps.filter((d): d is RegExpExecArray => typeof d !== "string" && d[2] === "path")
+		expect(Object.fromEntries(local.map((d) => [d[1], d[3]]))).toEqual(LOCAL_DEPS)
+	})
+
 	test("has none of the public-side entry points", () => {
 		const names = new Set(artifact.functions.map((f) => f.name))
 		expect(ABSENT.filter((f) => names.has(f))).toEqual([])
@@ -130,7 +163,7 @@ describe("contract surface", () => {
 })
 
 describe("no public log", () => {
-	const all = new Map([...sources(AZTEC)].filter(([path]) => RUNS_IN_TOKEN.test(path) && !/(^|\/)src\/test(\.nr$|\/)/.test(path)))
+	const all = scanned(sources(AZTEC))
 
 	test("the token's code holds no way to emit one", () => {
 		expect([...all.keys()].filter((p) => p.startsWith("labelled_token/src/"))).toContain("labelled_token/src/main.nr")
@@ -164,5 +197,23 @@ describe("no public log", () => {
 		])
 		// A comment, a string and the private offchain effect are no emitters.
 		expect(one('// self.emit(e)\nfn f() { let s = "#[event]"; emit_offchain_effect(e); }')).toEqual([])
+	})
+
+	test("an emitter in a child module of a scanned file is caught, and one outside the frame is not scanned", () => {
+		const leak = clean("fn f() { self.emit(E { v: 1 }); }")
+		const tree = new Map(
+			[
+				"asp_registry/src/label_check/leak.nr",
+				"asp_registry/src/update_lock/inner/leak.nr",
+				"labelled_token/src/leak/mod.nr",
+				"asp_registry/src/main.nr",
+				"labelled_token/src/test/leak.nr",
+			].map((path) => [path, leak]),
+		)
+		expect(emitters(scanned(tree))).toEqual([
+			"asp_registry/src/label_check/leak.nr: emit call",
+			"asp_registry/src/update_lock/inner/leak.nr: emit call",
+			"labelled_token/src/leak/mod.nr: emit call",
+		])
 	})
 })

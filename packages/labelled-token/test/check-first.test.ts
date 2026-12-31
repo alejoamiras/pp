@@ -195,7 +195,7 @@ describe("every check comes before the first write", () => {
 		},
 	)
 
-	// The send pair's two deliveries each push one nullifier in its call after the debit; the others push none.
+	// The send pair's two deliveries each push one nullifier in its call after the debit; the exit pair's burn pushes none.
 	test("and each pair reserves the nullifiers it pushes after its debit", () => {
 		const debit = (name: string) =>
 			contract.find((f) => f.path === TOKEN && f.name === name)?.body.match(/_checked_debit_pair\([^;]*\)/g)

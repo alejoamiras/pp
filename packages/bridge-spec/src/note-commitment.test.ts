@@ -22,7 +22,7 @@ describe("note commitment", () => {
 		expect(BigInt(DOM_SEP__PARTIAL_NOTE_COMMITMENT)).toBe(derived)
 	})
 
-	// The same row of the shared vectors, which the keystone asserts against Noir `pp_hash::birth::note_commitment`.
+	// The same row of the shared vectors, which the keystone asserts against Noir `pp_hash::note::note_commitment`.
 	it("pins the commitment for owner 50, label 7, randomness 42", async () => {
 		expect(await noteCommitment(base)).toBe(0x12c0ec7d940ae6200682ab086cc893fb52bd5c3c84425d7429114991c922ad93n)
 	})
