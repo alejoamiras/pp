@@ -6,15 +6,13 @@ import { type LabelPath, MAX_DEPTH, MAX_SUBTREE_DEPTH } from "./lean-imt-path"
 export {
 	assertLeanImtMember,
 	assertLeanImtMemberOf,
-	BIRTH_SIDE,
-	combinedPath,
-	combineRoots,
 	leanImtRoot,
 	MAX_DEPTH,
 	MAX_SUBTREE_DEPTH,
-	POOL_SIDE,
+	registryPath,
+	registryRoot,
 } from "./lean-imt-path"
-export type { LabelPath, Side } from "./lean-imt-path"
+export type { LabelPath } from "./lean-imt-path"
 
 export type LeanImt = { root: bigint; size: number; path(leafIndex: number): LabelPath }
 
@@ -22,8 +20,8 @@ export type LeanImt = { root: bigint; size: number; path(leafIndex: number): Lab
 export type BuildLeanImtOptions = { onProgress?: (hashed: number, total: number) => void }
 
 /**
- * One subtree: up to 2^18 leaves (past that an old leaf can need depth 19, which leaves no level for
- * the join), each in [1, p): zk-kit's `insertMany` treats a zero right child as absent, so a zero
+ * The pool tree: up to 2^18 leaves (past that an old leaf can need depth 19, which leaves no level for
+ * the registry's top), each in [1, p): zk-kit's `insertMany` treats a zero right child as absent, so a zero
  * leaf could yield a root no path reproduces. Empty → root 0. The leaves are copied, so later edits
  * to the array change nothing. Paths are padded to `MAX_DEPTH` siblings.
  */

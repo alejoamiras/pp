@@ -42,7 +42,7 @@ fn three_leaf_tree_by_hand() {
     assert_lean_imt_member(l0, path(0, []), l0);
 }
 
-// The deepest path a combined root takes: an 18-level subtree path plus the top level.
+// The deepest path a registry root takes: an 18-level pool path plus the top level.
 #[test]
 fn depth_19_is_accepted() {
     let siblings = [7; MAX_DEPTH];

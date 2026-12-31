@@ -32,9 +32,6 @@ pub global FACTORY: EthAddress = EthAddress::from_field(0xFAC7);
 /// The registry crate's committed artifact, read in place like `LABELLED_TOKEN`.
 pub global ASP_REGISTRY: str<44> = "../asp_registry@asp_registry/AspRootRegistry";
 
-/// The birth root beside every pool root these tests post; any non-zero value.
-pub global BIRTH_ROOT: Field = 0xb127;
-
 pub struct Hub {
     pub env: TestEnvironment,
     pub admin: AztecAddress,
@@ -63,15 +60,14 @@ pub unconstrained fn setup_with_registry(registry: AztecAddress) -> Hub {
     deploy_hub(env, admin, AztecAddress::zero(), registry)
 }
 
-/// As `setup`, over a real registry with nothing posted: `admin` is its admin and birth intake,
-/// `poster` its poster.
+/// As `setup`, over a real registry with nothing posted: `admin` is its admin, `poster` its poster.
 pub unconstrained fn setup_with_asp() -> Hub {
     let mut env = TestEnvironment::new();
     let admin = env.create_light_account();
     let poster = env.create_light_account();
     let registry = env.deploy(ASP_REGISTRY).with_public_initializer(
         admin,
-        AspRootRegistry::interface().constructor(admin, poster, admin, EthAddress::from_field(0xa5a5), 900),
+        AspRootRegistry::interface().constructor(admin, poster, EthAddress::from_field(0xa5a5), 900),
     );
     deploy_hub(env, admin, poster, registry)
 }
@@ -130,14 +126,12 @@ unconstrained fn deploy_linked_hub(
 }
 
 /// The path of a pool label posted alone (`post_pool_root(h, hash_1([label]))`): its leaf is the pool
-/// root, so the path is the join alone, beside `BIRTH_ROOT`.
+/// root, so the path is the registry's top level alone, beside 0.
 pub fn only_pool_label() -> LabelPath {
-    let mut siblings = [0; MAX_DEPTH];
-    siblings[0] = BIRTH_ROOT;
-    LabelPath { index: 0, depth: 1, siblings }
+    LabelPath { index: 0, depth: 1, siblings: [0; MAX_DEPTH] }
 }
 
-/// Posts `pool_root` (and a fixed birth root) as the registry's poster, then anchors the next
+/// Posts `pool_root` as the registry's poster, then anchors the next
 /// private call one second later, inside every freshness window.
 pub unconstrained fn post_pool_root(h: Hub, pool_root: Field) {
     post_pool_root_at(h, 1, pool_root);
@@ -156,7 +150,7 @@ pub unconstrained fn post_pool_root_kept(h: Hub, sequence: u64, pool_root: Field
     h.env.set_next_block_timestamp(now);
     h.env.call_public(
         h.poster,
-        AspRootRegistry::at(h.registry).post_root(sequence, pool_root, BIRTH_ROOT, 100 + sequence, now, pool_size, 1, keep_prior),
+        AspRootRegistry::at(h.registry).post_root(sequence, pool_root, 100 + sequence, now, pool_size, keep_prior),
     );
     h.env.mine_block_at(now + 1);
 }

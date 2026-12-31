@@ -115,16 +115,16 @@ const SECTION_TESTS: Record<string, (s: Sections) => string> = {
 				"        assert_lean_imt_member(leaf, path, root);",
 			].join("\n"),
 		),
-	combinedRoot: (s) =>
+	registryRoot: (s) =>
 		sectionTest(
-			"combined_root",
-			"(Field, Field, Field, Field, Field, LabelPath)",
-			s.combinedRoot.map((c) => tuple([n(c.label), n(c.leaf), n(c.poolRoot), n(c.birthRoot), n(c.root), path(c)])),
+			"registry_root",
+			"(Field, Field, Field, Field, LabelPath)",
+			s.registryRoot.map((c) => tuple([n(c.label), n(c.leaf), n(c.poolRoot), n(c.root), path(c)])),
 			[
-				"        let (label, leaf, pool, birth, root, path) = cases[i];",
-				'        assert(hash_1([label]) == leaf, f"combinedRoot[{i}]");',
-				'        assert(hash_2([pool, birth]) == root, f"combinedRoot[{i}]");',
-				'        assert(lean_imt_root(leaf, path) == root, f"combinedRoot[{i}]");',
+				"        let (label, leaf, pool, root, path) = cases[i];",
+				'        assert(hash_1([label]) == leaf, f"registryRoot[{i}]");',
+				'        assert(hash_2([pool, 0]) == root, f"registryRoot[{i}]");',
+				'        assert(lean_imt_root(leaf, path) == root, f"registryRoot[{i}]");',
 				"        assert_lean_imt_member(leaf, path, root);",
 			].join("\n"),
 		),
@@ -564,7 +564,7 @@ export function renderNoir(s: Sections): string {
 		"commitment",
 		"aspLeaf",
 		"leanImt",
-		"combinedRoot",
+		"registryRoot",
 		"claimSecretHash",
 		"noteCommitment",
 		"noteHash",

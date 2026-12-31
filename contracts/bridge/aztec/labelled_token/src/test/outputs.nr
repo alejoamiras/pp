@@ -3,7 +3,7 @@ use crate::{
     LabelledToken,
     note::LabelledNote,
     outputs::{DOM_SEP__PP_OUTPUT_RANDOMNESS, OUTPUT_EFFECT_ID, OUTPUT_SEED_CAPSULE},
-    test::{paths::{BIRTH_ROOT, POOL_PATHS, POOL_ROOT}, utils::{drop_seed, L, mint, post_now, SEED, setup, store_seed}},
+    test::{paths::{POOL_PATHS, POOL_ROOT}, utils::{drop_seed, L, mint, post_now, SEED, setup, store_seed}},
 };
 use asp_registry::label_check::LabelPath;
 use aztec::{
@@ -24,7 +24,7 @@ unconstrained fn outputs_draw_distinct_randomness_across_frames() {
     let s = setup();
     mint(s, s.user, 10, L);
     mint(s, s.user, 10, L);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     let mut amounts = [0; 8];
     let mut labels = [0; 8];
     let mut paths: [LabelPath; 8] = [POOL_PATHS[0]; 8];

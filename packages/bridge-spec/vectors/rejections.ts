@@ -2,7 +2,7 @@ import type { SpecErrorCode } from "../src/fields"
 import { BN254_P, U128_MAX, U160_LIMIT } from "../src/fields"
 import { circomPoseidon2 } from "../src/hash"
 import { encodeValidityPayloadV1 } from "../src/aztec/da"
-import { combineRoots, MAX_DEPTH } from "../src/lean-imt"
+import { MAX_DEPTH, registryRoot } from "../src/lean-imt"
 
 /** Which implementations can even hold the input: Solidity's `address` and Noir's `Field`/`u128` cannot hold some. */
 export type Lang = "ts" | "sol" | "nr"
@@ -17,8 +17,8 @@ export type Rejection = {
 		| "ragequitContent"
 		| "leanImtRoot"
 		| "assertLeanImtMember"
-		| "combineRoots"
-		| "combinedPath"
+		| "registryRoot"
+		| "registryPath"
 		| "decodeValidityPayload"
 	langs: readonly Lang[]
 	/** Every number a 32-byte hex word (a payee too, since one case is ≥ 2^160); `index` and `depth` integers. */
@@ -42,11 +42,10 @@ const exit = { payee: PAYEE, amount: ONE }
 const rq = { payee: PAYEE, amount: ONE, label: ONE }
 const leaf = w(0x1234n)
 
-// A label one level deep in the pool subtree, beside a nonempty birth subtree.
+// A label one level deep in the pool tree, under the registry's root over it.
 const POOL_SIBLING = 0x5678n
-const POOL_SUB_ROOT = circomPoseidon2(0x1234n, POOL_SIBLING)
-const BIRTH_ROOT = 0xb127n
-const COMBINED = w(combineRoots(POOL_SUB_ROOT, BIRTH_ROOT))
+const POOL_ROOT = circomPoseidon2(0x1234n, POOL_SIBLING)
+const REGISTRY = w(registryRoot(POOL_ROOT))
 
 // A well-formed S1 payload; each validity rejection breaks one of its fields. The decoder checks shape, not the
 // signature, so the key need not be on the curve.
@@ -146,49 +145,35 @@ export const REJECTIONS: readonly Rejection[] = [
 	{ name: "out_amount_max", fn: "exitContent", langs: TS_SOL, args: { ...exit, amount: WORD_MAX }, error: "AmountOutOfRange" },
 	{ name: "rq_amount_max", fn: "ragequitContent", langs: TS_SOL, args: { ...rq, amount: WORD_MAX }, error: "AmountOutOfRange" },
 	{ name: "rq_label_max", fn: "ragequitContent", langs: TS_SOL, args: { ...rq, label: WORD_MAX }, error: "LabelOutOfRange" },
-	// The combined root: a birth-side path where the birth list is empty proves nothing.
+	// The registry's root: only a path whose top step leaves the node on the left, beside 0, proves anything.
 	{
-		name: "combined_empty_birth_side",
+		name: "registry_right_of_pool",
 		fn: "assertLeanImtMember",
 		langs: TS_NR,
-		args: { leaf, root: w(combineRoots(POOL_SUB_ROOT, 0n)), index: 1, depth: 1, siblings: siblings(POOL_SUB_ROOT) },
+		args: { leaf, root: REGISTRY, index: 1, depth: 1, siblings: siblings(POOL_ROOT) },
 		error: "NotMember",
 	},
 	{
-		name: "combined_wrong_side",
+		name: "registry_top_right",
 		fn: "assertLeanImtMember",
 		langs: TS_NR,
-		args: { leaf, root: COMBINED, index: 2, depth: 2, siblings: siblings(POOL_SIBLING, BIRTH_ROOT) },
+		args: { leaf, root: REGISTRY, index: 2, depth: 2, siblings: siblings(POOL_SIBLING, 0n) },
 		error: "NotMember",
 	},
 	{
-		name: "combined_subtree_only",
+		name: "registry_pool_tree_only",
 		fn: "assertLeanImtMember",
 		langs: TS_NR,
-		args: { leaf, root: COMBINED, index: 0, depth: 1, siblings: siblings(POOL_SIBLING) },
+		args: { leaf, root: REGISTRY, index: 0, depth: 1, siblings: siblings(POOL_SIBLING) },
 		error: "NotMember",
 	},
-	{ name: "combine_pool_zero", fn: "combineRoots", langs: ["ts"], args: { pool: w(0n), birth: w(BIRTH_ROOT) }, error: "ZeroRoot" },
+	{ name: "registry_root_pool_zero", fn: "registryRoot", langs: ["ts"], args: { pool: w(0n) }, error: "ZeroRoot" },
 	{
-		name: "combined_path_depth_20",
-		fn: "combinedPath",
+		name: "registry_path_depth_20",
+		fn: "registryPath",
 		langs: ["ts"],
-		args: { index: 0, depth: 19, siblings: siblings(...Array<bigint>(19).fill(1n)), side: 0, other: w(BIRTH_ROOT) },
+		args: { index: 0, depth: 19, siblings: siblings(...Array<bigint>(19).fill(1n)) },
 		error: "DepthOutOfRange",
-	},
-	{
-		name: "combined_path_side_2",
-		fn: "combinedPath",
-		langs: ["ts"],
-		args: { index: 0, depth: 1, siblings: siblings(POOL_SIBLING), side: 2, other: w(BIRTH_ROOT) },
-		error: "SideOutOfRange",
-	},
-	{
-		name: "combined_path_birth_side_pool_zero",
-		fn: "combinedPath",
-		langs: ["ts"],
-		args: { index: 0, depth: 1, siblings: siblings(POOL_SIBLING), side: 1, other: w(0n) },
-		error: "ZeroRoot",
 	},
 	...(
 		[

@@ -11,9 +11,9 @@ a new version (§ Adding v2), never an edit of v1.
 
 | Import | What | Loads Barretenberg |
 |---|---|---|
-| `@pp/bridge-spec` | `TAGS`, `BN254_P`, `U128_MAX`, `MAX_DEPTH`, `MAX_SUBTREE_DEPTH`, `POOL_SIDE`, `BIRTH_SIDE`, `sha256ToField`, `bridgeDataV1`, `bridgeContentV1`, `exitContentV1`, `ragequitContentV1`, `circomPoseidon1/2`, `changeCommitment`, `aspLeaf`, `buildLeanImt`, `leanImtRoot`, `assertLeanImtMember`, `combineRoots`, `combinedPath`, `bridgeKeysTypedData`, `BRIDGE_KEYS_TEXT`, `deriveClaimKey`, `deriveClaimSalt`, `claimSecretHash`, `SpecRangeError` | no (`claimSecretHash` imports the mirror lazily) |
+| `@pp/bridge-spec` | `TAGS`, `BN254_P`, `U128_MAX`, `MAX_DEPTH`, `MAX_SUBTREE_DEPTH`, `sha256ToField`, `bridgeDataV1`, `bridgeContentV1`, `exitContentV1`, `ragequitContentV1`, `circomPoseidon1/2`, `changeCommitment`, `aspLeaf`, `buildLeanImt`, `leanImtRoot`, `assertLeanImtMember`, `registryRoot`, `registryPath`, `bridgeKeysTypedData`, `BRIDGE_KEYS_TEXT`, `deriveClaimKey`, `deriveClaimSalt`, `claimSecretHash`, `SpecRangeError` | no (`claimSecretHash` imports the mirror lazily) |
 | `@pp/bridge-spec/cosign` | the exit co-signature digest and exit id (`cosignExitDigestV2`, `cosignExitPreimageV2`, `exitIdOf`, `l2ToL1MessageHash`, `COSIGN_EXIT_V2`, `MAX_L2_TO_L1_MSGS_PER_TX`), also on the root entry | no |
-| `@pp/bridge-spec/aztec/asp-record` | the ASP record and its signature's digest (`aspRecordPreimageV1`, `aspRecordDigestV1`, `ASP_RECORD_V1`, `MAX_OBSERVATION_LAG`; § The ASP record signature) | no |
+| `@pp/bridge-spec/aztec/asp-record` | the ASP record and its signature's digest (`aspRecordPreimageV2`, `aspRecordDigestV2`, `ASP_RECORD_V2`, `MAX_OBSERVATION_LAG`; § The ASP record signature) | no |
 | `@pp/bridge-spec/claim-secret` | the claim-secret mirror of Noir `claim_secret_lib` (`deriveTokenClaimSecret`, `tokenClaimSecretHash`) | yes |
 | `@pp/bridge-spec/note-commitment` | `noteCommitment`, `DOM_SEP__PARTIAL_NOTE_COMMITMENT` (§ The note commitment) | on the first call (async Poseidon) |
 | `@pp/bridge-spec/aztec` | the Aztec-side derivations over `@aztec-labs/*`: the hub instance for a factory (`hubInstance`, `hubSalt`), the token instance a hub derives for an ERC-20 (`hubTokenInstance`, `hubTokenConstructorArgs`, `hubTokenSalt`), the factory's `register` message and its words (`registerContentHash`, `registerSecretHash`, `REGISTER_SELECTOR`, `toWord`, `fromWord`, `wordToNoirString`), the Inbox message key of a bridge (`bridgeMessageKey`) and the nullifier its claim emits (`claimNullifier`); the note and message hashes, `linkHashV1`, `validityDigestV1` and the S1 DA codec (§ Aztec hashes and the validity signature) | yes |
@@ -66,9 +66,8 @@ message. Checks run in argument order.
 | `index < 2^depth` | `IndexOutOfRange` | ✓ | — | ✓ |
 | siblings past `depth` are 0 (TS: exactly 19 siblings) | `SiblingOutOfRange` | ✓ | — | ✓ |
 | `root ≠ 0` | `ZeroRoot` | ✓ | — | ✓ |
-| `combinedPath`: the subtree path's `depth ≤ 18` (`MAX_SUBTREE_DEPTH`) | `DepthOutOfRange` | ✓ | — | — |
-| `combinedPath`: `side` is `POOL_SIDE` (0) or `BIRTH_SIDE` (1) | `SideOutOfRange` | ✓ | — | — |
-| `combineRoots`: pool root `≠ 0`; `combinedPath`: a birth-side label's pool root `≠ 0` | `ZeroRoot` | ✓ | — | — |
+| `registryPath`: the pool path's `depth ≤ 18` (`MAX_SUBTREE_DEPTH`) | `DepthOutOfRange` | ✓ | — | — |
+| `registryRoot`: pool root `≠ 0` | `ZeroRoot` | ✓ | — | — |
 | the path's root equals `root` | `NotMember` | ✓ | — | ✓ |
 
 TS also refuses any hash or tree input `≥ p` (`FieldOutOfRange`; `poseidon-lite` would reduce it
@@ -131,10 +130,11 @@ is 1 when the node is the right child at level `i`, and siblings past `depth` ar
 tree's root is 0 and admits nothing. Noir loops over all 19 levels, orders each pair by its index
 bit, hashes once and keeps the parent only below `depth`; its cost is in `pp_hash/README.md`.
 
-The registry's root is `combineRoots(poolRoot, birthRoot)`, the two lists' roots hashed as one
-pair. `combinedPath` extends a path inside one list (depth at most `MAX_SUBTREE_DEPTH`) by that
-level: the other list's root is the sibling at `depth` and `side` is the direction bit, so one path
-of depth at most 19 proves a label in either list against the one root.
+The registry's root is `registryRoot(poolRoot) = circomPoseidon2(poolRoot, 0)`. `registryPath`
+extends a path inside the pool tree (depth at most `MAX_SUBTREE_DEPTH`) by that level: the node is
+the left child and its sibling 0, so one path of depth at most 19 proves a pool label against the
+registry's root. A path whose top step puts the node on the right would need a node of 0 below it,
+which no leaf hashes to, so it proves nothing.
 
 Known limits:
 
@@ -142,7 +142,7 @@ Known limits:
   Nothing derives a position or a nullifier from a path, and callers hash `hash_1([label])`
   themselves. Revisit if a caller needs an authenticated position or accepts a prover-chosen leaf.
 - **Trees above 2^18 leaves are refused**, since an old leaf could then need depth 19. Revisit before
-  either tree nears the cap; raising it changes circuit cost and the witness.
+  the pool tree nears the cap; raising it changes circuit cost and the witness.
 
 ## Exit co-signature (cosign v2)
 
@@ -222,36 +222,35 @@ payload hash included, and `pp_hash::validity`'s decoder to each payload's recor
 ## The ASP record signature
 
 An ASP key signs what it observed, laid out as the ASP root registry's `RootRecord` and bound to one
-deployment (`@pp/bridge-spec/aztec/asp-record`). The digest is the full `sha256` of a 384-byte preimage, twelve 32-byte
+deployment (`@pp/bridge-spec/aztec/asp-record`). The digest is the full `sha256` of a 352-byte preimage, eleven 32-byte
 words in this order, each value big-endian in its word as `abi.encode` lays out a `uint256`:
 
 | Word | Value | Range |
 |---|---|---|
-| 0 | `ASP_RECORD_V1`: the ASCII `pp.bridge.asp.record.v1` read as a big-endian integer | fixed |
+| 0 | `ASP_RECORD_V2`: the ASCII `pp.bridge.asp.record.v2` read as a big-endian integer | fixed |
 | 1 | `chainId`, the L1 chain | 1 to 2²⁵⁶ − 1 |
 | 2 | `rollupVersion` | 0 to 2²⁵⁶ − 1 |
 | 3 | `registry`, the registry's Aztec address, as its 32 bytes | 1 to p − 1 |
 | 4 | `sequence` | 0 to 2⁶⁴ − 1 |
 | 5 | `poolRoot` | 1 to p − 1 |
-| 6 | `birthRoot` | 0 to p − 1 |
-| 7 | `l1Block`, the Ethereum block the pool's root was read at | 0 to 2⁶⁴ − 1 |
-| 8 | `rootTime`, that block's time | 0 to 2⁶⁴ − 1 |
-| 9 | `root` | 1 to p − 1 |
-| 10 | `priorRoot`, a replaced root still live, or 0 | 0 to p − 1 |
-| 11 | `signedAt`, the Aztec time of the signature | 0 to 2⁶⁴ − 1 |
+| 6 | `l1Block`, the Ethereum block the pool's root was read at | 0 to 2⁶⁴ − 1 |
+| 7 | `rootTime`, that block's time | 0 to 2⁶⁴ − 1 |
+| 8 | `root` | 1 to p − 1 |
+| 9 | `priorRoot`, a replaced root still live, or 0 | 0 to p − 1 |
+| 10 | `signedAt`, the Aztec time of the signature | 0 to 2⁶⁴ − 1 |
 
-Words 4 to 10 follow the registry's `RootRecord`, field for field and in its storage order. The digest
+Words 4 to 9 follow the registry's `RootRecord`, field for field and in its storage order. The digest
 refuses a value outside its range and checks no relation between words: what makes a record live, `root =
-combineRoots(poolRoot, birthRoot)` included, is the verifier's rule. The signature is 65 bytes `r ‖ s ‖ v`
+registryRoot(poolRoot)` included, is the verifier's rule. The signature is 65 bytes `r ‖ s ‖ v`
 over the raw digest (no EIP-191 prefix), `v ∈ {27, 28}` and `s ≤ n/2`; a verifier refuses any other form.
 
-`vectors/asp-record-gen.ts` writes `vectors/asp-record-v1.json` (`vectors:asp`, `vectors:asp:check`):
+`vectors/asp-record-gen.ts` writes `vectors/asp-record-v2.json` (`vectors:asp`, `vectors:asp:check`):
 - `cases`: every word at its smallest, then at its largest, then four drawn records, each with its preimage,
   digest, signer and signature (viem's RFC 6979);
 - `rejections`: the smallest record with one word past one bound per row, with the error code.
 
 Read by `src/aztec/asp-record.test.ts`, bridge-core's `src/client/validity-request/asp-record.test.ts`, and
-`contracts/bridge/evm/test/AspRecordV1.t.sol`, which builds each case's preimage from the words and this
+`contracts/bridge/evm/test/AspRecordV2.t.sol`, which builds each case's preimage from the words and this
 section's layout, then checks the digest with the `sha256` precompile, the signature's form, and the signer
 with `ecrecover`. The TypeScript test also rebuilds each preimage with viem's ABI encoder.
 
@@ -268,10 +267,10 @@ from a 131,073-leaf tree) copied into the corpus.
 | `tags` | 4 | TS, Solidity, Noir (no data tag) |
 | `data` | 66 | TS, Solidity |
 | `in`, `out`, `ragequit` | 73, 69, 71 | TS, Solidity, Noir |
-| `rejections` | 49, each tagged with the languages whose types hold its input | TS, Solidity, Noir |
+| `rejections` | 47, each tagged with the languages whose types hold its input | TS, Solidity, Noir |
 | `hash1`, `hash2`, `commitment`, `aspLeaf` | 20, 19, 17, 17 | TS, Noir |
 | `leanImt` | 31: every leaf of 1-, 2-, 3-, 4-, 5- and 7-leaf trees, two of 11, the anchor paths | TS, Noir |
-| `combinedRoot` | 16 | TS, Noir |
+| `registryRoot` | 12: pool labels against `registryRoot`, a one-leaf pool and a depth-19 path among them | TS, Noir |
 | `bridgeKeys` | 6: chain ids 1 and 2^53 − 1, then drawn accounts and deployments, each with its EIP-712 digest | TS |
 | `claimKey`, `claimSalt` | 7 (one bridge-keys signature in three forms, each row with its signer and deployment), 8 | TS |
 | `claimSecretHash` | 8 | TS, Noir |
@@ -308,7 +307,7 @@ by independent code (RFC 5869, WebCrypto HKDF, viem `encodeAbiParameters`); thos
 | `vectors` | — (writes both files; commit both) |
 | `vectors:check` | unit tests (both files equal a fresh generation, byte for byte) |
 | `vectors:cosign:check` | unit tests (`cosign-v2.json` equals a fresh generation) |
-| `vectors:asp:check` | unit tests (`asp-record-v1.json` equals a fresh generation) |
+| `vectors:asp:check` | unit tests (`asp-record-v2.json` equals a fresh generation) |
 | `vectors:mutate -- --suite ts`, `-- --suite cosign-ts` | unit tests |
 | `vectors:mutate -- --suite sol`, `-- --suite cosign-sol` | forge (needs Foundry 1.7.1 on `PATH`) |
 | `vectors:nargo`, `vectors:mutate -- --suite nr` | nargo (needs the Aztec toolchain: `AZTEC_HOME`, else `~/.aztec/versions/<pin>`) |

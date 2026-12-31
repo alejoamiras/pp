@@ -5,7 +5,7 @@ import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { TxExecutionResult } from "@aztec-labs/aztec.js/tx"
 import { createAztecNodeDebugClient } from "@aztec-labs/stdlib/interfaces/client"
 import { connectL2, connectPeer, createActor, freshActorSecret, type L2Base, settled } from "@pp/bridge-core/sandbox"
-import { combineRoots } from "@pp/bridge-spec"
+import { registryRoot } from "@pp/bridge-spec"
 import { beforeAll, describe, expect, inject, test } from "vitest"
 import { land, prove } from "./internals"
 import { deployRegistry, type Registry, type Tree, tree } from "./registry"
@@ -15,11 +15,9 @@ const L = 0x1abe1n
 const SPEND_WINDOW = 600n
 const LIVE = tree([L, 0x2abe1n])
 const REVOKED = tree([0x2abe1n])
-const BIRTH = tree([0xb1abe1n])
-const BIRTH_NEXT = tree([0xb2abe1n])
-// Each a superset of the one before: posts that only add.
-const BIRTH_MORE = tree([0xb1abe1n, 0xb2abe1n])
-const BIRTH_MOST = tree([0xb1abe1n, 0xb2abe1n, 0xb3abe1n])
+// Each a superset of the one before: posts that only add, all holding `L`.
+const LIVE_MORE = tree([L, 0x2abe1n, 0x3abe1n])
+const LIVE_MOST = tree([L, 0x2abe1n, 0x3abe1n, 0x4abe1n])
 const nodeUrl = inject("nodeUrl")
 
 type Holder = Device & { stub: Contract; token: Contract }
@@ -50,7 +48,7 @@ beforeAll(async () => {
 	bob = await holder(await connectPeer(nodeUrl))
 })
 
-const heartbeat = () => registry.post(LIVE.root, BIRTH.root)
+const heartbeat = () => registry.post(LIVE.root)
 const settledBalance = (h: Holder, want: bigint) =>
 	settled(
 		() => balance(h.token, h.from),
@@ -60,10 +58,10 @@ const settledBalance = (h: Holder, want: bigint) =>
 const seed = (call: ContractFunctionInteraction) => seeded(call, deployed.token.address)
 const mint = (h: Holder, amount: bigint) => seed(h.stub.methods.mint(deployed.token.address, h.from, amount, L)).send(sendOpts(h) as never)
 const transfer = (h: Holder, to: Holder, amount: bigint, pool: Tree = LIVE) =>
-	seed(h.token.methods.transfer_private(to.from, amount, L, pool.path(L, BIRTH.root)))
+	seed(h.token.methods.transfer_private(to.from, amount, L, pool.path(L)))
 /** The stub's screened exit burn, as the hub's private exit makes it: its public step re-checks the anchored root. */
-const exit = (h: Holder, amount: bigint, birth: Tree = BIRTH) =>
-	seed(h.stub.methods.exit_checked(deployed.token.address, amount, L, LIVE.path(L, birth.root)))
+const exit = (h: Holder, amount: bigint, pool: Tree = LIVE) =>
+	seed(h.stub.methods.exit_checked(deployed.token.address, amount, L, pool.path(L)))
 const ragequit = (h: Holder, amount: bigint) => seed(h.stub.methods.ragequit(deployed.token.address, amount, L))
 
 describe("move: discovery", () => {
@@ -90,13 +88,13 @@ describe("move: anchor vs inclusion", () => {
 		await heartbeat()
 		const proven = await prove(alice, transfer(alice, bob, 10n))
 		expect(proven.expirationTimestamp).toBe(proven.anchorTimestamp + SPEND_WINDOW)
-		await registry.post(REVOKED.root, BIRTH.root)
+		await registry.post(REVOKED.root)
 		expect((await land(base.node, proven)).executionResult).toBe(TxExecutionResult.SUCCESS)
 		await settledBalance(bob, 22n)
 		await expect(transfer(alice, bob, 1n).simulate({ from: alice.from } as never)).rejects.toThrow(/NotMember/)
 	})
 
-	test("a checked exit reverts once a post retires its root, though only birth_root changed; its notes stay spendable, and a transfer proven before the revert is final lands", async () => {
+	test("a checked exit reverts once a post retires its root, though the new root still holds its label; its notes stay spendable, and a transfer proven before the revert is final lands", async () => {
 		await mint(racer, 40n)
 		await mint(racer, 20n)
 		await settledBalance(racer, 60n)
@@ -104,12 +102,12 @@ describe("move: anchor vs inclusion", () => {
 		const proven = await prove(racer, exit(racer, 15n))
 		const calls = proven.tx.getPublicCallRequestsWithCalldata().filter((c) => c.request.contractAddress.equals(deployed.token.address))
 		// `finish_checked_burn(anchored_root)` after the selector: the anchored record's one root, not its time or
-		// either subtree.
-		expect(calls.map((c) => c.calldata.slice(1).map((f) => f.toBigInt()))).toEqual([[combineRoots(LIVE.root, BIRTH.root)]])
+		// the pool root.
+		expect(calls.map((c) => c.calldata.slice(1).map((f) => f.toBigInt()))).toEqual([[registryRoot(LIVE.root)]])
 		// The node reports an assertion without its message: the same bytes passing before the post
-		// and failing after it tie the revert to the new birth root.
+		// and failing after it tie the revert to the new root.
 		expect((await base.node.simulatePublicCalls(proven.tx, false)).revertReason).toBeUndefined()
-		await registry.post(LIVE.root, BIRTH_NEXT.root)
+		await registry.post(LIVE_MORE.root)
 		expect((await base.node.simulatePublicCalls(proven.tx, false)).revertReason?.message).toMatch(/^Assertion failed/)
 		const receipt = await land(base.node, proven)
 		expect(receipt.executionResult).toBe(TxExecutionResult.REVERTED)
@@ -117,16 +115,16 @@ describe("move: anchor vs inclusion", () => {
 		expect(await values(racer.token, racer.from, L)).toEqual([40n, 20n])
 
 		// A transfer proven right after the revert lands before a later block makes that revert final, which is when
-		// the wallet drops whatever it left behind. The label's leaf stays on the pool side, so a path under the
-		// record that reverted the exit still checks.
+		// the wallet drops whatever it left behind. The label stays in the pool, so a path under the record that
+		// reverted the exit still checks.
 		const bobBefore = await balance(bob.token, bob.from)
-		const sent = await prove(racer, seed(racer.token.methods.transfer_private(bob.from, 5n, L, LIVE.path(L, BIRTH_NEXT.root))))
+		const sent = await prove(racer, seed(racer.token.methods.transfer_private(bob.from, 5n, L, LIVE_MORE.path(L))))
 		expect(await base.node.getBlockNumber("finalized"), "transfer proven before its revert is final").toBeLessThan(reverted)
 		expect((await land(base.node, sent)).executionResult).toBe(TxExecutionResult.SUCCESS)
 
 		// Then two more spends that make change, each proven once the one before lands.
 		for (const [name, call] of [
-			["checked exit", exit(racer, 10n, BIRTH_NEXT)],
+			["checked exit", exit(racer, 10n, LIVE_MORE)],
 			["partial ragequit", ragequit(racer, 10n)],
 		] as const) {
 			expect((await land(base.node, await prove(racer, call))).executionResult, name).toBe(TxExecutionResult.SUCCESS)
@@ -146,7 +144,7 @@ describe("move: anchor vs inclusion", () => {
 
 		await heartbeat()
 		const aba = await prove(fresh, exit(fresh, 5n))
-		await registry.post(REVOKED.root, BIRTH.root)
+		await registry.post(REVOKED.root)
 		await heartbeat()
 		expect((await land(base.node, aba)).executionResult).toBe(TxExecutionResult.SUCCESS)
 		await settledBalance(fresh, 15n)
@@ -157,12 +155,12 @@ describe("move: anchor vs inclusion", () => {
 		await settledBalance(fresh, 24n)
 		await heartbeat()
 		const kept = await prove(fresh, exit(fresh, 2n))
-		await registry.post(LIVE.root, BIRTH_MORE.root, true)
+		await registry.post(LIVE_MORE.root, true)
 		expect((await land(base.node, kept)).executionResult).toBe(TxExecutionResult.SUCCESS)
 		await settledBalance(fresh, 22n)
 		// Proven at an anchor whose record holds the first root only as its prior.
 		const dropped = await prove(fresh, exit(fresh, 3n))
-		await registry.post(LIVE.root, BIRTH_MOST.root, true)
+		await registry.post(LIVE_MOST.root, true)
 		expect((await land(base.node, dropped)).executionResult).toBe(TxExecutionResult.REVERTED)
 		await settledBalance(fresh, 22n)
 	})

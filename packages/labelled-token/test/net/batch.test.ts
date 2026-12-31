@@ -20,7 +20,6 @@ const HEAVY_NOTES = [6, 6, 6, 5, 5, 5, 5, 5]
 // Seven labels of 8 ten-unit notes: 6 of them, each returning change, are the most a first contact carries.
 const WIDE = [0x3ad01n, 0x3ad02n, 0x3ad03n, 0x3ad04n, 0x3ad05n, 0x3ad06n, 0x3ad07n]
 const POOL = tree([...L, ...HEAVY, ...WIDE])
-const BIRTH = tree([0xb3abe1n])
 const nodeUrl = inject("nodeUrl")
 
 type Holder = Device & { stub: Contract; token: Contract }
@@ -50,7 +49,7 @@ beforeAll(async () => {
 	recipient = await holder(await connectPeer(nodeUrl))
 	for (const l of L)
 		await withSeed(sender.stub.methods.mint(deployed.token.address, sender.from, 100n, l)).send(sendOpts(sender) as never)
-	await registry.post(POOL.root, BIRTH.root)
+	await registry.post(POOL.root)
 	await settled(
 		() => balance(sender.token, sender.from),
 		(v) => v === 500n,
@@ -59,7 +58,7 @@ beforeAll(async () => {
 })
 
 const transfers = (labels: bigint[], amount: bigint) =>
-	oneSeed(labels.map((l) => sender.token.methods.transfer_private(recipient.from, amount, l, POOL.path(l, BIRTH.root))))
+	oneSeed(labels.map((l) => sender.token.methods.transfer_private(recipient.from, amount, l, POOL.path(l))))
 
 describe("batch: the entrypoint's bound", () => {
 	test("four label sends to a new recipient land in one transaction, a fifth is refused, and the recipient reads that and the next send whole", async () => {
@@ -112,7 +111,7 @@ async function seed(to: AztecAddress, labelList: bigint[], counts: number[]): Pr
 		(v) => v === before + minted,
 		"the sender's seed",
 	)
-	await registry.post(POOL.root, BIRTH.root)
+	await registry.post(POOL.root)
 	for (let round = 0; round < Math.max(...counts); round++) {
 		const parts = labelList.flatMap((l, i): [bigint, bigint][] => ((counts[i] ?? 0) > round ? [[l, 10n]] : []))
 		await withSeed(sender.token.methods.transfer_private_labels(to, ...slots(parts))).send(sendOpts(sender) as never)
@@ -128,12 +127,12 @@ const SLOTS = 8
 
 /** `transfer_private_labels`'s arguments: slot `i` pays `parts[i]`, the rest are unused. */
 function slots(parts: [bigint, bigint][]): [bigint[], bigint[], PathArg[]] {
-	const unused = { ...POOL.path(L[0] as bigint, BIRTH.root), index: 0, depth: 0 }
+	const unused = { ...POOL.path(L[0] as bigint), index: 0, depth: 0 }
 	unused.siblings = unused.siblings.map(() => 0n)
 	return [
 		Array.from({ length: SLOTS }, (_, i) => parts[i]?.[1] ?? 0n),
 		Array.from({ length: SLOTS }, (_, i) => parts[i]?.[0] ?? 0n),
-		Array.from({ length: SLOTS }, (_, i) => (parts[i] ? POOL.path(parts[i][0], BIRTH.root) : unused)),
+		Array.from({ length: SLOTS }, (_, i) => (parts[i] ? POOL.path(parts[i][0]) : unused)),
 	]
 }
 

@@ -27,7 +27,7 @@ pub struct Setup {
 }
 
 /// The stub is the minter, holding neither a TEE registry nor its recipient, so discovery takes every output; the
-/// real registry is deployed with nothing posted, `admin` as its admin and birth intake, `poster` as its poster.
+/// real registry is deployed with nothing posted, `admin` as its admin, `poster` as its poster.
 pub unconstrained fn setup() -> Setup {
     let mut env = TestEnvironment::new();
     let admin = env.create_light_account();
@@ -36,7 +36,7 @@ pub unconstrained fn setup() -> Setup {
     deploy_token(env, admin, poster, registry)
 }
 
-/// A registry with nothing posted: `admin` is its admin and birth intake, `poster` its poster.
+/// A registry with nothing posted: `admin` is its admin, `poster` its poster.
 pub unconstrained fn deploy_registry(
     env: &mut TestEnvironment,
     admin: AztecAddress,
@@ -44,7 +44,7 @@ pub unconstrained fn deploy_registry(
 ) -> AztecAddress {
     env.deploy("@asp_registry/AspRootRegistry").with_public_initializer(
         admin,
-        AspRootRegistry::interface().constructor(admin, poster, admin, EthAddress::from_field(0xa5a5), 900),
+        AspRootRegistry::interface().constructor(admin, poster, EthAddress::from_field(0xa5a5), 900),
     )
 }
 
@@ -86,9 +86,9 @@ pub unconstrained fn t0(s: Setup) -> u64 {
     s.env.last_block_timestamp() + 100_000
 }
 
-/// The poster posts both roots at `now`, as read from an Ethereum block of that time, retiring the prior.
-pub unconstrained fn post(s: Setup, now: u64, sequence: u64, pool_root: Field, birth_root: Field) {
-    post_kept(s, now, sequence, pool_root, birth_root, 0);
+/// The poster posts `pool_root` at `now`, as read from an Ethereum block of that time, retiring the prior.
+pub unconstrained fn post(s: Setup, now: u64, sequence: u64, pool_root: Field) {
+    post_kept(s, now, sequence, pool_root, 0);
 }
 
 /// As `post`, keeping `keep_prior` as the prior root when it names the record this post replaces.
@@ -97,30 +97,20 @@ pub unconstrained fn post_kept(
     now: u64,
     sequence: u64,
     pool_root: Field,
-    birth_root: Field,
     keep_prior: Field,
 ) {
     s.env.set_next_block_timestamp(now);
     // The token reads no list length, so any length the registry accepts will do.
     s.env.call_public(
         s.poster,
-        AspRootRegistry::at(s.registry).post_root(
-            sequence,
-            pool_root,
-            birth_root,
-            100 + sequence,
-            now,
-            1,
-            (birth_root != 0) as u32,
-            keep_prior,
-        ),
+        AspRootRegistry::at(s.registry).post_root(sequence, pool_root, 100 + sequence, now, 1, keep_prior),
     );
 }
 
-/// Posts both roots at `t0` and anchors the next private call one second later.
-pub unconstrained fn post_now(s: Setup, pool_root: Field, birth_root: Field) {
+/// Posts `pool_root` at `t0` and anchors the next private call one second later.
+pub unconstrained fn post_now(s: Setup, pool_root: Field) {
     let now = t0(s);
-    post(s, now, 1, pool_root, birth_root);
+    post(s, now, 1, pool_root);
     s.env.mine_block_at(now + 1);
 }
 

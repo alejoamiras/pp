@@ -9,16 +9,14 @@ use pp_hash::hash_1;
 
 global PAYEE: EthAddress = EthAddress::from_field(0xbeef);
 
-/// The admin sets the birth intake to zero, then replaces the poster, which clears the record's roots. The record
-/// must be live before: posted, with a root.
+/// The admin replaces the poster, which clears the record's roots. The record must be live before: posted, with a
+/// root.
 unconstrained fn pause_and_clear(h: Hub) {
     let registry = AspRootRegistry::at(h.registry);
     let live = h.env.view_public(registry.get_current());
     assert(live.sequence > 0);
     assert(live.root != 0);
-    h.env.call_public(h.admin, registry.set_birth_intake(AztecAddress::zero()));
     h.env.call_public(h.admin, registry.set_poster(AztecAddress::from_field(0x9057e2)));
-    assert(h.env.view_public(registry.get_birth_intake()).is_zero());
     let record = h.env.view_public(registry.get_current());
     assert_eq(record.root, 0);
     assert_eq(record.prior_root, 0);

@@ -4,14 +4,14 @@ pragma solidity >=0.8.27;
 import {Test} from "forge-std/Test.sol";
 
 /// The ASP record signature as `packages/bridge-spec/README.md` states it (§ The ASP record signature), rebuilt from
-/// that layout alone against `packages/bridge-spec/vectors/asp-record-v1.json`: each case's words in their ranges, its
-/// 384-byte preimage, the `sha256` digest, the signature's form, and the signer `ecrecover` gives for the raw digest.
+/// that layout alone against `packages/bridge-spec/vectors/asp-record-v2.json`: each case's words in their ranges, its
+/// 352-byte preimage, the `sha256` digest, the signature's form, and the signer `ecrecover` gives for the raw digest.
 /// The case count and the two edge rows are written here by hand. The suite detects a changed case count or incorrect
 /// endpoints in either edge row. `BRIDGE_SPEC_ASP_VECTORS` points the suite at another copy inside the read grant.
-contract AspRecordV1Test is Test {
+contract AspRecordV2Test is Test {
     uint256 internal constant CASES = 6;
-    uint256 internal constant WORDS = 12;
-    string internal constant ASCII = "pp.bridge.asp.record.v1";
+    uint256 internal constant WORDS = 11;
+    string internal constant ASCII = "pp.bridge.asp.record.v2";
     /// The BN254 scalar field modulus.
     uint256 internal constant P = 21888242871839275222246405745257275088548364400416034343698204186575808495617;
     /// Half the secp256k1 group order: the largest `s` a verifier takes.
@@ -22,7 +22,7 @@ contract AspRecordV1Test is Test {
 
     function setUp() public {
         json = vm.readFile(
-            vm.envOr("BRIDGE_SPEC_ASP_VECTORS", string("../../../packages/bridge-spec/vectors/asp-record-v1.json"))
+            vm.envOr("BRIDGE_SPEC_ASP_VECTORS", string("../../../packages/bridge-spec/vectors/asp-record-v2.json"))
         );
     }
 
@@ -39,10 +39,10 @@ contract AspRecordV1Test is Test {
 
     /// The first case holds every word at the bottom of its range, the second at the top.
     function test_edges() public view {
-        uint256[WORDS] memory low = [uint256(_tag()), 1, 0, 1, 0, 1, 0, 0, 0, 1, 0, 0];
+        uint256[WORDS] memory low = [uint256(_tag()), 1, 0, 1, 0, 1, 0, 0, 1, 0, 0];
         uint256 max = type(uint256).max;
         uint256[WORDS] memory high =
-            [uint256(_tag()), max, max, P - 1, U64_MAX, P - 1, P - 1, U64_MAX, U64_MAX, P - 1, P - 1, U64_MAX];
+            [uint256(_tag()), max, max, P - 1, U64_MAX, P - 1, U64_MAX, U64_MAX, P - 1, P - 1, U64_MAX];
         bytes32[WORDS] memory first = _words(".cases[0].", "cases[0]");
         bytes32[WORDS] memory second = _words(".cases[1].", "cases[1]");
         // Word 0 is the tag, which `test_tag` holds.
@@ -78,7 +78,7 @@ contract AspRecordV1Test is Test {
         }
     }
 
-    /// The README's twelve words in its order, each value held to its range there where that is narrower than a word.
+    /// The README's eleven words in its order, each value held to its range there where that is narrower than a word.
     function _words(string memory c, string memory row) internal view returns (bytes32[WORDS] memory w) {
         w[0] = _tag();
         w[1] = bytes32(_atLeast1(_u(c, "chainId"), row, "chainId"));
@@ -86,12 +86,11 @@ contract AspRecordV1Test is Test {
         w[3] = bytes32(_field(uint256(vm.parseJsonBytes32(json, string.concat(c, "registry"))), true, row, "registry"));
         w[4] = bytes32(_u64(c, row, "sequence"));
         w[5] = bytes32(_field(_u(c, "poolRoot"), true, row, "poolRoot"));
-        w[6] = bytes32(_field(_u(c, "birthRoot"), false, row, "birthRoot"));
-        w[7] = bytes32(_u64(c, row, "l1Block"));
-        w[8] = bytes32(_u64(c, row, "rootTime"));
-        w[9] = bytes32(_field(_u(c, "root"), true, row, "root"));
-        w[10] = bytes32(_field(_u(c, "priorRoot"), false, row, "priorRoot"));
-        w[11] = bytes32(_u64(c, row, "signedAt"));
+        w[6] = bytes32(_u64(c, row, "l1Block"));
+        w[7] = bytes32(_u64(c, row, "rootTime"));
+        w[8] = bytes32(_field(_u(c, "root"), true, row, "root"));
+        w[9] = bytes32(_field(_u(c, "priorRoot"), false, row, "priorRoot"));
+        w[10] = bytes32(_u64(c, row, "signedAt"));
     }
 
     function _u(string memory c, string memory key) internal view returns (uint256) {

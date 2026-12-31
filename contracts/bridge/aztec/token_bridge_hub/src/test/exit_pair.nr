@@ -5,7 +5,7 @@
 // local network (bridge-core's hub suite, `pairs.network.test.ts`).
 
 use crate::test::utils::{
-    BIRTH_ROOT, deposit, fund, Hub, label_balance, only_pool_label, PORTAL_A, post_pool_root, post_pool_root_at,
+    deposit, fund, Hub, label_balance, only_pool_label, PORTAL_A, post_pool_root, post_pool_root_at,
     post_pool_root_kept, register_a, setup_with_asp,
 };
 use crate::TokenBridgeHub;
@@ -31,11 +31,10 @@ pub struct Pair {
     pub labels: [Field; 2],
 }
 
-/// The path of `labels[i]` in a pool list of exactly `labels`, beside the fixed birth root.
+/// The path of `labels[i]` in a pool list of exactly `labels`, under the registry's top level.
 fn path_of(labels: [Field; 2], i: u32) -> LabelPath {
     let mut siblings = [0; MAX_DEPTH];
     siblings[0] = hash_1([labels[1 - i]]);
-    siblings[1] = only_pool_label().siblings[0];
     LabelPath { index: i as u32, depth: 2, siblings }
 }
 
@@ -122,7 +121,7 @@ global THIRD: Field = 0x3abe1;
 /// the prior.
 unconstrained fn post_kept_addition(p: Pair) {
     let pair = hash_2([hash_1([p.labels[0]]), hash_1([p.labels[1]])]);
-    post_pool_root_kept(p.h, 2, hash_2([pair, hash_1([THIRD])]), 3, hash_2([pair, BIRTH_ROOT]));
+    post_pool_root_kept(p.h, 2, hash_2([pair, hash_1([THIRD])]), 3, hash_2([pair, 0]));
 }
 
 /// The path of `labels[i]` in the record `post_kept_addition` posts.
@@ -130,7 +129,6 @@ fn added_path_of(labels: [Field; 2], i: u32) -> LabelPath {
     let mut siblings = [0; MAX_DEPTH];
     siblings[0] = hash_1([labels[1 - i]]);
     siblings[1] = hash_1([THIRD]);
-    siblings[2] = BIRTH_ROOT;
     LabelPath { index: i as u32, depth: 3, siblings }
 }
 

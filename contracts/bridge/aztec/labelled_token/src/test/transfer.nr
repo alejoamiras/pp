@@ -1,6 +1,6 @@
 use crate::{
     test::{
-        paths::{BIRTH_ROOT, POOL_PATHS, POOL_ROOT, SOLO_ROOT},
+        paths::{POOL_PATHS, POOL_ROOT, SOLO_ROOT},
         utils::{assert_labels, K, L, mint, post_now, setup, transfer},
     },
 };
@@ -10,7 +10,7 @@ use aztec::protocol::{address::AztecAddress, traits::FromField};
 unconstrained fn transfer_private_moves_label() {
     let s = setup();
     mint(s, s.user, 50, L);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     transfer(s, s.user, s.admin, 20, L, POOL_PATHS[0]);
     assert_labels(s, s.user, [(L, 30)]);
     assert_labels(s, s.admin, [(L, 20)]);
@@ -20,7 +20,7 @@ unconstrained fn transfer_private_moves_label() {
 unconstrained fn transfer_private_exact_spend_has_no_change() {
     let s = setup();
     mint(s, s.user, 50, L);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     transfer(s, s.user, s.admin, 50, L, POOL_PATHS[0]);
     let none: [(Field, u128); 0] = [];
     assert_labels(s, s.user, none);
@@ -31,7 +31,7 @@ unconstrained fn transfer_private_exact_spend_has_no_change() {
 unconstrained fn transfer_private_failure_other_label_notes() {
     let s = setup();
     mint(s, s.user, 50, K);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     transfer(s, s.user, s.admin, 20, L, POOL_PATHS[0]);
 }
 
@@ -39,7 +39,7 @@ unconstrained fn transfer_private_failure_other_label_notes() {
 unconstrained fn transfer_private_failure_label_not_in_root() {
     let s = setup();
     mint(s, s.user, 50, L);
-    post_now(s, SOLO_ROOT, BIRTH_ROOT);
+    post_now(s, SOLO_ROOT);
     transfer(s, s.user, s.admin, 20, L, POOL_PATHS[0]);
 }
 
@@ -49,7 +49,7 @@ unconstrained fn transfer_private_failure_over_eight_notes() {
     for _ in 0..9 {
         mint(s, s.user, 10, L);
     }
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     transfer(s, s.user, s.admin, 90, L, POOL_PATHS[0]);
 }
 
@@ -57,7 +57,7 @@ unconstrained fn transfer_private_failure_over_eight_notes() {
 unconstrained fn transfer_private_failure_zero_amount() {
     let s = setup();
     mint(s, s.user, 50, L);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     transfer(s, s.user, s.admin, 0, L, POOL_PATHS[0]);
 }
 
@@ -65,7 +65,7 @@ unconstrained fn transfer_private_failure_zero_amount() {
 unconstrained fn transfer_private_failure_zero_recipient() {
     let s = setup();
     mint(s, s.user, 50, L);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     transfer(s, s.user, AztecAddress::zero(), 20, L, POOL_PATHS[0]);
 }
 
@@ -74,6 +74,6 @@ unconstrained fn transfer_private_failure_zero_recipient() {
 unconstrained fn transfer_private_failure_invalid_recipient() {
     let s = setup();
     mint(s, s.user, 50, L);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     transfer(s, s.user, AztecAddress::from_field(3), 20, L, POOL_PATHS[0]);
 }

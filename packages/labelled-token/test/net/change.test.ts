@@ -14,7 +14,6 @@ import { attach, balance, type Deployed, type Device, deployStage, labels, seede
 const L1 = 0x1abe1n
 const L2 = 0x2abe1n
 const POOL = tree([L1, L2])
-const BIRTH = tree([0xb1abe1n])
 const nodeUrl = inject("nodeUrl")
 
 type Holder = Device & Awaited<ReturnType<typeof attach>>
@@ -57,7 +56,7 @@ async function funded(): Promise<{ secret: `0x${string}`; holder: Holder }> {
 	return { secret, holder }
 }
 
-const send = async (h: Holder) => seed(h.token.methods.transfer_private(await AztecAddress.random(), 20n, L1, POOL.path(L1, BIRTH.root)))
+const send = async (h: Holder) => seed(h.token.methods.transfer_private(await AztecAddress.random(), 20n, L1, POOL.path(L1)))
 
 const ragequit = (h: Holder, amount: bigint) => seed(h.stub.methods.ragequit(deployed.token.address, amount, L2))
 
@@ -85,7 +84,7 @@ const holds = (d: Holder, want: [bigint, bigint][]) =>
 describe("change", () => {
 	test("two spends proven from the same state share a change tag, and the owner's device and a keys-only restore find both changes", async () => {
 		const { secret, holder } = await funded()
-		await registry.post(POOL.root, BIRTH.root)
+		await registry.post(POOL.root)
 		const paid = await prove(holder, await send(holder))
 		const exit = await prove(holder, ragequit(holder, 15n))
 		for (const proven of [paid, exit]) expect((await land(base.node, proven)).executionResult).toBe(TxExecutionResult.SUCCESS)
@@ -118,7 +117,7 @@ describe("change", () => {
 			(v) => v === 90n,
 			"the second device's balance",
 		)
-		await registry.post(POOL.root, BIRTH.root)
+		await registry.post(POOL.root)
 		const paid = await prove(holder, await send(holder))
 		const exit = await prove(other, ragequit(other, 15n))
 		for (const proven of [paid, exit]) expect((await land(base.node, proven)).executionResult).toBe(TxExecutionResult.SUCCESS)
@@ -133,7 +132,7 @@ describe("change", () => {
 
 	test("a spend proven after the previous one landed carries a change tag of its own", async () => {
 		const { holder } = await funded()
-		await registry.post(POOL.root, BIRTH.root)
+		await registry.post(POOL.root)
 		const paid = await prove(holder, await send(holder))
 		expect((await land(base.node, paid)).executionResult).toBe(TxExecutionResult.SUCCESS)
 		const exit = await prove(holder, ragequit(holder, 15n))

@@ -1,7 +1,7 @@
 /**
- * The LeanIMT subtrees the TXE suite checks spends against, rendered from @pp/bridge-spec into
- * `src/test/paths.nr` of the token crate. Each path is a combined path: it proves its label against the
- * registry root over its own subtree and a fixed partner, and is verified there before it is written.
+ * The pool trees the TXE suite checks spends against, rendered from @pp/bridge-spec into
+ * `src/test/paths.nr` of the token crate. Each path is a registry path: it proves its label against the
+ * registry root over its own tree, `hash_2([tree root, 0])`, and is verified there before it is written.
  *
  *   fixtures.ts           write src/test/paths.nr
  *   fixtures.ts --check   fail if it differs from a fresh render (about 30 s: the depth-18 subtree)
@@ -9,18 +9,7 @@
 import { readFileSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
-import {
-	aspLeaf,
-	assertLeanImtMember,
-	BIRTH_SIDE,
-	buildLeanImt,
-	combinedPath,
-	combineRoots,
-	type LabelPath,
-	MAX_SUBTREE_DEPTH,
-	POOL_SIDE,
-	type Side,
-} from "@pp/bridge-spec"
+import { aspLeaf, assertLeanImtMember, buildLeanImt, type LabelPath, MAX_SUBTREE_DEPTH, registryPath, registryRoot } from "@pp/bridge-spec"
 
 export const pathsFile = join(dirname(fileURLToPath(import.meta.url)), "../../../contracts/bridge/aztec/labelled_token/src/test/paths.nr")
 
@@ -30,64 +19,49 @@ interface Tree {
 	labels: bigint[]
 	/** The labels whose paths are rendered, by leaf index. */
 	picks: number[]
-	/** The partner is `BIRTH_ROOT` for a pool-side subtree, `POOL_ROOT` for a birth-side one. */
-	side: Side
 }
 
 // `L` and `K` are the labels the TXE suite mints (`test/utils.nr`).
 const L = 0x1abe1n
 const K = 0x2abe1n
 const POOL = [L, K, 0x3abe1n, 0x4abe1n, 0x5abe1n]
-// Past 2^17 leaves the first leaf needs 18 siblings, a subtree's maximum; the join makes 19.
+// Past 2^17 leaves the first leaf needs 18 siblings, a pool tree's maximum; the registry's top makes 19.
 // One leaf past a full tree a level short, so the first leaf sits at the full subtree depth.
 const DEEP_SIZE = 2 ** (MAX_SUBTREE_DEPTH - 1) + 1
 
 const TREES: Tree[] = [
 	{
 		name: "POOL",
-		doc: "Five pool labels: the first four at subtree depth 3, the fifth promoted to depth 1.",
+		doc: "Five pool labels: the first four at tree depth 3, the fifth promoted to depth 1.",
 		labels: POOL,
 		picks: [0, 1, 2, 3, 4],
-		side: POOL_SIDE,
-	},
-	{
-		name: "BIRTH",
-		doc: "A birth label and `POOL_LABELS[0]`, both at subtree depth 1.",
-		labels: [0xb1abe1n, L],
-		picks: [0, 1],
-		side: BIRTH_SIDE,
 	},
 	{
 		name: "SOLO",
-		doc: "One pool label alone: its leaf is the subtree root, so only the join is hashed.",
+		doc: "One pool label alone: its leaf is the tree root, so only the registry's top level is hashed.",
 		labels: [0x6abe1n],
 		picks: [0],
-		side: POOL_SIDE,
 	},
 	{
 		name: "DEEP",
-		doc: `Pool labels 1 to ${DEEP_SIZE}: the first at subtree depth ${MAX_SUBTREE_DEPTH}, the last promoted to depth 1.`,
+		doc: `Pool labels 1 to ${DEEP_SIZE}: the first at tree depth ${MAX_SUBTREE_DEPTH}, the last promoted to depth 1.`,
 		labels: Array.from({ length: DEEP_SIZE }, (_, i) => BigInt(i + 1)),
 		picks: [0, DEEP_SIZE - 1],
-		side: POOL_SIDE,
 	},
 ]
 
 const hex = (x: bigint) => `0x${x.toString(16)}`
 const path = (p: LabelPath) => `LabelPath { index: ${p.index}, depth: ${p.depth}, siblings: [${p.siblings.map(hex).join(", ")}] }`
-const subtreeRoot = (name: string) => buildLeanImt((TREES.find((t) => t.name === name) as Tree).labels.map(aspLeaf)).root
 
-function renderTree(t: Tree, poolRoot: bigint, birthRoot: bigint): string {
+function renderTree(t: Tree): string {
 	const tree = buildLeanImt(t.labels.map(aspLeaf))
-	const pool = t.side === POOL_SIDE
-	const root = pool ? combineRoots(tree.root, birthRoot) : combineRoots(poolRoot, tree.root)
+	const root = registryRoot(tree.root)
 	const labels = t.picks.map((i) => t.labels[i] as bigint)
-	const paths = t.picks.map((i) => combinedPath(tree.path(i), t.side, pool ? birthRoot : poolRoot))
+	const paths = t.picks.map((i) => registryPath(tree.path(i)))
 	for (const [i, p] of paths.entries()) assertLeanImtMember(aspLeaf(labels[i] as bigint), p, root)
 	const n = t.picks.length
-	const proves = pool ? `\`hash_2([${t.name}_ROOT, BIRTH_ROOT])\`` : "`ROOT`"
 	return [
-		`/// ${t.doc} Its paths prove ${proves}.`,
+		`/// ${t.doc} Its paths prove \`hash_2([${t.name}_ROOT, 0])\`.`,
 		`pub global ${t.name}_ROOT: Field = ${hex(tree.root)};`,
 		`pub global ${t.name}_LABELS: [Field; ${n}] = [${labels.map(hex).join(", ")}];`,
 		`pub global ${t.name}_PATHS: [LabelPath; ${n}] = [`,
@@ -97,16 +71,13 @@ function renderTree(t: Tree, poolRoot: bigint, birthRoot: bigint): string {
 }
 
 export function renderPaths(): string {
-	const [poolRoot, birthRoot] = [subtreeRoot("POOL"), subtreeRoot("BIRTH")]
+	const poolRoot = buildLeanImt(POOL.map(aspLeaf)).root
 	const header = [
 		"// Generated by `bun run --cwd packages/labelled-token fixtures` from @pp/bridge-spec; never edit.",
 		"use asp_registry::label_check::LabelPath;",
 	]
-	const root = [
-		"/// The registry root over `POOL_ROOT` and `BIRTH_ROOT`.",
-		`pub global ROOT: Field = ${hex(combineRoots(poolRoot, birthRoot))};`,
-	]
-	return `${[header.join("\n"), root.join("\n"), ...TREES.map((t) => renderTree(t, poolRoot, birthRoot))].join("\n\n")}\n`
+	const root = ["/// The registry root over `POOL_ROOT`.", `pub global ROOT: Field = ${hex(registryRoot(poolRoot))};`]
+	return `${[header.join("\n"), root.join("\n"), ...TREES.map(renderTree)].join("\n\n")}\n`
 }
 
 if (import.meta.main) {

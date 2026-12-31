@@ -22,7 +22,7 @@ const HUB = "token_bridge_hub/src/main.nr"
 const call = (names: string) => new RegExp(`\\b(${names})(::<[^{}]*?>)?\\(`, "g")
 const CHECKS = [
 	call(
-		"assert|assert_eq|check_label|birth_intake_at_anchor|is_valid|to_address_point|consume_l1_to_l2_message|public_storage_historical_read|historical_public_storage_read|assert_nullifier_exists|read",
+		"assert|assert_eq|check_label|is_valid|to_address_point|consume_l1_to_l2_message|public_storage_historical_read|historical_public_storage_read|assert_nullifier_exists|read",
 	),
 ]
 const WRITES = [

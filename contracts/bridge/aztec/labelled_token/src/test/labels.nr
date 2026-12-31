@@ -1,7 +1,7 @@
 use crate::{
     LabelledToken,
     test::{
-        paths::{BIRTH_PATHS, BIRTH_ROOT, POOL_LABELS, POOL_PATHS, POOL_ROOT},
+        paths::{POOL_LABELS, POOL_PATHS, POOL_ROOT},
         utils::{
             assert_labels, balance, DECIMALS, K, L, mint, NAME, post_now, SEED, Setup, setup, store_seed, SYMBOL,
             transfer, values,
@@ -64,7 +64,7 @@ unconstrained fn labels_pays_each_label_under_its_own_label() {
     let s = setup();
     mint(s, s.user, 50, L);
     mint(s, s.user, 40, K);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     pay(s, s.admin, [(20, L, POOL_PATHS[0]), (40, K, POOL_PATHS[1])]);
     assert_labels(s, s.user, [(L, 30)]);
     assert_labels(s, s.admin, [(L, 20), (K, 40)]);
@@ -76,7 +76,7 @@ unconstrained fn labels_known_recipient_one_two_four() {
     for i in 0..5 {
         mint(s, s.user, 50, POOL_LABELS[i]);
     }
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     // Lands the user's handshake with the admin.
     transfer(s, s.user, s.admin, 1, POOL_LABELS[4], POOL_PATHS[4]);
     pay(s, s.admin, [(20, POOL_LABELS[0], POOL_PATHS[0])]);
@@ -101,7 +101,7 @@ unconstrained fn labels_first_contact_four_labels() {
     for i in 0..4 {
         mint(s, s.user, 50, POOL_LABELS[i]);
     }
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     pay(
         s,
         s.admin,
@@ -123,7 +123,7 @@ unconstrained fn labels_first_contact_four_labels() {
 unconstrained fn eight_note_slots_warm<let N: u32>() {
     let s = setup();
     let fill = mint_slots(s, [8; N]);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     // Warms the user's pair with the admin.
     mint(s, s.user, 10, POOL_LABELS[4]);
     transfer(s, s.user, s.admin, 1, POOL_LABELS[4], POOL_PATHS[4]);
@@ -156,7 +156,7 @@ unconstrained fn labels_eight_slots_of_one_note() {
     for i in 0..5 {
         mint(s, s.user, 100, POOL_LABELS[i]);
     }
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     transfer(s, s.user, s.admin, 1, POOL_LABELS[0], POOL_PATHS[0]);
     let mut fill = [(0, 0, POOL_PATHS[0]); 8];
     for i in 0..8 {
@@ -173,8 +173,8 @@ unconstrained fn labels_failure_one_slot_not_member() {
     let s = setup();
     mint(s, s.user, 50, L);
     mint(s, s.user, 40, K);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
-    pay(s, s.admin, [(20, L, POOL_PATHS[0]), (40, K, BIRTH_PATHS[1])]);
+    post_now(s, POOL_ROOT);
+    pay(s, s.admin, [(20, L, POOL_PATHS[0]), (40, K, POOL_PATHS[0])]);
 }
 
 #[test(should_fail_with = "Balance too low")]
@@ -182,7 +182,7 @@ unconstrained fn labels_failure_one_slot_short() {
     let s = setup();
     mint(s, s.user, 50, L);
     mint(s, s.user, 40, K);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     pay(s, s.admin, [(20, L, POOL_PATHS[0]), (41, K, POOL_PATHS[1])]);
 }
 
@@ -190,7 +190,7 @@ unconstrained fn labels_failure_one_slot_short() {
 unconstrained fn labels_failure_zero_recipient() {
     let s = setup();
     mint(s, s.user, 50, L);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     pay(s, AztecAddress::zero(), [(20, L, POOL_PATHS[0])]);
 }
 
@@ -199,7 +199,7 @@ unconstrained fn labels_failure_zero_recipient() {
 unconstrained fn labels_failure_invalid_recipient() {
     let s = setup();
     mint(s, s.user, 50, L);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     pay(s, AztecAddress::from_field(3), [(20, L, POOL_PATHS[0])]);
 }
 
@@ -209,7 +209,7 @@ unconstrained fn labels_to_self_keeps_each_label() {
     let s = setup();
     mint(s, s.user, 50, L);
     mint(s, s.user, 40, K);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     pay(s, s.user, [(20, L, POOL_PATHS[0]), (30, K, POOL_PATHS[1])]);
     assert_labels(s, s.user, [(L, 50), (K, 40)]);
     // The minted notes are spent: each label now holds its change and its payment.
@@ -221,7 +221,7 @@ unconstrained fn labels_to_self_keeps_each_label() {
 unconstrained fn labels_failure_no_slot() {
     let s = setup();
     mint(s, s.user, 50, L);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     let none: [(u128, Field, LabelPath); 0] = [];
     pay(s, s.admin, none);
 }
@@ -230,7 +230,7 @@ unconstrained fn labels_failure_no_slot() {
 unconstrained fn pay_label_failure_external_caller() {
     let s = setup();
     mint(s, s.admin, 50, L);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     // The user names the admin as owner: only the token may.
     s.env.call_private(
         s.user,
@@ -244,7 +244,7 @@ unconstrained fn pay_label_failure_external_caller() {
 unconstrained fn seven_by_eight_first_contact() {
     let s = setup();
     let fill = mint_slots(s, [8; 7]);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     pay(s, s.poster, fill);
 }
 
@@ -255,7 +255,7 @@ unconstrained fn seven_by_eight_first_contact() {
 unconstrained fn labels_heaviest_admitted_recipient_cold() {
     let s = setup();
     let fill = mint_slots(s, [6, 6, 6, 5, 5, 5, 5, 5]);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     pay(s, s.admin, fill);
     assert_eq(landed_nullifiers(), 53);
 }
@@ -265,7 +265,7 @@ unconstrained fn labels_heaviest_admitted_recipient_cold() {
 unconstrained fn labels_five_by_eight_recipient_cold() {
     let s = setup();
     let fill = mint_slots(s, [8; 5]);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     pay(s, s.admin, fill);
     assert_eq(landed_nullifiers(), 47);
 }
@@ -276,7 +276,7 @@ unconstrained fn labels_five_by_eight_recipient_cold() {
 unconstrained fn six_by_eight_index_zero_pair() {
     let mut s = setup();
     let fill = mint_slots(s, [8; 6]);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     let other = s.env.deploy("LabelledToken").with_public_initializer(
         s.admin,
         LabelledToken::interface().constructor(NAME, SYMBOL, DECIMALS, s.stub, s.registry),
@@ -296,11 +296,11 @@ unconstrained fn labels_unused_slot_is_not_checked() {
     let s = setup();
     mint(s, s.user, 50, L);
     mint(s, s.user, 40, POOL_LABELS[2]);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     // Slot 1 is unused: its label and its path, which would fail the check, are never read.
     let (mut amounts, mut labels, mut paths) = slots([(20, L, POOL_PATHS[0])]);
     labels[1] = K;
-    paths[1] = BIRTH_PATHS[1];
+    paths[1] = POOL_PATHS[0];
     amounts[2] = 40;
     labels[2] = POOL_LABELS[2];
     paths[2] = POOL_PATHS[2];
@@ -319,7 +319,7 @@ unconstrained fn labels_unused_slot_is_not_checked() {
 unconstrained fn labels_eight_slots_first_contact_logs() {
     let mut s = setup();
     let fill = mint_slots(s, [1; 8]);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     let to = s.env.create_light_account();
     pay(s, to, fill);
     assert_eq(get_last_tx_effects().private_logs.len(), 8 + 8 + 9);

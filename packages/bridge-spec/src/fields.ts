@@ -17,7 +17,6 @@ export type SpecErrorCode =
 	| "ZeroRoot"
 	| "NotMember"
 	| "TreeTooLarge"
-	| "SideOutOfRange"
 	| "EmptyTree"
 	| "InvalidSignature"
 	| "InvalidAddress"

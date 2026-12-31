@@ -2,14 +2,14 @@
 // are the registry crate's.
 use crate::test::{
     paths::{
-        BIRTH_PATHS, BIRTH_ROOT, DEEP_LABELS, DEEP_PATHS, DEEP_ROOT, POOL_LABELS, POOL_PATHS, POOL_ROOT,
-        SOLO_LABELS, SOLO_PATHS, SOLO_ROOT,
+        DEEP_LABELS, DEEP_PATHS, DEEP_ROOT, POOL_LABELS, POOL_PATHS, POOL_ROOT, ROOT, SOLO_LABELS, SOLO_PATHS,
+        SOLO_ROOT,
     },
     utils::{deploy_registry, L, mint, post, post_kept, post_now, setup, setup_with_registry, t0, transfer},
 };
 use asp_registry::{AspRootRegistry, label_check::LabelPath};
 use aztec::protocol::address::AztecAddress;
-use pp_hash::{hash_1, hash_2, MAX_DEPTH};
+use pp_hash::MAX_DEPTH;
 
 #[test]
 unconstrained fn check_accepts_depths_1_and_19_and_promoted_leaf() {
@@ -24,7 +24,7 @@ unconstrained fn check_accepts_depths_1_and_19_and_promoted_leaf() {
         let (root, label, path) = cases[i];
         mint(s, s.user, 10, label);
         let at = now + 10 * (i as u64);
-        post(s, at, 1 + (i as u64), root, BIRTH_ROOT);
+        post(s, at, 1 + (i as u64), root);
         s.env.mine_block_at(at + 1);
         transfer(s, s.user, s.admin, 10, label, path);
     }
@@ -34,7 +34,7 @@ unconstrained fn check_accepts_depths_1_and_19_and_promoted_leaf() {
 #[test(should_fail_with = "NotMember")]
 unconstrained fn check_failure_before_note_selection() {
     let s = setup();
-    post_now(s, SOLO_ROOT, BIRTH_ROOT);
+    post_now(s, SOLO_ROOT);
     transfer(s, s.user, s.admin, 20, L, POOL_PATHS[0]);
 }
 
@@ -42,7 +42,7 @@ unconstrained fn check_failure_before_note_selection() {
 unconstrained fn check_failure_wrong_sibling() {
     let s = setup();
     mint(s, s.user, 50, L);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     let mut path = POOL_PATHS[0];
     path.siblings[0] += 1;
     transfer(s, s.user, s.admin, 20, L, path);
@@ -52,7 +52,7 @@ unconstrained fn check_failure_wrong_sibling() {
 unconstrained fn check_failure_other_label_path() {
     let s = setup();
     mint(s, s.user, 50, L);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     transfer(s, s.user, s.admin, 20, L, POOL_PATHS[1]);
 }
 
@@ -60,7 +60,7 @@ unconstrained fn check_failure_other_label_path() {
 unconstrained fn check_failure_index_bit_above_depth() {
     let s = setup();
     mint(s, s.user, 50, L);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     let path = POOL_PATHS[0];
     transfer(s, s.user, s.admin, 20, L, LabelPath { index: path.index | 16, depth: path.depth, siblings: path.siblings });
 }
@@ -69,7 +69,7 @@ unconstrained fn check_failure_index_bit_above_depth() {
 unconstrained fn check_failure_depth_above_19() {
     let s = setup();
     mint(s, s.user, 50, L);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     let path = POOL_PATHS[0];
     transfer(s, s.user, s.admin, 20, L, LabelPath { index: path.index, depth: 20, siblings: path.siblings });
 }
@@ -96,8 +96,8 @@ unconstrained fn check_failure_label_only_in_other_registry() {
     mint(s, s.user, 50, L);
     let now = t0(s);
     s.env.set_next_block_timestamp(now);
-    s.env.call_public(s.poster, AspRootRegistry::at(other).post_root(1, POOL_ROOT, BIRTH_ROOT, 101, now, 1, 1, 0));
-    post(s, now + 1, 1, SOLO_ROOT, BIRTH_ROOT);
+    s.env.call_public(s.poster, AspRootRegistry::at(other).post_root(1, POOL_ROOT, 101, now, 1, 0));
+    post(s, now + 1, 1, SOLO_ROOT);
     s.env.mine_block_at(now + 2);
     transfer(s, s.user, s.admin, 20, L, POOL_PATHS[0]);
 }
@@ -108,19 +108,20 @@ unconstrained fn check_accepts_any_age() {
     let s = setup();
     mint(s, s.user, 50, L);
     let now = t0(s);
-    post(s, now, 1, POOL_ROOT, BIRTH_ROOT);
+    post(s, now, 1, POOL_ROOT);
     s.env.mine_block_at(now + 10 * 365 * 86_400);
     transfer(s, s.user, s.admin, 20, L, POOL_PATHS[0]);
 }
 
-// A post that keeps the prior leaves a path to it valid: a spend built before the post still proves.
+// A post that keeps the prior leaves a path to it valid: a spend built before the post still proves, though the
+// new root does not admit `L`.
 #[test]
 unconstrained fn check_accepts_path_to_kept_prior() {
     let s = setup();
     mint(s, s.user, 50, L);
     let now = t0(s);
-    post(s, now, 1, POOL_ROOT, BIRTH_ROOT);
-    post_kept(s, now + 1, 2, POOL_ROOT, BIRTH_ROOT + 1, hash_2([POOL_ROOT, BIRTH_ROOT]));
+    post(s, now, 1, POOL_ROOT);
+    post_kept(s, now + 1, 2, SOLO_ROOT, ROOT);
     s.env.mine_block_at(now + 2);
     transfer(s, s.user, s.admin, 20, L, POOL_PATHS[0]);
 }
@@ -131,44 +132,24 @@ unconstrained fn check_failure_path_to_retired_prior() {
     let s = setup();
     mint(s, s.user, 50, L);
     let now = t0(s);
-    post(s, now, 1, POOL_ROOT, BIRTH_ROOT);
-    post(s, now + 1, 2, POOL_ROOT, BIRTH_ROOT + 1);
+    post(s, now, 1, POOL_ROOT);
+    post(s, now + 1, 2, SOLO_ROOT);
     s.env.mine_block_at(now + 2);
     transfer(s, s.user, s.admin, 20, L, POOL_PATHS[0]);
 }
 
-// `L` sits in both subtrees, as a pool label the bot has also listed as a birth does; one root admits
-// either path, so the notes need not say which subtree they came from.
-#[test]
-unconstrained fn check_accepts_label_in_either_subtree() {
-    let s = setup();
-    mint(s, s.user, 50, L);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
-    transfer(s, s.user, s.admin, 20, L, POOL_PATHS[0]);
-    transfer(s, s.user, s.admin, 20, L, BIRTH_PATHS[1]);
-}
-
-/// `L` as a one-label birth list's root: a depth-1 path on the birth side, with the pool root as its sibling.
-fn birth_solo() -> (Field, LabelPath) {
+/// `L` as the right child at the top level, beside the pool root: the side the registry's zero holds.
+fn right_of_pool_root() -> LabelPath {
     let mut siblings = [0; MAX_DEPTH];
     siblings[0] = POOL_ROOT;
-    (hash_1([L]), LabelPath { index: 1, depth: 1, siblings })
+    LabelPath { index: 1, depth: 1, siblings }
 }
 
-// The same depth-1 birth-side path passes once `L` is the birth list, and an empty list's zero root never admits it.
-#[test]
-unconstrained fn check_accepts_one_label_birth_list() {
-    let s = setup();
-    mint(s, s.user, 50, L);
-    let (root, path) = birth_solo();
-    post_now(s, POOL_ROOT, root);
-    transfer(s, s.user, s.admin, 20, L, path);
-}
-
+// The registry's root is `hash_2([pool_root, 0])`: a path that puts the label where the zero sits proves nothing.
 #[test(should_fail_with = "NotMember")]
-unconstrained fn check_failure_empty_birth_list() {
+unconstrained fn check_failure_label_right_of_pool_root() {
     let s = setup();
     mint(s, s.user, 50, L);
-    post_now(s, POOL_ROOT, 0);
-    transfer(s, s.user, s.admin, 20, L, birth_solo().1);
+    post_now(s, POOL_ROOT);
+    transfer(s, s.user, s.admin, 20, L, right_of_pool_root());
 }
