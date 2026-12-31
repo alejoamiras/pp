@@ -11,7 +11,7 @@ import type { CompleteAddress } from "@aztec-labs/stdlib/contract"
 import type { PublicKeys } from "@aztec-labs/stdlib/keys"
 import type { BlockHeader } from "@aztec-labs/stdlib/tx"
 import type { HubTokenWords, LinkCore, ValidityBodyV1 } from "@pp/bridge-spec/aztec"
-import type { SignedAspRecordV1 } from "@pp/bridge-spec/aztec/asp-record"
+import type { SignedAspRecordV2 } from "@pp/bridge-spec/aztec/asp-record"
 import type { ArchivedTxEffectsHints, TxEffectsAtAnchorHints } from "./hints"
 
 type Hex = `0x${string}`
@@ -63,7 +63,7 @@ export type AspMembership = { label: Fr; path: LabelPath }
  * The ASP record a screened request is checked against (D7 (b), timed): the registry's record as its ASP key signed it
  * at Aztec time `signedAt`. The key and the window it is taken in come from the registry's preimage, never from here.
  */
-export type AspLiveness = SignedAspRecordV1
+export type AspLiveness = SignedAspRecordV2
 
 /** Spend authority over the owner's notes: today the master nullifier-hiding key, which proves `npkMHash`. */
 export type BinderWitness = { kind: "masterNhk"; nhkM: GrumpkinScalar }

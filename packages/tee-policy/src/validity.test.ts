@@ -131,7 +131,7 @@ describe("checkValidity, claims", () => {
 		expect(TOKEN_CONSTRUCTOR.toString()).toBe(await constructorSelector(CLASSES.token))
 		expect(ASP_REGISTRY_CONSTRUCTOR.toString()).toBe(await constructorSelector(CLASSES.registry))
 		const args = registryArgs(Fr.fromHexString(ASP_TRUST.signer), new Fr(ASP_TRUST.windowSec))
-		const roles = args.slice(0, 3).map((f) => AztecAddress.fromFieldUnsafe(f))
+		const roles = args.slice(0, 2).map((f) => AztecAddress.fromFieldUnsafe(f))
 		const encoded = encodeArguments(constructorOf(CLASSES.registry), [...roles, EthAddress.fromString(ASP_TRUST.signer), 900])
 		expect(encoded, "the registry's key and window encode as one field each").toEqual(args)
 		const slot = (CLASSES.token as unknown as { storageLayout: Record<string, { slot: Fr }> }).storageLayout.private_balances!.slot
@@ -262,7 +262,11 @@ describe("checkValidity, claims", () => {
 		expect(link.registry.toField()).toEqual(r.proof.hubPreimage.constructorArgs[2])
 		const [signer, window] = [BigInt(ASP_TRUST.signer), ASP_TRUST.windowSec]
 		const under = (args: [bigint, bigint]) => registryWith(r, { constructorArgs: registryArgs(new Fr(args[0]), new Fr(args[1])) })
+		const args = r.proof.aspRegistryPreimage.constructorArgs
+		const at = (i: number) => registryWith(r, { constructorArgs: args.map((a, j) => (j === i ? a.add(Fr.ONE) : a)) })
 		const cases: [string, ValidityRequestV1, string][] = [
+			["a registry preimage under another admin", at(0), "S1_LINK_REGISTRY"],
+			["a registry preimage under another poster", at(1), "S1_LINK_REGISTRY"],
 			["a registry preimage under another ASP key", under([signer + 1n, window]), "S1_LINK_REGISTRY"],
 			["a registry preimage under another window", under([signer, window + 1n]), "S1_LINK_REGISTRY"],
 			[
@@ -304,7 +308,13 @@ describe("checkValidity, claims", () => {
 		const wireArgs: string[] = JSON.parse(jsonStringify(w.request)).proof.aspRegistryPreimage.constructorArgs
 		const unparsed: [string, ValidityRequestV1, (string | number)[], unknown][] = [
 			["a registry preimage of the hub's three arguments", w.request, registryArgs, wireArgs.slice(0, 3)],
-			["a registry's ASP key at the field's modulus", w.request, [...registryArgs, 3], `0x${word(Fr.MODULUS)}`],
+			[
+				"a registry preimage of the earlier class's five arguments, an intake between the poster and the key",
+				w.request,
+				registryArgs,
+				[...wireArgs.slice(0, 2), wireArgs[0], ...wireArgs.slice(2)],
+			],
+			["a registry's ASP key at the field's modulus", w.request, [...registryArgs, 2], `0x${word(Fr.MODULUS)}`],
 			["a leaf past its tree", w.request, ["claims", 0, "message"], leafPastTree.toString("base64")],
 			["a timestamp past a u64", w.request, ["anchor", "globalVariables", "timestamp"], String(2n ** 64n)],
 			["a viewing key off the curve", w.request, ["proof", "hubPreimage", "publicKeys", "ivpkM"], `0x${word(1n)}${word(1n)}`],

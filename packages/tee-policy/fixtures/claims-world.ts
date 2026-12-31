@@ -17,7 +17,7 @@ import { computeSecretHash } from "@aztec-labs/stdlib/hash"
 import { L1Actor, L1ToL2Message, L2Actor } from "@aztec-labs/stdlib/messaging"
 import { AppendOnlyTreeSnapshot } from "@aztec-labs/stdlib/trees"
 import { BlockHeader, GlobalVariables, PartialStateReference, StateReference } from "@aztec-labs/stdlib/tx"
-import { aspRecordDigestV1 } from "@pp/bridge-spec/aztec/asp-record"
+import { aspRecordDigestV2 } from "@pp/bridge-spec/aztec/asp-record"
 import { bridgeMessageKey, claimNullifier, type LinkCore, labelledNoteHash, siloedNoteHash, siloedNullifier } from "@pp/bridge-spec/aztec"
 import { hubInstance } from "@pp/bridge-spec/aztec/hub-address"
 import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
@@ -79,8 +79,8 @@ async function deposit(i: number): Promise<Deposit> {
 	}
 }
 
-/** The registry's encoded constructor arguments, its admin, poster and intake fixed: then the ASP key and window. */
-export const registryArgs = (signer: Fr, window: Fr): Fr[] => [new Fr(0xad0n), new Fr(0x9057n), new Fr(0x17a4en), signer, window]
+/** The registry's encoded constructor arguments, its admin and poster fixed: then the ASP key and window. */
+export const registryArgs = (signer: Fr, window: Fr): Fr[] => [new Fr(0xad0n), new Fr(0x9057n), signer, window]
 
 /** The address `p` derives when its initializer `selector` took its arguments and it carries no immutables. */
 export async function preimageAddress(selector: FunctionSelector, p: InstancePreimage): Promise<AztecAddress> {
@@ -282,9 +282,9 @@ export async function withEveryPart(w: ClaimsWorld): Promise<ValidityRequestV1> 
 	})
 	const ancestor = { kind: "txBlockIsAncestorOfAnchor" as const, archiveMembershipWitness: settled.tx.archiveMembershipWitness }
 	const spends = [await spend({ kind: "txBlockIsAnchor" }, 0x5e7n), await spend(ancestor, 0x5e8n)]
-	const record = { sequence: 1n, poolRoot: 2n, birthRoot: 3n, l1Block: 4n, rootTime: 5n, root: 6n, priorRoot: 7n }
+	const record = { sequence: 1n, poolRoot: 2n, l1Block: 4n, rootTime: 5n, root: 6n, priorRoot: 7n }
 	const binding = { chainId: w.core.chainId, rollupVersion: w.core.rollupVersion, registry: w.core.hub }
-	const signature = ASP_KEY.sign(aspRecordDigestV1(binding, record, 8n))
+	const signature = ASP_KEY.sign(aspRecordDigestV2(binding, record, 8n))
 	return {
 		...w.request,
 		spends,

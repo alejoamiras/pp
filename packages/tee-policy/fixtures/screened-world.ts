@@ -6,9 +6,9 @@
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { computeAppNullifierHidingKey } from "@aztec-labs/stdlib/keys"
-import { aspLeaf, buildLeanImt, combinedPath, combineRoots, exitContentV1, l2ToL1MessageHash, POOL_SIDE } from "@pp/bridge-spec"
+import { aspLeaf, buildLeanImt, exitContentV1, l2ToL1MessageHash, registryPath, registryRoot } from "@pp/bridge-spec"
 import { linkHashV1 } from "@pp/bridge-spec/aztec"
-import { type AspRecordBindingV1, type AspRecordV1, aspRecordDigestV1 } from "@pp/bridge-spec/aztec/asp-record"
+import { type AspRecordBindingV2, type AspRecordV2, aspRecordDigestV2 } from "@pp/bridge-spec/aztec/asp-record"
 import { noteNullifier, siloedNullifier } from "@pp/bridge-spec/aztec/notes"
 import type { AspMembership, CreatedNote, ExitEntry, SpentNote, ValidityRequestV1 } from "../src/policy-signer"
 import { SCREENED_TOKEN_CLASSES } from "../src/screened"
@@ -22,7 +22,6 @@ export const SECOND_LABEL = 0x2abe1n
 const AMOUNT = 25n
 const SECOND_AMOUNT = 10n
 const PAYEE: Hex = "0x00000000000000000000000000000000000000bb"
-const BIRTH = buildLeanImt([11n, 12n].map(aspLeaf))
 
 /** What a test changes in the world before the request is built from it; everything else is the one coherent default. */
 export type ScreenedChange = RagequitChange & {
@@ -37,27 +36,26 @@ export type ScreenedChange = RagequitChange & {
 	signedBefore?: bigint
 }
 
-/** `label`'s path to `root`'s tree: its pool leaf's path, then the birth list's root. */
+/** `label`'s path to `root`: its pool leaf's path, then the registry's top level. */
 function member(pool: ReturnType<typeof buildLeanImt>, labels: readonly bigint[], label: bigint): AspMembership {
-	const path = combinedPath(pool.path(labels.indexOf(label)), POOL_SIDE, BIRTH.root)
+	const path = registryPath(pool.path(labels.indexOf(label)))
 	return { label: new Fr(label), path: { index: path.index, depth: path.depth, siblings: path.siblings.map((s) => new Fr(s)) } }
 }
 
-/** The record the ASP key signs `signedBefore` seconds before the anchor, over lists that hold `pool`, and its binding. */
+/** The record the ASP key signs `signedBefore` seconds before the anchor, over the list `pool`, and its binding. */
 function signedRecord(c: SpendChain, pool: readonly bigint[], signedBefore: bigint) {
 	const tree = buildLeanImt(pool.map(aspLeaf))
 	const signedAt = c.anchor.globalVariables.timestamp - signedBefore
-	const record: AspRecordV1 = {
+	const record: AspRecordV2 = {
 		sequence: 3n,
 		poolRoot: tree.root,
-		birthRoot: BIRTH.root,
 		l1Block: 100n,
 		rootTime: signedAt - 30n,
-		root: combineRoots(tree.root, BIRTH.root),
+		root: registryRoot(tree.root),
 		priorRoot: 0n,
 	}
-	const binding: AspRecordBindingV1 = { chainId: c.core.chainId, rollupVersion: c.core.rollupVersion, registry: c.registry }
-	const sign = (r: AspRecordV1, at: bigint, b: AspRecordBindingV1 = binding) => ASP_KEY.sign(aspRecordDigestV1(b, r, at))
+	const binding: AspRecordBindingV2 = { chainId: c.core.chainId, rollupVersion: c.core.rollupVersion, registry: c.registry }
+	const sign = (r: AspRecordV2, at: bigint, b: AspRecordBindingV2 = binding) => ASP_KEY.sign(aspRecordDigestV2(b, r, at))
 	return { tree, record, signedAt, binding, sign }
 }
 

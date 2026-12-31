@@ -166,7 +166,7 @@ export const ASP_REFUSALS = [
 	"S1_ASP_MISSING",
 	/** The registry's window is 0, or does not fit a u32. */
 	"S1_ASP_WINDOW",
-	/** A record word is out of its range, or `root` is 0 or not `combineRoots(poolRoot, birthRoot)`. */
+	/** A record word is out of its range, or `root` is 0 or not `registryRoot(poolRoot)`. */
 	"S1_ASP_RECORD",
 	/** The signature is not in its canonical form, or recovers another key than the registry's for this binding. */
 	"S1_ASP_SIGNATURE",

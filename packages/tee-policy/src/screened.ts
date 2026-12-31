@@ -4,7 +4,7 @@
  * loads `./asp`, and imported only by `./validity` on the screened path (`scripts/ci-cd/asp-reach.test.ts`): claims and
  * ragequit requests never call it.
  */
-import type { AspRecordBindingV1 } from "@pp/bridge-spec/aztec/asp-record"
+import type { AspRecordBindingV2 } from "@pp/bridge-spec/aztec/asp-record"
 import { checkAspLiveness } from "./asp"
 import { type Constrained, derive, markConstrained, publicInput } from "./constrained"
 import type { Link } from "./link"
@@ -40,7 +40,7 @@ export function checkScreenedClass(req: ValidityRequestV1): void {
  * @throws ValidityRefusedError with the code of the first check that fails, in `ASP_REFUSALS`' order, then `S1_ASP_LABELS`
  */
 export function checkScreenedAsp(req: ValidityRequestV1, link: Constrained<Link>): void {
-	const binding: AspRecordBindingV1 = {
+	const binding: AspRecordBindingV2 = {
 		chainId: req.core.chainId,
 		rollupVersion: req.core.rollupVersion,
 		registry: link.registry.toString() as Hex,

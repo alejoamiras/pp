@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { type ContractArtifact, loadContractArtifact } from "@aztec-labs/stdlib/abi"
 import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
-import { aspRecordDigestV1 } from "@pp/bridge-spec/aztec/asp-record"
+import { aspRecordDigestV2 } from "@pp/bridge-spec/aztec/asp-record"
 import { describe, expect, it } from "vitest"
 import { LABEL } from "../fixtures/ragequit-world"
 import { type ScreenedChange, SECOND_LABEL, screenedWorld } from "../fixtures/screened-world"
@@ -156,4 +156,4 @@ function withSecond(x: Awaited<ReturnType<typeof world>>): ValidityRequestV1 {
 
 /** The digest of the world's record under `binding`, as its ASP key signs it. */
 const digestOf = (w: Awaited<ReturnType<typeof world>>, binding: typeof w.asp.binding): Hex =>
-	aspRecordDigestV1(binding, w.asp.record, w.asp.signedAt)
+	aspRecordDigestV2(binding, w.asp.record, w.asp.signedAt)

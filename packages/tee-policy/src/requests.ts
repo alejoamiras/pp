@@ -39,9 +39,10 @@ import type {
 export const LABEL_PATH_MAX_SIBLINGS = 19
 /**
  * How many fields each preimage's constructor takes: the hub's `(token_class_id, l1_factory, asp_registry,
- * tee_registry, tee_l2_recipient)`, and the registry's `(admin, poster, birth_intake, asp_signer, asp_window)`.
+ * tee_registry, tee_l2_recipient)`, and the registry's `(admin, poster, asp_signer, asp_window)`. A preimage of
+ * another length fails the parse, before the link check reads any argument by position.
  */
-export const CONSTRUCTOR_ARGS = { hub: 5, aspRegistry: 5 } as const
+export const CONSTRUCTOR_ARGS = { hub: 5, aspRegistry: 4 } as const
 
 const hex = (bytes: number, field: string) => canonical(bytes, field).transform((v) => v as `0x${string}`)
 /** An L1 address in one form, lower-case, whatever case it arrives in: checksum parsers refuse mixed case they cannot verify. */
@@ -208,7 +209,6 @@ export const AspLivenessSchema = zodFor<AspLiveness>()(
 		record: z.object({
 			sequence: u64,
 			poolRoot: root,
-			birthRoot: root,
 			l1Block: u64,
 			rootTime: u64,
 			root,

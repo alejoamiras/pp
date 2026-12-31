@@ -81,7 +81,7 @@ async function stubValidityRequest(shape: StubShape): Promise<ValidityRequestV1>
 			metadata: { nameWord: word(0x5359n), symbolWord: word(0x53n), decimals: 6 },
 			register: witness(),
 			hubPreimage: await preimage(5),
-			aspRegistryPreimage: await preimage(5),
+			aspRegistryPreimage: await preimage(4),
 		},
 		anchor: BlockHeader.empty(),
 		kind: "claims",
@@ -184,7 +184,7 @@ async function largestValidityRequest(): Promise<ValidityRequestV1> {
 		exits: base.exits.map((e) => ({ ...e, parts: Array(MAX_EXIT_PARTS).fill({ ...e.parts[0]!, amount: uint }) })),
 		asp: {
 			liveness: {
-				record: { sequence: u64, poolRoot: root, birthRoot: root, l1Block: u64, rootTime: u64, root, priorRoot: root },
+				record: { sequence: u64, poolRoot: root, l1Block: u64, rootTime: u64, root, priorRoot: root },
 				signedAt: u64,
 				signature: `0x${"ff".repeat(65)}`,
 			},
