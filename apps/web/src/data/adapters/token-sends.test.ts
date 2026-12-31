@@ -58,12 +58,11 @@ function rig(stage: Stage = "2b", kind: WalletKind = "web") {
 			hasExecutionSucceeded: () => true,
 		})),
 		getNodeInfo: vi.fn(async () => ({ l1ChainId: 31337, rollupVersion: 5 })),
-		getPublicStorageAt: vi.fn(async (_block: unknown, _contract: unknown, _slot: Fr) => new Fr(0x1eaen)),
 	}
 	const aztec: AztecDeps = {
 		deployment: { hub: HUB, token: TOKEN, chainId: 31337 },
-		// The hub's reads answer an unchecked hub, so `node.getPublicStorageAt` sees only other contracts'.
-		node: { ...node, getPublicStorageAt: hubStorage(HUB, node.getPublicStorageAt) } as never,
+		// The node serves the storage of an unchecked hub and of no other contract.
+		node: { ...node, getPublicStorageAt: hubStorage(HUB) } as never,
 		current: () => live,
 		hubTee: NO_HUB_TEE,
 	}
