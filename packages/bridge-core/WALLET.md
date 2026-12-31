@@ -25,8 +25,8 @@ page lists where it departs from what a real wallet does.
 2. Grant only the accounts the user picks, and enforce the grant on every call, each call inside a `batch` included.
 3. Answer the token's `private_balances_by_label` and `private_notes_by_label` for granted accounts.
 4. Answer a page's `simulateTx` only for the preflight's payload, exactly (`preflightPayload` in
-   `@pp/bridge-core/payload`: the SponsoredFPC's `sponsor_unconditionally` alone), from a granted account, with no
-   other option set. Refuse every other simulation, and every `profileTx`; refuse, never answer in part. The
+   `@pp/bridge-core/ragequit-payload`: the SponsoredFPC's `sponsor_unconditionally` alone), from a granted account,
+   with no other option set. Refuse every other simulation, and every `profileTx`; refuse, never answer in part. The
    wallet's own simulations of the spends it builds are its own and never reach the page.
 
 ## `sealSpendRequest(intent, tee)`
