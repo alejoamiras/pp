@@ -2,7 +2,7 @@ import { describe, expect, test, vi } from "vitest"
 import type { AztecAddress } from "./stack-types"
 import { canDispatch, dispatchRefusal, guardAztec, NotGrantedError, type Refusal } from "./actions"
 import { CHECKED_HUB } from "./adapters/checked-hub"
-import { type AztecAction, requiredScopes, sendNeedsSpendWallet, stageManifest } from "./capabilities"
+import { type AztecAction, type CapabilityTargets, requiredScopes, sendNeedsSpendWallet, stageManifest } from "./capabilities"
 import type { AztecPort, Stage } from "./ports"
 import { parseGrant } from "./wallet/grant"
 import type { Grant } from "./wallet/types"
@@ -197,23 +197,26 @@ describe("dispatch", () => {
 			expect(dispatchRefusal(null, a, "2e", checked), a).toBe(why ?? "AZTEC_NOT_CONNECTED")
 			expect(dispatchRefusal(full, a, "2e", { ...T, claimS1: true }), a).toBeNull()
 		}
-		const refusal = (a: AztecAction) => dispatchRefusal(full, a, "2e", checked)
-		const members: [keyof AztecPort, Refusal | null][] = [
-			["ragequit", null],
-			["exitPrivateBatch", null],
+		const unsealed = { ...T, checkedHub: CHECKED_HUB }
+		const members: [CapabilityTargets, keyof AztecPort, Refusal | null][] = [
+			[checked, "ragequit", null],
+			[checked, "exitPrivateBatch", null],
 			// Its wallet seals a send from several labels, never the pair, which stays refused.
-			["transferBatch", null],
+			[checked, "transferBatch", null],
+			[unsealed, "exitPrivateBatch", "EXITS_UNAVAILABLE"],
+			[unsealed, "transferBatch", "UNSIGNED_OUTPUTS"],
 		]
-		for (const [member, why] of members) {
+		for (const [t, member, why] of members) {
 			const inner = vi.fn(async () => ({ txHash: "0x01" as const, status: "success" as const }))
-			const port = guardAztec({ [member]: inner } as unknown as AztecPort, refusal, sendNeedsSpendWallet(checked))
+			const refusal = (a: AztecAction) => dispatchRefusal(full, a, "2e", t)
+			const port = guardAztec({ [member]: inner } as unknown as AztecPort, refusal, sendNeedsSpendWallet(t))
 			const call = port[member] as (...a: unknown[]) => Promise<unknown>
 			const sent = call(ACCOUNT, {}, { epoch: 1, handoff: () => {} })
-			if (why === null) await expect(sent, member).resolves.toMatchObject({ status: "success" })
-			else await expect(sent, member).rejects.toMatchObject({ name: "BridgeFailure", code: why })
-			expect(inner, member).toHaveBeenCalledTimes(why === null ? 1 : 0)
+			const what = `${member}, ${why ?? "sent"}`
+			if (why === null) await expect(sent, what).resolves.toMatchObject({ status: "success" })
+			else await expect(sent, what).rejects.toMatchObject({ name: "BridgeFailure", code: why })
+			expect(inner, what).toHaveBeenCalledTimes(why === null ? 1 : 0)
 		}
-		const unsealed = { ...T, checkedHub: CHECKED_HUB }
 		const sealedSpends = ["transferPrivate", "transferLabels", "exitPrivate", "exitPrivatePair"] as const
 		expect(sealedSpends.map((a) => dispatchRefusal(full, a, "2e", unsealed))).toEqual([
 			"UNSIGNED_OUTPUTS",
