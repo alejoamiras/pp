@@ -19,7 +19,16 @@ import { hubTokenFor } from "../../src/hub-l2"
 import { registeredTee } from "../../src/tee-registry"
 import type { StackManifest } from "../../src/stack-manifest"
 import { openDeployJournal } from "../deploy-manifest"
-import { type AztecNode, deployGeneration, type GenerationRecord, type L2Ctx, NO_ASP_REGISTRY, preCreateToken } from "../generation"
+import {
+	type AztecNode,
+	deployGeneration,
+	type GenerationInputs,
+	type GenerationRecord,
+	type HubTee,
+	type L2Ctx,
+	NO_ASP_REGISTRY,
+	preCreateToken,
+} from "../generation"
 import { FEE_CEILING } from "../sandbox/constants"
 import { createActor, SANDBOX_ACTOR_SALT, SANDBOX_ACTOR_SECRET } from "../sandbox/l2"
 import { createL1Clients, createL2Wallet, createNode } from "../script-bootstrap"
@@ -62,6 +71,8 @@ export type DeployBridgeOptions = {
 	 * enclave keys live only as long as their instance and register when one co-signs: until then no exit pays.
 	 */
 	teeKey?: "required" | "optional"
+	/** Whether the hub holds `teeRegistry` and its L2 recipient for its tokens' discovery ({@link GenerationInputs.hubTee}). */
+	hubTee: GenerationInputs["hubTee"]
 	/**
 	 * PortalFactory's creation code, as the caller read and checked it: the deploy sends it with its arguments encoded
 	 * from the committed constructor and reads no artifact. `builtFactoryBytecode()` is the build as it is, for a caller
@@ -250,6 +261,7 @@ async function deployOnto(o: DeployBridgeOptions, l1: L1Ctx, l2: L2Ctx): Promise
 		aspRegistry,
 		teeRegistry: o.teeRegistry,
 		teeKey: o.teeKey,
+		hubTee: o.hubTee,
 		factoryBytecode: o.factoryBytecode,
 	}
 	const gen = await deployGeneration(l1, l2, inputs, journal)
@@ -358,6 +370,12 @@ async function readBack(h: Internals, block: StackBridgeBlock): Promise<void> {
 	if (token?.toLowerCase() !== block.token) throw new Error(`hub.token_for(asset) is ${token}, not the deployed ${block.token}`)
 }
 
+/** The pair the deploy fixed for the hub before sending it. */
+const hubTeeOfRecord = (gen: GenerationRecord): HubTee => {
+	const [, , , teeRegistry, teeL2Recipient] = gen.l2.hub.constructorArgs
+	return { teeRegistry, teeL2Recipient }
+}
+
 /** `checkBeforeOpen`'s context for the handle: `given`'s rollup and enclave registry, and the generation's L1 registry. */
 function openContextOf(h: Internals, block: StackBridgeBlock, e: ExpectedBindings): OpenContext {
 	return {
@@ -384,6 +402,7 @@ function openContextOf(h: Internals, block: StackBridgeBlock, e: ExpectedBinding
 				rollupVersion: e.rollupVersion,
 			},
 			teeRegistry: e.teeRegistry,
+			hubTee: hubTeeOfRecord(h.gen),
 		},
 	}
 }

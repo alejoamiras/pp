@@ -1,6 +1,7 @@
 import { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
 import { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import { anvilAccount } from "@pp/pool-client/testing"
+import { NO_HUB_TEE } from "@pp/bridge-spec/aztec"
 import { type Address, createPublicClient, createWalletClient, type Hex, http, toHex } from "viem"
 import { privateKeyToAccount } from "viem/accounts"
 import { describe, expect, it } from "vitest"
@@ -68,6 +69,7 @@ async function laterContext(
 			guardian,
 			pool: m.pool.poolVault,
 			teeRegistry: u.expected.teeRegistry,
+			hubTee: NO_HUB_TEE,
 			asp: LOCAL_ASP,
 			rollup: {
 				l1Registry: info.l1ContractAddresses.registryAddress.toString() as Address,
@@ -97,6 +99,7 @@ describe("opening and pausing from a later process", () => {
 				chainId: m.chainId,
 				pool: { poolVault: m.pool.poolVault, asset: m.pool.asset },
 				factoryBytecode: builtFactoryBytecode(),
+				hubTee: "unchecked",
 				...(await deployer()),
 				guardian,
 				registry: { poster, birthIntake, ...LOCAL_ASP },
@@ -171,6 +174,7 @@ describe("opening and pausing from a later process", () => {
 				factoryBytecode: builtFactoryBytecode(),
 				deployerKey,
 				teeRegistry,
+				hubTee: "unchecked",
 				dataDir: dir.path,
 			})
 			const stray: Address = "0x000000000000000000000000000000000000beef"

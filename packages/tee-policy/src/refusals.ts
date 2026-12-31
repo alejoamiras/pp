@@ -52,7 +52,10 @@ export const CLASS_REFUSALS = [
 export const LINK_REFUSALS = [
 	/** A chain id or rollup version no Aztec actor can name. */
 	"S1_LINK_MALFORMED",
-	/** The hub's preimage does not derive `core.hub`, or its second argument is no L1 address. */
+	/**
+	 * The hub's preimage does not derive `core.hub`, its second argument is no L1 address, or its TEE registry and L2
+	 * recipient are not `core`'s.
+	 */
 	"S1_LINK_HUB",
 	/**
 	 * The registry's preimage does not derive the registry the hub names, or its ASP key is no non-zero L1 address or

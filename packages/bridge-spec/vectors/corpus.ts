@@ -592,17 +592,31 @@ async function logTag(fresh: string) {
 const U256_MAX = (1n << 256n) - 1n
 const ADDRESS_MAX = addr(U160_LIMIT - 1n)
 
+const linkDraw = (s: ReturnType<typeof seeded>): LinkCore => ({
+	chainId: s.nonZeroField(),
+	rollupVersion: s.field(),
+	teeRegistry: addr(s.payee()),
+	teeL2Recipient: h32(s.nonZeroField()),
+	hub: h32(s.nonZeroField()),
+	token: h32(s.nonZeroField()),
+	portal: addr(s.payee()),
+})
+
+const linkRow = (c: LinkCore) => ({
+	chainId: h32(c.chainId),
+	rollupVersion: h32(c.rollupVersion),
+	teeRegistry: c.teeRegistry,
+	teeL2Recipient: c.teeL2Recipient,
+	hub: c.hub,
+	token: c.token,
+	portal: c.portal,
+	preimage: toHex(linkPreimageV1(c)),
+	linkHash: linkHashV1(c),
+})
+
+/** Links whose chain id and rollup version are field elements, as an Aztec reader holds them: Noir reads every row. */
 function linkCases(fresh: string) {
-	const draw = (s: ReturnType<typeof seeded>): LinkCore => ({
-		chainId: s.nonZeroField(),
-		rollupVersion: bytesToBigInt(s.bytes()),
-		teeRegistry: addr(s.payee()),
-		teeL2Recipient: h32(s.nonZeroField()),
-		hub: h32(s.nonZeroField()),
-		token: h32(s.nonZeroField()),
-		portal: addr(s.payee()),
-	})
-	const base = draw(seeded("linkHash.base", 0, fresh))
+	const base = linkDraw(seeded("linkHash.base", 0, fresh))
 	const anchor: LinkCore = {
 		chainId: 31337n,
 		rollupVersion: 1n,
@@ -614,9 +628,9 @@ function linkCases(fresh: string) {
 	}
 	const edges: Partial<LinkCore>[] = [
 		{ chainId: 1n },
-		{ chainId: U256_MAX },
+		{ chainId: P - 1n },
 		{ rollupVersion: 0n },
-		{ rollupVersion: U256_MAX },
+		{ rollupVersion: P - 1n },
 		{ teeRegistry: ADDRESS_MAX },
 		{ teeL2Recipient: h32(1n) },
 		{ teeL2Recipient: h32(P - 1n) },
@@ -624,18 +638,15 @@ function linkCases(fresh: string) {
 		{ token: h32(P - 1n) },
 		{ portal: ADDRESS_MAX },
 	]
-	const more = range(5).map((i) => draw(seeded("linkHash", i, fresh)))
-	return [anchor, ...edges.map((e) => ({ ...base, ...e })), ...more].map((c) => ({
-		chainId: h32(c.chainId),
-		rollupVersion: h32(c.rollupVersion),
-		teeRegistry: c.teeRegistry,
-		teeL2Recipient: c.teeL2Recipient,
-		hub: c.hub,
-		token: c.token,
-		portal: c.portal,
-		preimage: toHex(linkPreimageV1(c)),
-		linkHash: linkHashV1(c),
-	}))
+	const more = range(5).map((i) => linkDraw(seeded("linkHash", i, fresh)))
+	return [anchor, ...edges.map((e) => ({ ...base, ...e })), ...more].map(linkRow)
+}
+
+/** Links with a chain id or rollup version past the field, which L1 allows and only TS reads. */
+function linkWideCases(fresh: string) {
+	const base = linkDraw(seeded("linkHashWide.base", 0, fresh))
+	const edges: Partial<LinkCore>[] = [{ chainId: P }, { chainId: U256_MAX }, { rollupVersion: P }, { rollupVersion: U256_MAX }]
+	return edges.map((e) => linkRow({ ...base, ...e }))
 }
 
 type ValidityDraw = ValidityBodyV1 & { key: Hex; registrationLeafIndex: bigint; token: Hex }
@@ -1081,6 +1092,7 @@ async function buildSections(fresh: string) {
 		messageNullifier: await messageNullifierCases(fresh),
 		logTag: await logTag(fresh),
 		linkHash: linkCases(fresh),
+		linkHashWide: linkWideCases(fresh),
 		validity: await validityCases(fresh),
 		validitySignature: await validitySignatureCases(fresh),
 		registerSigner: await registerSignerCases(fresh),

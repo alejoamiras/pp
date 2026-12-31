@@ -31,8 +31,9 @@ export type FreshGeneration = {
 /**
  * A generation beside the stack's, on its network and pool, with entries open. A fresh funded key deploys it and is its
  * guardian, so it shares no nonce with the stack's deployer, whose nonce predicts the stack's factory. It has its own
- * enclave registry, holding the dev enclave key, and its own ASP registry under the local ASP key, which nothing posts
- * to: its tokens take no checked spend, while claims, ragequits and their S1s read no record. Nothing starts once `t`'s
+ * enclave registry, holding the dev enclave key, which its hub names, so its tokens take protected outputs only under an
+ * S1 of its link; and its own ASP registry under the local ASP key, which nothing posts to: its tokens take no checked
+ * spend, while claims, ragequits and their S1s read no record. Nothing starts once `t`'s
  * case is aborted, and its finish hooks stop the deployer's PXE and remove its store whatever the body reached.
  */
 export async function freshGeneration(stack: AttachedStack, t: Pick<TestContext, "onTestFinished" | "signal">): Promise<FreshGeneration> {
@@ -61,6 +62,7 @@ export async function freshGeneration(stack: AttachedStack, t: Pick<TestContext,
 		pool: { poolVault: stack.pool.poolVault, asset: stack.pool.asset },
 		factoryBytecode: builtFactoryBytecode(),
 		teeRegistry,
+		hubTee: "checked",
 		registry: { poster, birthIntake, ...LOCAL_ASP },
 		dataDir: dir.path,
 	})

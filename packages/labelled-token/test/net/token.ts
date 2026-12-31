@@ -6,6 +6,7 @@ import { AztecAddress } from "@aztec-labs/aztec.js/addresses"
 import { Contract, type ContractFunctionInteraction, type ContractInstanceWithAddress } from "@aztec-labs/aztec.js/contracts"
 import { TxStatus } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
+import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { outputSeedCapsule } from "@pp/bridge-core"
 import { toWord, utf8, wordToNoirString } from "@pp/bridge-spec/aztec"
 import { labelledTokenArtifact } from "../../src/index"
@@ -41,9 +42,21 @@ export const deployOpts = (d: Device) => ({ from: d.from, fee: d.fee, wait: { wa
 export const seeded = (call: ContractFunctionInteraction, token: AztecAddress): ContractFunctionInteraction =>
 	call.with({ capsules: [outputSeedCapsule(token)] })
 
+/**
+ * A minter stub that holds zero for the hub's TEE registry and recipient, so the token's discovery reads it as a hub
+ * that checks no S1 and stores every protected output as a note; a stub that holds neither fails every such sync.
+ */
+export async function deployStub(d: Device): Promise<ContractInstanceWithAddress> {
+	const { instance } = await Contract.deploy(d.wallet, stubArtifact, [], undefined).send(deployOpts(d) as never)
+	await Contract.at(instance.address, stubArtifact, d.wallet)
+		.methods.set_tee(EthAddress.ZERO, AztecAddress.ZERO)
+		.send(deployOpts(d) as never)
+	return instance
+}
+
 /** With a zero `registry`, checked spends and shields fail with "registry unset". */
 export async function deployStage(d: Device, registry: AztecAddress = AztecAddress.ZERO): Promise<Deployed> {
-	const stub = await Contract.deploy(d.wallet, stubArtifact, [], undefined).send(deployOpts(d) as never)
+	const stub = { instance: await deployStub(d) }
 	const word = (s: string) => wordToNoirString(toWord(utf8(s)))
 	const token = await Contract.deploy(
 		d.wallet,

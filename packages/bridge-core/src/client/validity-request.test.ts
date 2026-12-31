@@ -261,7 +261,13 @@ describe("validityLinkOf", () => {
 		const registry = await instance(ASP_REGISTRY_CONSTRUCTOR, args, new Fr(1n), admin)
 		const token = { ...(await instance(HUB_CONSTRUCTOR, [], new Fr(2n))), originalContractClassId: TOKEN_CLASS }
 		token.address = await computeContractAddressFromInstance(token)
-		const hubArgs = [TOKEN_CLASS, new Fr(BigInt(FACTORY)), registry.address.toField()]
+		const tee = { teeRegistry: "0x7e00000000000000000000000000000000000007" as Hex, teeL2Recipient: `0x${"11".repeat(32)}` as Hex }
+		const hubArgs = [
+			TOKEN_CLASS,
+			new Fr(BigInt(FACTORY)),
+			registry.address.toField(),
+			...[tee.teeRegistry, tee.teeL2Recipient].map((v) => new Fr(BigInt(v))),
+		]
 		const hub = await instance(HUB_CONSTRUCTOR, hubArgs, new Fr(BigInt(FACTORY)))
 		const held = new Map<string, ContractInstanceWithAddress>([registry, token, hub].map((i) => [i.address.toString(), i]))
 		const registration = {
@@ -284,8 +290,7 @@ describe("validityLinkOf", () => {
 					token: hex(token.address),
 					registry: hex(registry.address),
 					registryArgs: { admin: hex(admin!), poster: hex(poster!), birthIntake: hex(birthIntake!), ...asp },
-					teeRegistry: "0x7e00000000000000000000000000000000000007",
-					teeL2Recipient: `0x${"11".repeat(32)}`,
+					...tee,
 				},
 			},
 			rollupVersion: 1n,
@@ -318,7 +323,7 @@ describe("validityLinkOf", () => {
 		expect([link.registerKey.toString(), link.registerIndex]).toEqual([`0x${"0c".repeat(32)}`, 3n])
 	})
 
-	it("refuses a node instance that does not derive its address, a rotated role, and a manifest without the deploy record", async () => {
+	it("refuses a node instance that does not derive its address, a rotated role, a pin the hub does not hold, and a manifest without the deploy record", async () => {
 		const { c, hub, token, held, args } = await deployment()
 		const lying = (i: ContractInstanceWithAddress) => ({
 			...c,
@@ -334,6 +339,9 @@ describe("validityLinkOf", () => {
 		// A record that names other roles than the registry was deployed with does not derive it.
 		const misrecorded = { ...b, registryArgs: { ...b.registryArgs!, poster: rotated } }
 		expect(await codeOf(validityLinkOf({ ...c, manifest: { ...c.manifest, bridge: misrecorded } }))).toBe("INSTANCE_MISMATCH")
+		// The hub holds the pair it was deployed with, so a pin naming another recipient is not its link.
+		const repinned = { ...b, teeL2Recipient: `0x${"12".repeat(32)}` as Hex }
+		expect(await codeOf(validityLinkOf({ ...c, manifest: { ...c.manifest, bridge: repinned } }))).toBe("INSTANCE_MISMATCH")
 		const { registryArgs: _, ...unrecorded } = b
 		expect(await codeOf(validityLinkOf({ ...c, manifest: { ...c.manifest, bridge: unrecorded } }))).toBe("MANIFEST_INCOMPLETE")
 		// A record from before the registry took the ASP key and window names no registry the policy binds.

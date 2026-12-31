@@ -326,13 +326,21 @@ describe("the guards", () => {
 			addressOf(generatePrivateKey()),
 		]
 		const reads: string[] = []
+		const stackPcr0Hash: Hex = `0x${"5e".repeat(32)}`
+		const recipient: Hex = `0x${"0c1d".padStart(64, "0")}`
+		const answers: Record<string, string> = {
+			IMPLEMENTATION: implementation,
+			TEE_REGISTRY: registry,
+			L2_RECIPIENT: recipient,
+			PCR0_HASH: stackPcr0Hash,
+			TEE_CERT_MANAGER: certManager,
+			TEE_NITRO_VALIDATOR: nitroValidator,
+		}
 		const l1 = (held: boolean) =>
 			({
 				readContract: async (q: { address: Address; functionName: string; args?: [Address] }) => {
 					reads.push(`${q.functionName}@${q.address}`)
-					if (q.functionName === "IMPLEMENTATION") return implementation
-					if (q.functionName === "TEE_REGISTRY") return registry
-					return held && q.args?.[0] === tee
+					return answers[q.functionName] ?? (held && q.args?.[0] === tee)
 				},
 				getContractEvents: async (q: { address: Address }) => {
 					reads.push(`TEEAdded@${q.address}`)
@@ -345,7 +353,6 @@ describe("the guards", () => {
 			}) as unknown as Parameters<typeof teeRegistryFor>[1]
 		const enclave = (message: RegExp) => ({ name: "GuardError", guard: "enclave", message: expect.stringMatching(message) })
 		const measured: Hex = `0x${"ab".repeat(48)}`
-		const recipient: Hex = `0x${"0c1d".padStart(64, "0")}`
 		const bare = { network: own.network, expected: own.expected }
 		const bound = {
 			...bare,
@@ -376,19 +383,41 @@ describe("the guards", () => {
 		// Its bridge would bind the stack's registry and carry no pin, which the schema refuses beside a tee section.
 		await expect(teeRegistryFor(noGeneration, l1(true), bound, undefined)).rejects.toMatchObject(enclave(/standalone tee section/))
 		expect(reads).toEqual([])
-		const path = join(scratchHome(), "stack.json")
-		writeFileSync(path, serializeStackManifest(toStackManifest(own)))
-		const stack: Mode = { kind: "rehearse", manifest: path }
+		// A rehearsal binds the stack's registry under the pin its manifest records for it, which the hub then holds.
+		const stackPinned = (pin: Record<string, string | undefined>): Mode => {
+			const m = toStackManifest(own)
+			const path = join(scratchHome(), "stack.json")
+			writeFileSync(path, serializeStackManifest({ ...m, bridge: { ...(m.bridge as NonNullable<typeof m.bridge>), ...pin } }))
+			return { kind: "rehearse", manifest: path }
+		}
+		const pin = { teeRegistry: registry, pcr0Hash: stackPcr0Hash, teeL2Recipient: recipient }
+		const stack = stackPinned(pin)
 		await expect(teeRegistryFor(stack, l1(false), bare, undefined)).rejects.toMatchObject(enclave(/holds no registered key/))
 		reads.length = 0
-		expect(await teeRegistryFor(stack, l1(true), bare, undefined)).toEqual({ registry, keyRequired: true })
+		expect(await teeRegistryFor(stack, l1(true), bare, undefined)).toEqual({ registry, keyRequired: true, pin })
 		const factory = requireSections(own, ["bridge"]).bridge.factory
 		expect(reads).toEqual([
 			`IMPLEMENTATION@${factory}`,
 			`TEE_REGISTRY@${implementation}`,
 			`TEEAdded@${registry}`,
 			`isTeeRegistered@${registry}`,
+			`L2_RECIPIENT@${registry}`,
+			`PCR0_HASH@${registry}`,
+			`TEE_CERT_MANAGER@${registry}`,
+			`TEE_NITRO_VALIDATOR@${registry}`,
 		])
+		const pins = (message: RegExp) => ({ name: "GuardError", guard: "pins", message: expect.stringMatching(message) })
+		await expect(
+			teeRegistryFor(stackPinned({ ...pin, teeL2Recipient: `0x${"0e".padStart(64, "0")}` }), l1(true), bare, undefined),
+		).rejects.toMatchObject(pins(/names L2_RECIPIENT/))
+		await expect(
+			teeRegistryFor(stackPinned({ ...pin, pcr0Hash: `0x${"5f".repeat(32)}` }), l1(true), bare, undefined),
+		).rejects.toMatchObject(pins(/pins PCR0_HASH/))
+		const unpinned = { teeRegistry: undefined, pcr0Hash: undefined, teeL2Recipient: undefined }
+		await expect(teeRegistryFor(stackPinned(unpinned), l1(true), bare, undefined)).rejects.toMatchObject(enclave(/records no pin/))
+		await expect(teeRegistryFor(stackPinned({ ...pin, teeRegistry: certManager }), l1(true), bare, undefined)).rejects.toMatchObject(
+			enclave(/portals bind/),
+		)
 	})
 
 	it("lets only the measured image's PCR0 be pinned outside a local rehearsal, and never a TEST-ONLY one", () => {

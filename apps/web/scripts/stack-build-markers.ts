@@ -7,9 +7,9 @@ import { ANVIL_MNEMONIC, anvilKey } from "@pp/bridge-core/sandbox"
 import { DEMO_SENDER_ADDRESS, DEMO_SENDER_INDEX } from "@pp/local-stack/accounts"
 import { TEST_RECIPIENT_MARK } from "@pp/tee-seal"
 import { DEV_ENCLAVE_ENC_POINT, DEV_ENCLAVE_KEY } from "@pp/tee-signer"
+import { CHECKED_HUB_SENTINEL } from "../src/data/adapters/checked-hub.ts"
 import { CLAIM_S1_SENTINEL } from "../src/data/adapters/claim-s1.ts"
 import { DEMO_SENDER_SENTINEL } from "../src/data/adapters/demo-sender.ts"
-import { DISCOVERY_PIN_SENTINEL } from "../src/data/adapters/discovery-pin.ts"
 import { EXIT_COSIGNER_SENTINEL } from "../src/data/adapters/exit-cosigner.ts"
 import { POLICY_COSIGNER_SENTINEL } from "../src/data/adapters/exit-cosigner.policy.ts"
 import { RAGEQUIT_S1_SENTINEL } from "../src/data/adapters/ragequit-s1.ts"
@@ -48,7 +48,7 @@ export const MARKERS: readonly Marker[] = [
 	{ what: "the ragequit's sealing", needle: RAGEQUIT_S1_SENTINEL, in: SEALING },
 	{ what: "the private send's sealing", needle: SCREENED_S1_SENTINEL, in: SEALING },
 	{ what: "the private withdrawal's sealing", needle: SCREENED_EXIT_S1_SENTINEL, in: SEALING },
-	{ what: "the discovery pin's policy", needle: DISCOVERY_PIN_SENTINEL, in: SEALING },
+	{ what: "the checked hub's policy", needle: CHECKED_HUB_SENTINEL, in: SEALING },
 	{ what: "the test recipient's mark", needle: TEST_RECIPIENT_MARK, in: [] },
 	{ what: "a beacon, which the test fence can neither block nor record", needle: "sendBeacon", in: [] },
 ]

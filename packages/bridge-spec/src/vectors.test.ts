@@ -120,6 +120,7 @@ const FLOORS: Record<string, number> = {
 	messageNullifier: 14,
 	logTag: 14,
 	linkHash: 16,
+	linkHashWide: 4,
 	validity: 18,
 	validitySignature: 10,
 	registerSigner: 12,
@@ -388,8 +389,8 @@ describe(`v1 vectors (${VECTORS_PATH.endsWith("vectors/v1.json") ? "committed" :
 		})
 	})
 
-	it("linkHash", () => {
-		forEachRow("linkHash", (r, at) => {
+	it.each(["linkHash", "linkHashWide"])("%s", (section) => {
+		forEachRow(section, (r, at) => {
 			const c: LinkCore = {
 				chainId: b(r.chainId),
 				rollupVersion: b(r.rollupVersion),

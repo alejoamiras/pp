@@ -55,6 +55,9 @@ pub contract TokenBridgeHub {
         amount: u128,
     }
 
+    /// 2^160. `EthAddress`'s derived `Deserialize` takes any field.
+    global L1_ADDRESS_LIMIT: Field = 0x10000000000000000000000000000000000000000;
+
     #[storage]
     struct Storage<Context> {
         l1_factory: PublicImmutable<EthAddress, Context>,
@@ -63,14 +66,31 @@ pub contract TokenBridgeHub {
         registry: PublicImmutable<AztecAddress, Context>,
         portal_of: Map<AztecAddress, PublicImmutable<EthAddress, Context>, Context>,
         token_of: Map<EthAddress, PublicImmutable<AztecAddress, Context>, Context>,
+        // The L1 registry of the signer keys whose S1s a token's discovery takes, and the L2 recipient of its
+        // registrations; both zero for a hub whose tokens' discovery takes every output unchecked. Each token's
+        // discovery reads them, and `portal_of`, at `pp_hash::link`'s slots.
+        tee_registry: PublicImmutable<EthAddress, Context>,
+        tee_l2_recipient: PublicImmutable<AztecAddress, Context>,
     }
 
+    /// `tee_registry` and `tee_l2_recipient` are both set or both zero. The registry is an L1 address, the recipient a
+    /// field element, as `linkHashV1` and the L1 registry take them.
     #[external("public")]
     #[initializer]
-    fn constructor(token_class_id: ContractClassId, l1_factory: EthAddress, registry: AztecAddress) {
+    fn constructor(
+        token_class_id: ContractClassId,
+        l1_factory: EthAddress,
+        registry: AztecAddress,
+        tee_registry: EthAddress,
+        tee_l2_recipient: AztecAddress,
+    ) {
+        assert(tee_registry.to_field().lt(L1_ADDRESS_LIMIT), "tee registry is not an L1 address");
+        assert(tee_registry.is_zero() == tee_l2_recipient.is_zero(), "tee registry and recipient are not both set");
         self.storage.token_class_id.initialize(token_class_id);
         self.storage.l1_factory.initialize(l1_factory);
         self.storage.registry.initialize(registry);
+        self.storage.tee_registry.initialize(tee_registry);
+        self.storage.tee_l2_recipient.initialize(tee_l2_recipient);
         lock_class_updates(self.context);
     }
 

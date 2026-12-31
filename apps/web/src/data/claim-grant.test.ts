@@ -2,6 +2,7 @@ import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
+import { NO_HUB_TEE } from "@pp/bridge-spec/aztec/hub-address"
 import type { Address } from "viem"
 import { describe, expect, test, vi } from "vitest"
 import { dispatchRefusal } from "./actions"
@@ -15,6 +16,7 @@ import type { HeldWallet } from "./wallet/connector"
 import { parseGrant } from "./wallet/grant"
 import { type Eip1193Provider, guardedProvider } from "./wallet/guarded-provider"
 import { virtualTimer } from "../test-utils/timer"
+import { hubStorage } from "../test-utils/hub-tee"
 import { createSendLock } from "./send-lock"
 
 const at = (n: string) => `0x${n.repeat(32)}` as AztecAddress
@@ -69,8 +71,14 @@ function rig(ans: unknown) {
 		getContract: vi.fn(async (a: { toString(): string }) => ({ address: a })),
 		getTxReceipt: vi.fn(),
 		getNodeInfo: vi.fn(async () => ({ l1ChainId: 31337, rollupVersion: 5 })),
+		getPublicStorageAt: hubStorage(HUB),
 	}
-	const aztec: AztecDeps = { deployment: { hub: HUB, token: TOKEN, chainId: 31337 }, node: node as never, current: () => held }
+	const aztec: AztecDeps = {
+		deployment: { hub: HUB, token: TOKEN, chainId: 31337 },
+		node: node as never,
+		current: () => held,
+		hubTee: NO_HUB_TEE,
+	}
 	const payload = {
 		calls: [
 			{ to: FPC, name: "sponsor_unconditionally" },

@@ -49,7 +49,6 @@ import {
 	policySigner,
 	ragequitRequestOf,
 	ragequitWithS1,
-	ragequitWithoutS1,
 	readyFor,
 	rediscovered,
 	suiteSigner,
@@ -150,224 +149,188 @@ describe("the policy signer, out of process", () => {
 			await expectClaimsPublished(link, holder.address, txs[0]!.drafts, txs[0]!.receipt.txHash)
 		})
 	})
-	it.skipIf(!k.m.bridge.signer)(
-		"AP1 claims a page sends, anchored behind the tip and sealed by the page to the stack's signer through its front: a send whose S1 anchor the transaction cannot prove fails once in plain words, and the repeat at that anchor and seed asks the enclave for the same body and lands every output",
-		async () => {
-			await k.timed("AP1", async () => {
-				const { client, session, holder, receipts } = await k.bridged(100n, [40n, 30n])
-				const node = bridgeNode(k.m.aztecNode)
-				const endpoints = await rollupEndpointsOf(node)
-				const link = await validityLinkOf({ manifest: k.m, rollupVersion: endpoints.rollupVersion, reader: k.chain, node })
-				const key = await readTeePin(teePinInputOf(k.m, endpoints)!, signer.address)
-				if (!key.ok) throw new Error(`the signer's pin reads ${key.refusal}`)
-				const token = AztecAddress.fromStringUnsafe(k.m.bridge.token)
-				const seed = Fr.random()
-				const claims = withOneOutputSeed(
-					oneTransaction(await Promise.all(receipts.map((r) => client.claimPayload(session, r)))),
-					token,
-					seed,
-				)
-				const drafts = await Promise.all(receipts.map((r) => client.claimInput(session, r)))
-				const front = httpSigner(k.m.bridge.signer!.url, { origin: STACK_X_PAGE_ORIGIN })
-				const asked: string[] = []
-				const counted: SignerTransport = async (payload) => {
-					asked.push(JSON.parse(payload).method)
-					return front(payload)
-				}
-				const anchor = await claimsAnchor(node, link, drafts)
-				const o = {
-					node,
-					reader: k.chain,
-					link,
-					signer: counted,
-					encKey: key.encKey,
-					tee: signer.address,
-					token,
-					claims,
-					drafts,
-					seed,
-					anchor,
-				}
-				const first = await claimsWithS1({ ...o, recipient: holder.address })
-				await expect(withS1Anchor(() => send(k.dev(), holder.address, anchorHintOneBlockEarlier(first)))).rejects.toBeInstanceOf(
-					S1AnchorStale,
-				)
-				expect(asked).toEqual(["encrypted"])
-				// The same body, whose repeat the enclave's memo answers without counting it again (TP6).
-				const repeat = await claimsWithS1({ ...o, recipient: holder.address })
-				expect(s1CapsuleOf(repeat)).toEqual(s1CapsuleOf(first))
-				const receipt = await withS1Anchor(() => send(k.dev(), holder.address, repeat))
-				// The repeat spent every claim, so the failed send spent none of them: it landed nothing.
-				await expectClaimsPublished(link, holder.address, drafts, receipt.txHash)
+	it("AP1 claims a page sends, anchored behind the tip and sealed by the page to the stack's signer through its front: a send whose S1 anchor the transaction cannot prove fails once in plain words, and the repeat at that anchor and seed asks the enclave for the same body and lands every output", async () => {
+		await k.timed("AP1", async () => {
+			const { client, session, holder, receipts } = await k.bridged(100n, [40n, 30n])
+			const node = bridgeNode(k.m.aztecNode)
+			const endpoints = await rollupEndpointsOf(node)
+			const link = await validityLinkOf({ manifest: k.m, rollupVersion: endpoints.rollupVersion, reader: k.chain, node })
+			const key = await readTeePin(teePinInputOf(k.m, endpoints)!, signer.address)
+			if (!key.ok) throw new Error(`the signer's pin reads ${key.refusal}`)
+			const token = AztecAddress.fromStringUnsafe(k.m.bridge.token)
+			const seed = Fr.random()
+			const claims = withOneOutputSeed(
+				oneTransaction(await Promise.all(receipts.map((r) => client.claimPayload(session, r)))),
+				token,
+				seed,
+			)
+			const drafts = await Promise.all(receipts.map((r) => client.claimInput(session, r)))
+			const front = httpSigner(k.m.bridge.signer!.url, { origin: STACK_X_PAGE_ORIGIN })
+			const asked: string[] = []
+			const counted: SignerTransport = async (payload) => {
+				asked.push(JSON.parse(payload).method)
+				return front(payload)
+			}
+			const anchor = await claimsAnchor(node, link, drafts)
+			const o = {
+				node,
+				reader: k.chain,
+				link,
+				signer: counted,
+				encKey: key.encKey,
+				tee: signer.address,
+				token,
+				claims,
+				drafts,
+				seed,
+				anchor,
+			}
+			const first = await claimsWithS1({ ...o, recipient: holder.address })
+			await expect(withS1Anchor(() => send(k.dev(), holder.address, anchorHintOneBlockEarlier(first)))).rejects.toBeInstanceOf(
+				S1AnchorStale,
+			)
+			expect(asked).toEqual(["encrypted"])
+			// The same body, whose repeat the enclave's memo answers without counting it again (TP6).
+			const repeat = await claimsWithS1({ ...o, recipient: holder.address })
+			expect(s1CapsuleOf(repeat)).toEqual(s1CapsuleOf(first))
+			const receipt = await withS1Anchor(() => send(k.dev(), holder.address, repeat))
+			// The repeat spent every claim, so the failed send spent none of them: it landed nothing.
+			await expectClaimsPublished(link, holder.address, drafts, receipt.txHash)
+		})
+	})
+	it("AP2 the experimental generation's enclave registry holds the stack's signer and has not registered the dev enclave key", async () => {
+		await k.timed("AP2", async () => {
+			const pin = teePinInputOf(k.m, await rollupEndpointsOf(bridgeNode(k.m.aztecNode)))!
+			expect((await readTeePin(pin, signer.address)).ok).toBe(true)
+			const dev = privateKeyToAccount(DEV_ENCLAVE_KEY).address
+			expect(await readTeePin(pin, dev)).toEqual({ ok: false, refusal: "TEE_NOT_REGISTERED" })
+		})
+	})
+	it("TP1 transfer: a screened transfer of a claimed label, under the bot's record, lands with the signer's S1, which lists its spend and notes and expires it SPEND_WINDOW after the S1's anchor", async () => {
+		await k.timed("TP1 transfer", async () => {
+			const { holder, label, notes } = await claimedWithS1(k, signer, 100n, [40n])
+			const t = await screenedTransfer(k, { holder, notes, label, amount: 10n })
+			// The one 40 note pays the holder 10 and returns 30 in change, both under its label.
+			const held = (n: { label: Fr; value: bigint }) => [n.label.toBigInt(), n.value]
+			expect(t.spends.map(held)).toEqual([[label, 40n]])
+			expect(t.outputs.map(held).sort()).toEqual([
+				[label, 10n],
+				[label, 30n],
+			])
+			for (const o of t.outputs) expect(o.owner.equals(holder.address)).toBe(true)
+			const { request, proven } = await provenWithS1(k, signer, t)
+			expect(proven.tx.data.expirationTimestamp).toBe(request.anchor.globalVariables.timestamp + SPEND_WINDOW)
+			const receipt = await landed(k, proven)
+
+			const { effect, published } = await signerS1In(request.core.token, receipt.txHash)
+			const body = await checkValidity(request)
+			expect([published.requiredNullifiers, published.siloedNoteHashes, published.exitMessageHashes]).toEqual([
+				body.requiredNullifiers,
+				body.siloedNoteHashes,
+				[],
+			])
+			// The holder's first delivery to itself runs a handshake, whose note is the one the S1 does not list.
+			await expectListedHeldOnce(published, effect, 1)
+			const after = (await rediscovered(k.dev(), holder)).filter((s) => s.note.label.toBigInt() === label)
+			expect(after.map((s) => [s.note.value, s.t0.equals(receipt.txHash)]).sort()).toEqual([
+				[10n, true],
+				[30n, true],
+			])
+
+			// A second delivery to the same holder makes no handshake, and spends a note a screened S1 listed.
+			const again = await provenWithS1(k, signer, await screenedTransfer(k, { holder, notes: after, label, amount: 5n }))
+			const second = await signerS1In(again.request.core.token, (await landed(k, again.proven)).txHash)
+			await expectListedHeldOnce(second.published, second.effect, 0)
+		})
+	})
+	it("TP1 pair: an exit_private_pair of two labels lands with the signer's S1, which lists its one message for the parts' sum, and settles on its S2", async () => {
+		await k.timed("TP1 pair", async () => {
+			const a = await claimedWithS1(k, signer, 100n, [40n])
+			const b = await claimedWithS1(k, signer, 100n, [20n], a.holder)
+			const payee = freshPayee()
+			const parts = [
+				{ label: a.label, amount: 25n },
+				{ label: b.label, amount: 10n },
+			] as const
+			const t = await screenedExit(k, { holder: a.holder, notes: [...a.notes, ...b.notes], payee, parts })
+			const { request, proven } = await provenWithS1(k, signer, t)
+			expect(proven.tx.data.expirationTimestamp).toBe(request.anchor.globalVariables.timestamp + SPEND_WINDOW)
+			const receipt = await landed(k, proven)
+
+			const { effect, published } = await signerS1In(request.core.token, receipt.txHash)
+			expect(published.exitMessageHashes).toEqual((await checkValidity(request)).exitMessageHashes)
+			expect(published.exitMessageHashes).toHaveLength(1)
+			await expectListedHeldOnce(published, effect, 0)
+			const [ticket] = await ticketsOf(k, receipt.txHash, payee, 1)
+			await settledOnS2(a.client, ticket!)
+			expect(await k.balanceOf(payee)).toBe(35n)
+		})
+	})
+	it("TP2 a de-listed label: the token refuses its transfer, the signer refuses S1 under the record without it, and its ragequit settles on the signer's S1 and S2", async () => {
+		await k.timed("TP2", async () => {
+			const { client, holder, label, notes } = await claimedWithS1(k, signer, 100n, [40n])
+			const trust = aspTrustOf((await linkOn(k)).link)
+			const listed = await signedAspRecord(k.m, holdsLabels(k.m, k.dev(), trust, [label]))
+			const path = recordPath(listed, label)
+			await seedOf(k.m).revokeLabel(label)
+			const delisted = await signedAspRecord(k.m, lacksLabel(k.m, k.dev(), trust, label, listed.signed.record.root))
+			await expect(simulatedTransfer(k, { holder, label, amount: 10n, path })).rejects.toThrow(/NotMember/)
+
+			const payee = freshPayee()
+			const { request } = await ragequitRequestOf(k, { holder, notes, payee, parts: [{ label, amount: 40n }] })
+			const { liveness } = verifiedAspRecord(delisted, trust, request.anchor.globalVariables.timestamp)
+			const member = { label: new Fr(label), path: { ...path, siblings: path.siblings.map((x) => new Fr(x)) } }
+			// Built by hand: the client's builder refuses it first, with ASP_PATH_MISSING, for a record that holds no path.
+			const twin: ValidityRequestV1 = {
+				...request,
+				kind: "screened",
+				exits: request.exits.map((e) => ({ ...e, kind: "screened" })),
+				asp: { liveness, members: [member] },
+			}
+			expect(await signer.signValidity(twin)).toEqual({ ok: false, error: "S1_ASP_NOT_MEMBER" })
+
+			const { tickets } = await ragequitWithS1(k, signer, { holder, notes, label, payee, amounts: [40n] })
+			await settledOnS2(client, tickets[0]!)
+			expect(await k.balanceOf(payee)).toBe(40n)
+		})
+	})
+	it("TR6 an unshield lands, and its public exit is refused by the client and the policy signer, while the registry holds no dev key to co-sign it; the unshield's change, which no S1 covers, is stored by no device", async () => {
+		await k.timed("TR6", async () => {
+			const { client, holder, label } = await claimedWithS1(k, signer, 100n, [40n])
+			const dev = k.dev()
+			const unshield = await k.unshield(holder, label, 25n)
+			// The unshield published no S1, so the token's discovery drops its change of 15.
+			expect(await labelBalance(dev, holder.address, label)).toBe(0n)
+			expect(await publicBalance(dev, holder.address)).toBe(25n)
+			const payee = freshPayee()
+			await expect(client.exitPublicPayload({ payee, amount: 25n })).rejects.toMatchObject({ code: "EXIT_WITHOUT_S1" })
+			// Built by hand, as the client builds it on a deployment without a policy signer: the hub takes it.
+			const { hub, token } = k.m.bridge!
+			const args = [AztecAddress.fromStringUnsafe(token), EthAddress.fromString(payee), 25n]
+			const exit = await callPayload(tokenBridgeHubArtifact, AztecAddress.fromStringUnsafe(hub), "exit_public", args)
+			const burn = await send(dev, holder.address, await sponsored(exit))
+			expect(await publicBalance(dev, holder.address)).toBe(0n)
+			const [ticket, ...rest] = await client.exitTickets({ payee })
+			expect(rest).toEqual([])
+			expect(ticket).toMatchObject({ kind: "public", payee, amount: 25n, l2TxHash: burn.txHash.toString() })
+			await k.until(client, ticket!, "ready")
+
+			const c = await k.settleContext()
+			const { at } = (await k.witness(ticket!))!
+			await expect(settleRequestFor(c, ticket!, at)).rejects.toMatchObject({ code: "S1_MISSING" })
+			const { effect: _, teeRegistry: __, ...parts } = await settlePublicParts(c, ticket!, at)
+			expect(await signer.cosignSettleOnceFinal(withoutS1(parts))).toEqual({ ok: false, error: "S2_S1_MISSING" })
+			// The dev key co-signs without the policy, and this generation's registry does not hold it.
+			await expect(k.client().settle(ticket!, await sender(k.m))).rejects.toMatchObject({
+				code: "SIMULATION_REVERTED",
+				revert: "UnregisteredSigner",
 			})
-		},
-	)
-	it.skipIf(!k.m.bridge.signer)(
-		"AP2 the experimental generation's enclave registry holds the stack's signer and has not registered the dev enclave key",
-		async () => {
-			await k.timed("AP2", async () => {
-				const pin = teePinInputOf(k.m, await rollupEndpointsOf(bridgeNode(k.m.aztecNode)))!
-				expect((await readTeePin(pin, signer.address)).ok).toBe(true)
-				const dev = privateKeyToAccount(DEV_ENCLAVE_KEY).address
-				expect(await readTeePin(pin, dev)).toEqual({ ok: false, refusal: "TEE_NOT_REGISTERED" })
-			})
-		},
-	)
-	it.skipIf(!k.m.bridge.signer)(
-		"TP1 transfer: a screened transfer of a claimed label, under the bot's record, lands with the signer's S1, which lists its spend and notes and expires it SPEND_WINDOW after the S1's anchor",
-		async () => {
-			await k.timed("TP1 transfer", async () => {
-				const { holder, label, notes } = await claimedWithS1(k, signer, 100n, [40n])
-				const t = await screenedTransfer(k, { holder, notes, label, amount: 10n })
-				// The one 40 note pays the holder 10 and returns 30 in change, both under its label.
-				const held = (n: { label: Fr; value: bigint }) => [n.label.toBigInt(), n.value]
-				expect(t.spends.map(held)).toEqual([[label, 40n]])
-				expect(t.outputs.map(held).sort()).toEqual([
-					[label, 10n],
-					[label, 30n],
-				])
-				for (const o of t.outputs) expect(o.owner.equals(holder.address)).toBe(true)
-				const { request, proven } = await provenWithS1(k, signer, t)
-				expect(proven.tx.data.expirationTimestamp).toBe(request.anchor.globalVariables.timestamp + SPEND_WINDOW)
-				const receipt = await landed(k, proven)
+			expect(await k.balanceOf(payee)).toBe(0n)
+			expect(await client.exitStatus(ticket!)).toBe("ready")
 
-				const { effect, published } = await signerS1In(request.core.token, receipt.txHash)
-				const body = await checkValidity(request)
-				expect([published.requiredNullifiers, published.siloedNoteHashes, published.exitMessageHashes]).toEqual([
-					body.requiredNullifiers,
-					body.siloedNoteHashes,
-					[],
-				])
-				// The holder's first delivery to itself runs a handshake, whose note is the one the S1 does not list.
-				await expectListedHeldOnce(published, effect, 1)
-				const after = (await rediscovered(k.dev(), holder)).filter((s) => s.note.label.toBigInt() === label)
-				expect(after.map((s) => [s.note.value, s.t0.equals(receipt.txHash)]).sort()).toEqual([
-					[10n, true],
-					[30n, true],
-				])
-
-				// A second delivery to the same holder makes no handshake, and spends a note a screened S1 listed.
-				const again = await provenWithS1(k, signer, await screenedTransfer(k, { holder, notes: after, label, amount: 5n }))
-				const second = await signerS1In(again.request.core.token, (await landed(k, again.proven)).txHash)
-				await expectListedHeldOnce(second.published, second.effect, 0)
-			})
-		},
-	)
-	it.skipIf(!k.m.bridge.signer)(
-		"TP1 pair: an exit_private_pair of two labels lands with the signer's S1, which lists its one message for the parts' sum, and settles on its S2",
-		async () => {
-			await k.timed("TP1 pair", async () => {
-				const a = await claimedWithS1(k, signer, 100n, [40n])
-				const b = await claimedWithS1(k, signer, 100n, [20n], a.holder)
-				const payee = freshPayee()
-				const parts = [
-					{ label: a.label, amount: 25n },
-					{ label: b.label, amount: 10n },
-				] as const
-				const t = await screenedExit(k, { holder: a.holder, notes: [...a.notes, ...b.notes], payee, parts })
-				const { request, proven } = await provenWithS1(k, signer, t)
-				expect(proven.tx.data.expirationTimestamp).toBe(request.anchor.globalVariables.timestamp + SPEND_WINDOW)
-				const receipt = await landed(k, proven)
-
-				const { effect, published } = await signerS1In(request.core.token, receipt.txHash)
-				expect(published.exitMessageHashes).toEqual((await checkValidity(request)).exitMessageHashes)
-				expect(published.exitMessageHashes).toHaveLength(1)
-				await expectListedHeldOnce(published, effect, 0)
-				const [ticket] = await ticketsOf(k, receipt.txHash, payee, 1)
-				await settledOnS2(a.client, ticket!)
-				expect(await k.balanceOf(payee)).toBe(35n)
-			})
-		},
-	)
-	it.skipIf(!k.m.bridge.signer)(
-		"TP2 a de-listed label: the token refuses its transfer, the signer refuses S1 under the record without it, and its ragequit settles on the signer's S1 and S2",
-		async () => {
-			await k.timed("TP2", async () => {
-				const { client, holder, label, notes } = await claimedWithS1(k, signer, 100n, [40n])
-				const trust = aspTrustOf((await linkOn(k)).link)
-				const listed = await signedAspRecord(k.m, holdsLabels(k.m, k.dev(), trust, [label]))
-				const path = recordPath(listed, label)
-				await seedOf(k.m).revokeLabel(label)
-				const delisted = await signedAspRecord(k.m, lacksLabel(k.m, k.dev(), trust, label, listed.signed.record.root))
-				await expect(simulatedTransfer(k, { holder, label, amount: 10n, path })).rejects.toThrow(/NotMember/)
-
-				const payee = freshPayee()
-				const { request } = await ragequitRequestOf(k, { holder, notes, payee, parts: [{ label, amount: 40n }] })
-				const { liveness } = verifiedAspRecord(delisted, trust, request.anchor.globalVariables.timestamp)
-				const member = { label: new Fr(label), path: { ...path, siblings: path.siblings.map((x) => new Fr(x)) } }
-				// Built by hand: the client's builder refuses it first, with ASP_PATH_MISSING, for a record that holds no path.
-				const twin: ValidityRequestV1 = {
-					...request,
-					kind: "screened",
-					exits: request.exits.map((e) => ({ ...e, kind: "screened" })),
-					asp: { liveness, members: [member] },
-				}
-				expect(await signer.signValidity(twin)).toEqual({ ok: false, error: "S1_ASP_NOT_MEMBER" })
-
-				const { tickets } = await ragequitWithS1(k, signer, { holder, notes, label, payee, amounts: [40n] })
-				await settledOnS2(client, tickets[0]!)
-				expect(await k.balanceOf(payee)).toBe(40n)
-			})
-		},
-	)
-	it.skipIf(!k.m.bridge.signer)(
-		"TR6 an unshield lands, and its public exit is refused by the client and the policy signer, while the registry holds no dev key to co-sign it; the unshield's change, which no S1 covers, is refused by the client and the policy signer",
-		async () => {
-			await k.timed("TR6", async () => {
-				const { client, holder, label } = await claimedWithS1(k, signer, 100n, [40n])
-				const dev = k.dev()
-				const unshield = await k.unshield(holder, label, 25n)
-				expect(await labelBalance(dev, holder.address, label)).toBe(15n)
-				expect(await publicBalance(dev, holder.address)).toBe(25n)
-				const payee = freshPayee()
-				await expect(client.exitPublicPayload({ payee, amount: 25n })).rejects.toMatchObject({ code: "EXIT_WITHOUT_S1" })
-				// Built by hand, as the client builds it on a deployment without a policy signer: the hub takes it.
-				const { hub, token } = k.m.bridge!
-				const args = [AztecAddress.fromStringUnsafe(token), EthAddress.fromString(payee), 25n]
-				const exit = await callPayload(tokenBridgeHubArtifact, AztecAddress.fromStringUnsafe(hub), "exit_public", args)
-				const burn = await send(dev, holder.address, await sponsored(exit))
-				expect(await publicBalance(dev, holder.address)).toBe(0n)
-				const [ticket, ...rest] = await client.exitTickets({ payee })
-				expect(rest).toEqual([])
-				expect(ticket).toMatchObject({ kind: "public", payee, amount: 25n, l2TxHash: burn.txHash.toString() })
-				await k.until(client, ticket!, "ready")
-
-				const c = await k.settleContext()
-				const { at } = (await k.witness(ticket!))!
-				await expect(settleRequestFor(c, ticket!, at)).rejects.toMatchObject({ code: "S1_MISSING" })
-				const { effect: _, teeRegistry: __, ...parts } = await settlePublicParts(c, ticket!, at)
-				expect(await signer.cosignSettleOnceFinal(withoutS1(parts))).toEqual({ ok: false, error: "S2_S1_MISSING" })
-				// The dev key co-signs without the policy, and this generation's registry does not hold it.
-				await expect(k.client().settle(ticket!, await sender(k.m))).rejects.toMatchObject({
-					code: "SIMULATION_REVERTED",
-					revert: "UnregisteredSigner",
-				})
-				expect(await k.balanceOf(payee)).toBe(0n)
-				expect(await client.exitStatus(ticket!)).toBe("ready")
-
-				// The change keeps the label, but the unshield that made it published no S1.
-				const change = (await rediscovered(dev, holder)).filter((s) => s.t0.equals(unshield.txHash))
-				expect(change.map((s) => [s.note.label.toBigInt(), s.note.value])).toEqual([[label, 15n]])
-				const exitChange = { holder, notes: change, payee: freshPayee(), parts: [{ label, amount: 15n }] }
-				await expect(ragequitRequestOf(k, exitChange)).rejects.toMatchObject({ code: "S1_INVALID" })
-				// A client that skips that check sends the same ragequit, on an honest ragequit's link proof and anchor.
-				const other = await claimedWithS1(k, signer, 100n, [10n], holder)
-				const { request: base } = await ragequitRequestOf(k, {
-					holder,
-					notes: other.notes,
-					payee: freshPayee(),
-					parts: [{ label: other.label, amount: 10n }],
-				})
-				const unchecked = await ragequitWithoutS1(k, base, exitChange)
-				// Balanced per label with no change, so with an S1 it would pass conservation, which tee-policy keeps private.
-				expect(unchecked.spends.map((s) => [s.label.toBigInt(), s.value])).toEqual(
-					unchecked.exits.flatMap((e) => e.parts.map((p) => [p.label.toBigInt(), p.amount])),
-				)
-				expect(unchecked.outputs).toEqual([])
-				expect(await signer.signValidity(unchecked)).toEqual({ ok: false, error: "S1_INPUT_S1_MISSING" })
-			})
-		},
-	)
+			expect((await rediscovered(dev, holder)).filter((n) => n.t0.equals(unshield.txHash))).toEqual([])
+		})
+	})
 
 	it("TP3 an honest exit that published no S1 is refused S2 by the policy signer, and nothing settles", async () => {
 		await k.timed("TP3", async () => {
@@ -501,75 +464,72 @@ describe("the policy signer, out of process", () => {
 			expect(await capped.signValidity(c!)).toEqual({ ok: false, error: "UNAVAILABLE" })
 		})
 	})
-	it.skipIf(!k.m.bridge.signer)(
-		"TP8 the client's own settle of a policy-signed ragequit, right after a proof L1 has not finalized, asks the policy signer once, for the archive L1 has finalized, and the portal pays",
-		async () => {
-			await k.timed("TP8", async () => {
-				const { client, holder, label, notes } = await claimedWithS1(k, signer, 100n, [30n])
-				const payee = freshPayee()
-				const { tickets } = await ragequitWithS1(k, signer, { holder, notes, label, payee, amounts: [30n] })
-				expect(tickets).toHaveLength(1)
-				const ticket = tickets[0]!
-				await k.until(client, ticket, "ready")
+	it("TP8 the client's own settle of a policy-signed ragequit, right after a proof L1 has not finalized, asks the policy signer once, for the archive L1 has finalized, and the portal pays", async () => {
+		await k.timed("TP8", async () => {
+			const { client, holder, label, notes } = await claimedWithS1(k, signer, 100n, [30n])
+			const payee = freshPayee()
+			const { tickets } = await ragequitWithS1(k, signer, { holder, notes, label, payee, amounts: [30n] })
+			expect(tickets).toHaveLength(1)
+			const ticket = tickets[0]!
+			await k.until(client, ticket, "ready")
 
-				const c = await k.settleContext()
-				const http = httpSigner(k.m.bridge.signer!.url, { origin: STACK_X_PAGE_ORIGIN })
-				// Every request that reaches the signer's front, by method.
-				const sent: string[] = []
-				const front: SignerTransport = async (payload) => {
-					sent.push(JSON.parse(payload).method)
-					return http(payload)
-				}
-				// Every settle request the client built, and the header it was given to build it at.
-				const built: { req: SettleRequestV2; at: ExitPin }[] = []
-				const policy = policyExitCosigner(front, async (t, at) => {
-					const req = await settleRequestFor(c, t, at)
-					built.push({ req, at })
-					return req
-				})
-				// Calls started, and each call's outcome: "signed", or the code the signer or its host refused it with.
-				let calls = 0
-				const asked: string[] = []
-				const counted: PolicyExitCosigner = {
-					async cosignTicket(t, at) {
-						calls++
-						try {
-							const cosign = await policy.cosignTicket(t, at)
-							asked.push("signed")
-							return cosign
-						} catch (e) {
-							asked.push(e instanceof PolicySignerRefused ? e.code : "threw")
-							throw e
-						}
-					},
-				}
-				// The payer's only co-signer is the counted policy one; the dev key is not on this registry (AP2).
-				const { payer, served, record } = payerRecordingFinalized(k.m, counted)
-				await readyFor(k.m, payer, ticket)
-				await idleWithFreshProof(k.m)
-				record()
-				const tx = await payer.settle(ticket, await sender(k.m))
-				expect({ calls, asked, sent }).toEqual({ calls: 1, asked: ["signed"], sent: ["cosignSettle"] })
-				// The request was built at a header the payer's reader was answered for L1's finalized tag during this settle,
-				// and names the checkpoint proven there: the archive the signer's host checks, not the newest proof's.
-				expect(built).toHaveLength(1)
-				const [{ req, at }] = built as [(typeof built)[number]]
-				expect(served).toContainEqual(at)
-				expect(req.checkpointNumber).toBe(await provenCheckpointAt(k.m, at.number))
-				expect(await k.balanceOf(payee)).toBe(30n)
-				expect(await client.exitStatus(ticket)).toBe("settled")
-
-				// A settled exit is answered from the chain: no co-signature is asked for, and nothing pays twice.
-				const before = { calls, asked: [...asked], sent: [...sent] }
-				expect(await payer.settle(ticket, await sender(k.m))).toBe(tx)
-				expect({ calls, asked, sent }).toEqual(before)
-				expect(await k.balanceOf(payee)).toBe(30n)
+			const c = await k.settleContext()
+			const http = httpSigner(k.m.bridge.signer!.url, { origin: STACK_X_PAGE_ORIGIN })
+			// Every request that reaches the signer's front, by method.
+			const sent: string[] = []
+			const front: SignerTransport = async (payload) => {
+				sent.push(JSON.parse(payload).method)
+				return http(payload)
+			}
+			// Every settle request the client built, and the header it was given to build it at.
+			const built: { req: SettleRequestV2; at: ExitPin }[] = []
+			const policy = policyExitCosigner(front, async (t, at) => {
+				const req = await settleRequestFor(c, t, at)
+				built.push({ req, at })
+				return req
 			})
-		},
-	)
+			// Calls started, and each call's outcome: "signed", or the code the signer or its host refused it with.
+			let calls = 0
+			const asked: string[] = []
+			const counted: PolicyExitCosigner = {
+				async cosignTicket(t, at) {
+					calls++
+					try {
+						const cosign = await policy.cosignTicket(t, at)
+						asked.push("signed")
+						return cosign
+					} catch (e) {
+						asked.push(e instanceof PolicySignerRefused ? e.code : "threw")
+						throw e
+					}
+				},
+			}
+			// The payer's only co-signer is the counted policy one; the dev key is not on this registry (AP2).
+			const { payer, served, record } = payerRecordingFinalized(k.m, counted)
+			await readyFor(k.m, payer, ticket)
+			await idleWithFreshProof(k.m)
+			record()
+			const tx = await payer.settle(ticket, await sender(k.m))
+			expect({ calls, asked, sent }).toEqual({ calls: 1, asked: ["signed"], sent: ["cosignSettle"] })
+			// The request was built at a header the payer's reader was answered for L1's finalized tag during this settle,
+			// and names the checkpoint proven there: the archive the signer's host checks, not the newest proof's.
+			expect(built).toHaveLength(1)
+			const [{ req, at }] = built as [(typeof built)[number]]
+			expect(served).toContainEqual(at)
+			expect(req.checkpointNumber).toBe(await provenCheckpointAt(k.m, at.number))
+			expect(await k.balanceOf(payee)).toBe(30n)
+			expect(await client.exitStatus(ticket)).toBe("settled")
+
+			// A settled exit is answered from the chain: no co-signature is asked for, and nothing pays twice.
+			const before = { calls, asked: [...asked], sent: [...sent] }
+			expect(await payer.settle(ticket, await sender(k.m))).toBe(tx)
+			expect({ calls, asked, sent }).toEqual(before)
+			expect(await k.balanceOf(payee)).toBe(30n)
+		})
+	})
 
 	// Last: the clock warp cannot be undone, and a stack this run did not boot keeps someone else's clock.
-	it.skipIf(!k.m.bridge.signer || !inject("stackBooted"))(
+	it.skipIf(!inject("stackBooted"))(
 		"TP7 a screened transfer proved with the signer's S1 and sent after its expiry is refused by the node, and its note stays unspent",
 		async () => {
 			await k.timed("TP7", async () => {

@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { cleanup, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, test } from "vitest"
-import { PIN_POLICY } from "../../data/adapters/discovery-pin"
+import { CHECKED_HUB } from "../../data/adapters/checked-hub"
 import { type CapabilityTargets, type FunctionScope, type Manifest, stageManifest } from "../../data/capabilities"
 import type { AztecAddress } from "../../data/stack-types"
 import { renderApp } from "../../test-utils/app"
-import { connectGrant, PIN_GRANT } from "./ConnectDialog"
+import { connectGrant } from "./ConnectDialog"
 
 afterEach(cleanup)
 
@@ -18,8 +18,6 @@ const READS: Record<string, string> = {
 	private_notes_by_label: "read your private balances and notes at the token",
 	public_note_balances_by_label: "read your private balances and notes at the token",
 	public_notes_by_label: "read your private balances and notes at the token",
-	store_discovery_pin: "pin your wallet's discovery of the token's protected notes, once and for every account the wallet holds",
-	discovery_pin: "read that pin",
 }
 
 /** A call's phrase: the fee sponsor's own, or the calls to the bridge and token. */
@@ -56,11 +54,11 @@ function phrasesOf(t: CapabilityTargets): Set<string> {
 }
 
 const BUILDS: [string, CapabilityTargets][] = [
-	["an unpinned build", BASE],
+	["a build whose hub is unchecked", BASE],
 	["a build whose claims publish an S1", { ...BASE, claimS1: true }],
-	["a pinned build", { ...BASE, claimS1: true, pin: PIN_POLICY }],
+	["a checked hub's build", { ...BASE, claimS1: true, checkedHub: CHECKED_HUB }],
 	["a build that reads only", { ...BASE, noExitCosigner: true }],
-	["a pinned build that reads only", { ...BASE, claimS1: true, pin: PIN_POLICY, noExitCosigner: true }],
+	["a checked hub's build that reads only", { ...BASE, claimS1: true, checkedHub: CHECKED_HUB, noExitCosigner: true }],
 ]
 /** Every phrase some build's request needs: a text holds none its own request does not ask. */
 const ANY = new Set(BUILDS.flatMap(([, t]) => [...phrasesOf(t)]))
@@ -71,13 +69,12 @@ describe("the connect step's text", () => {
 		const asked = phrasesOf(t)
 		expect([...asked].filter((p) => !text.includes(p))).toEqual([])
 		expect([...ANY].filter((p) => !asked.has(p) && text.includes(p))).toEqual([])
-		expect(text.includes(PIN_GRANT)).toBe(t.pin !== undefined)
 	})
 
-	test("shows a pinned build's text, pin included, in the dialog", async () => {
-		const app = renderApp({ build: { claimS1: true, pin: PIN_POLICY } })
+	test("shows a checked hub's build its text in the dialog", async () => {
+		const app = renderApp({ build: { claimS1: true, checkedHub: CHECKED_HUB } })
 		await app.user.click(screen.getByTestId("connect-button"))
 		within(await screen.findByTestId("connect-dialog")).getByText(connectGrant(app.source.deployment))
-		expect(app.source.deployment.pin).toBe(PIN_POLICY)
+		expect(app.source.deployment.checkedHub).toBe(CHECKED_HUB)
 	})
 })

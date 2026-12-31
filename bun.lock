@@ -404,6 +404,7 @@
         "@pp/pp-env": "workspace:*",
         "@pp/run-isolation": "workspace:*",
         "@pp/sepolia-fork": "workspace:*",
+        "@pp/tee-policy": "workspace:*",
         "viem": "catalog:",
         "zod": "catalog:",
       },

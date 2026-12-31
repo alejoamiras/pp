@@ -4,8 +4,6 @@
  */
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { WalletSchema } from "@aztec-labs/aztec.js/wallet"
-import { jsonParseWithSchema } from "@aztec-labs/foundation/json-rpc"
-import { FunctionCall } from "@aztec-labs/stdlib/abi"
 import { registerWalletSchema } from "@pp/bridge-core/wallet-schema"
 import { walletEndpoint } from "./endpoint"
 import { APP_ID, parseProfile, type Seed } from "./profile"
@@ -196,9 +194,5 @@ window.__ppTestWallet = {
 			() => null,
 			(e: unknown) => (e instanceof Error ? e.message : String(e)),
 		)
-	},
-	utility: async (call) => {
-		const run = await (await boot()).executeUtility(jsonParseWithSchema(call, FunctionCall.schema), { scopes: [] })
-		return (run.result as Fr[]).map((f) => f.toString())
 	},
 }

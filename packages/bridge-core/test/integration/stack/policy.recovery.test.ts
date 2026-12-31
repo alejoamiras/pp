@@ -6,7 +6,6 @@ import { afterAll, describe, expect, it, type TestContext } from "vitest"
 import { SANDBOX_ACTOR_SECRET } from "../../../scripts/sandbox/l2"
 import { aspRootRegistryArtifact } from "../../../src/asp-registry-artifact"
 import { type Cosign, type ExitProof, settleData } from "../../../src/client/exits-chain"
-import { discoveryPinFor, discoveryPinOf, pinDiscovery } from "../../../src/client/discovery-pin"
 import { callPayload, sponsored } from "../../../src/client/payload"
 import { prepareBridgeSpend } from "../../../src/client/prepare"
 import { settleRequestFor } from "../../../src/client/settle-request"
@@ -20,7 +19,6 @@ import {
 	claimBridgedWithS1,
 	claimedWithS1,
 	exitS1Signer,
-	linkOn,
 	type PolicySigner,
 	policySigner,
 	ragequitWithS1,
@@ -141,7 +139,7 @@ describe("the policy signer's recovery, out of process", () => {
 	// The notes' preimages come from the harness's read of the restored PXE (`rediscovered`). Through the page, only the
 	// test wallet builds an exit for a restored account (`apps/web/e2e/experimental/ragequit-s1.spec.ts`), from the same
 	// debug read of its notes; no production wallet implements `sealSpendRequest`.
-	it("TR1 a wallet restored from keys alone rediscovers its notes under the discovery pin, each kept only on its S1 from the node; with the notes the harness reads from it, it ragequits and settles", async ({
+	it("TR1 a wallet restored from keys alone rediscovers its notes under the hub's link, each kept only on its S1 from the node; with the notes the harness reads from it, it ragequits and settles", async ({
 		onTestFinished,
 		signal,
 	}) => {
@@ -149,7 +147,8 @@ describe("the policy signer's recovery, out of process", () => {
 			const signer = await kept(policySigner(k.m))
 			// Four claims, so two claim transactions: notes of two creating transactions.
 			const { client, holder, label, notes } = await claimedWithS1(k, signer, 100n, [30n, 20n, 10n, 5n])
-			// A claim with no S1 to the same holder, under another deposit's label: unpinned discovery keeps its note.
+			// A claim with no S1 to the same holder, under another deposit's label: the hub names its link, so discovery drops
+			// the note no S1 vouches for, on every device.
 			const bare = await k.bridged(100n, [7n], holder)
 			await send(
 				k.dev(),
@@ -157,12 +156,7 @@ describe("the policy signer's recovery, out of process", () => {
 				oneTransaction(await Promise.all(bare.receipts.map((r) => bare.client.claimPayload(bare.session, r)))),
 			)
 			expect(bare.label).not.toBe(label)
-			expect(new Map(await labelRows(k.dev(), holder.address))).toEqual(
-				new Map([
-					[label, 65n],
-					[bare.label, 7n],
-				]),
-			)
+			expect(await labelRows(k.dev(), holder.address)).toEqual([[label, 65n]])
 
 			// A body Vitest abandoned at its timeout opens no device: one opened after the finish hooks ran would never stop.
 			signal.throwIfAborted()
@@ -173,15 +167,11 @@ describe("the policy signer's recovery, out of process", () => {
 			signal.throwIfAborted()
 			const again = await account(restored, holder.secret)
 			expect(again.address.equals(holder.address)).toBe(true)
-			const { link } = await linkOn(k)
-			// Before anything syncs the token in the new store: outputs a sync stores unpinned go unchecked.
-			await pinDiscovery(restored.wallet, restored.token, link.core)
-			// The pinned store drops the note no S1 vouches for and keeps the others.
+			// A store that never saw the token takes only what each S1 vouches for, as the first did.
 			expect(await labelRows(restored, again.address)).toEqual([[label, 65n]])
 			const found = await rediscovered(restored, again)
 			expect(byCreation(found)).toEqual(byCreation(notes))
 			expect(new Set(found.map((s) => s.t0.toString())).size).toBe(2)
-			expect(await discoveryPinOf(restored.wallet, restored.token)).toEqual(discoveryPinFor(link.core))
 
 			const payee = freshPayee()
 			const c = await k.settleContext()

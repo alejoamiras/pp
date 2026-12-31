@@ -33,10 +33,10 @@ import { classLockFault } from "../../src/class-lock"
 import { isNotFound } from "../../src/client/attempts"
 import { ASP_REGISTRY_CONSTRUCTOR, aspRegistryArgs } from "../../src/client/validity-request/link"
 import { type ClientTiming, clientTiming, LOCAL_TIMING } from "../../src/client/timing"
-import { PORTAL_FACTORY_ABI } from "../../src/factory-abi"
+import { PORTAL_FACTORY_ABI, TEE_REGISTRY_ABI } from "../../src/factory-abi"
 import { assertGenerationBindings, rollupEndpointsOf } from "../../src/generation-bindings"
 import { hubBindingAt, hubPortalAt } from "../../src/hub-l2"
-import { artifactClassIds, deriveHub, NO_ASP_REGISTRY, registryClassId } from "../generation"
+import { artifactClassIds, deriveHub, type HubTee, NO_ASP_REGISTRY, registryClassId } from "../generation"
 import { assertV1Hub } from "./v1-hub"
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000"
@@ -94,8 +94,13 @@ export interface OpenContext {
 		guardian: Address
 		pool: Address
 		rollup: ExpectedRollup
-		/** The deploy's enclave registry input; absent, the implementation's need only hold code. */
+		/**
+		 * The deploy's enclave registry input; absent, the implementation's need only hold code, and a checked hub is
+		 * refused.
+		 */
 		teeRegistry?: Address
+		/** The TEE pair the hub was deployed with, both zero for an unchecked hub; its address commits to it. */
+		hubTee: HubTee
 		registryRoles?: RegistryRoles
 		/** The ASP key and window fixed before the deploy, which the recorded arguments must carry. */
 		asp?: AspTrust | undefined
@@ -168,9 +173,36 @@ async function checkLocked(c: OpenContext, check: string, instance: Hex): Promis
 	if (fault) throw new OpenRefusedError(check, fault)
 }
 
-/** The hub is salted with its factory and takes the registry and token class as constructor arguments. */
-async function checkHub(c: OpenContext, tokenClassId: string): Promise<void> {
-	same("hub address", (await deriveHub(tokenClassId, c.factory, c.registry)).address.toString(), c.hub)
+/**
+ * A checked hub's pair is the enclave registry the deploy named, which the bindings hold the implementation to, and
+ * that registry's L2 recipient read on L1: the registry whose co-signature each exit needs is the one its tokens'
+ * discovery reads registrations from.
+ */
+async function checkHubTee(c: OpenContext, head: Head): Promise<void> {
+	const { teeRegistry, teeL2Recipient } = c.expected.hubTee
+	if (!/^0x[0-9a-fA-F]{40}$/.test(teeRegistry) || !/^0x[0-9a-fA-F]{64}$/.test(teeL2Recipient) || BigInt(teeL2Recipient) >= Fr.MODULUS)
+		throw new OpenRefusedError("hub TEE pair", `${teeRegistry}, ${teeL2Recipient}: not an L1 address and a field`)
+	if (BigInt(teeRegistry) === 0n && BigInt(teeL2Recipient) === 0n) return
+	if (BigInt(teeRegistry) === 0n || BigInt(teeL2Recipient) === 0n)
+		throw new OpenRefusedError("hub TEE pair", `${teeRegistry}, ${teeL2Recipient}: a checked hub names both`)
+	if (c.expected.teeRegistry === undefined)
+		throw new OpenRefusedError("hub TEE registry", "a checked hub needs the deploy's enclave registry to be held to")
+	same("hub TEE registry", teeRegistry, c.expected.teeRegistry)
+	const named = await c.l1.readContract({
+		address: teeRegistry as Address,
+		abi: TEE_REGISTRY_ABI,
+		functionName: "L2_RECIPIENT",
+		...at(head),
+	})
+	if (BigInt(named) !== BigInt(teeL2Recipient))
+		throw new OpenRefusedError("hub TEE recipient", `${teeL2Recipient}, the registry names ${named}`)
+}
+
+/** The hub is salted with its factory and takes the token class, the registry and its TEE pair as constructor arguments. */
+async function checkHub(c: OpenContext, tokenClassId: string, head: Head): Promise<void> {
+	await checkHubTee(c, head)
+	const tee = c.expected.hubTee
+	same("hub address", (await deriveHub(tokenClassId, c.factory, c.registry, tee)).address.toString(), c.hub)
 	await assertV1Hub(c.node, AztecAddress.fromStringUnsafe(c.hub), tokenBridgeHubArtifact)
 	await checkLocked(c, "hub class lock", c.hub)
 }
@@ -267,7 +299,7 @@ export async function checkBeforeOpen(c: OpenContext): Promise<void> {
 		at(head),
 	)
 	const { tokenClassId } = await artifactClassIds()
-	await checkHub(c, tokenClassId)
+	await checkHub(c, tokenClassId, head)
 	await checkTokens(c, tokenClassId)
 	await checkRegistry(c, await registryClassId())
 	await checkNoPendingOwner(c, head)

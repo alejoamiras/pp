@@ -38,7 +38,7 @@ function sessionStore(): KeyValue | null {
  */
 export function createFixtureSource(
 	storage: KeyValue | null,
-	build: Partial<Pick<Deployment, "pin" | "noExitCosigner" | "claimS1">> & { signer?: true } = {},
+	build: Partial<Pick<Deployment, "checkedHub" | "noExitCosigner" | "claimS1">> & { signer?: true } = {},
 ): { source: DataSource; control: FixtureControl } {
 	const world = createWorld({ chainId: target.l1ChainId, storage })
 	const { signer: withSigner, ...refusals } = build

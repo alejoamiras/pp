@@ -67,8 +67,13 @@ async function teachWallet(wallet: Wallet, instance: ContractInstanceWithAddress
 
 /** The hub instance the manifest record derives to; its address commits to every constructor arg. */
 export function deriveHubInstance(hub: ManifestHub): Promise<ContractInstanceWithAddress> {
-	const [tokenClassId = "", factory = "", registry = ""] = hub.constructorArgs.map(String)
-	return hubInstance(tokenBridgeHubArtifact, { tokenClassId, factory, registry }, Fr.fromHexString(hub.salt), hub.constructorArtifact)
+	const [tokenClassId = "", factory = "", registry = "", teeRegistry = "", teeL2Recipient = ""] = hub.constructorArgs.map(String)
+	return hubInstance(
+		tokenBridgeHubArtifact,
+		{ tokenClassId, factory, registry, teeRegistry, teeL2Recipient },
+		Fr.fromHexString(hub.salt),
+		hub.constructorArtifact,
+	)
 }
 
 /**

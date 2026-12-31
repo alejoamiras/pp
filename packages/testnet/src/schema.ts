@@ -213,8 +213,9 @@ const bridgeSchema = z
 		/** The factory's creation transaction, from the deploy journal. */
 		factoryTx: word,
 		/**
-		 * The pin the web's validity link reads, all three or none: the standalone registry the portals bind (the file's
-		 * `tee.registry`), its `PCR0_HASH` and its `L2_RECIPIENT` (the file's `expected.teeL2Recipient`).
+		 * The pin the web's validity link reads and the hub holds the registry and recipient of, all three or none: the
+		 * registry the portals bind (the file's `tee.registry`, or on the local chain the stack's own), its `PCR0_HASH`
+		 * and its `L2_RECIPIENT` (the file's `expected.teeL2Recipient` beside a `tee` section).
 		 */
 		teeRegistry: evmAddress.optional(),
 		pcr0Hash: word.optional(),
@@ -275,7 +276,7 @@ export const deploymentSchema = z
 			issue(["expected", "teeL2Recipient"], "a standalone TEE registry names the L2 recipient its registrations go to")
 		if (d.bridge && !d.tee && d.expected?.teeL2Recipient !== undefined)
 			issue(["expected", "teeL2Recipient"], "a bridge without a standalone registry names no recipient; its registry's is the hub")
-		if (d.bridge) teePinIssues(d.bridge, d.tee, d.expected?.teeL2Recipient, issue)
+		if (d.bridge) teePinIssues(d.bridge, d.tee, d.expected?.teeL2Recipient, d.network.l1ChainId === LOCAL, issue)
 		if (d.bridge) aspArgsIssues(d.bridge.registryArgs, d.expected, issue)
 		if (d.target === "own") ownIssues(d, issue)
 		else operatorIssues(d, issue)
@@ -283,13 +284,15 @@ export const deploymentSchema = z
 	})
 
 /**
- * A bridge beside a standalone registry records the pin to it, and a pin names that registry and its recipient. The
- * pin's `pcr0Hash` is checked against the chain by `verify-deployment`, not here.
+ * A bridge beside a standalone registry records the pin to it, and a pin names that registry and its recipient. On the
+ * local chain a rehearsal's bridge pins its stack's own registry, which has no `tee` section. The pin is checked
+ * against the chain by `verify-deployment`, not here.
  */
 function teePinIssues(
 	b: { teeRegistry?: string | undefined; pcr0Hash?: string | undefined; teeL2Recipient?: string | undefined },
 	tee: { registry: string } | undefined,
 	recipient: string | undefined,
+	local: boolean,
 	issue: (path: (string | number)[], message: string) => void,
 ): void {
 	const set = [b.teeRegistry, b.pcr0Hash, b.teeL2Recipient].filter((v) => v !== undefined).length
@@ -303,7 +306,7 @@ function teePinIssues(
 		return
 	}
 	if (!tee) {
-		issue(["bridge", "teeRegistry"], "a bridge pinned to a standalone registry names it in a tee section")
+		if (!local) issue(["bridge", "teeRegistry"], "a bridge pinned to a standalone registry names it in a tee section")
 		return
 	}
 	if (b.teeRegistry?.toLowerCase() !== tee.registry.toLowerCase())

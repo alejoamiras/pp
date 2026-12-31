@@ -21,18 +21,18 @@ import type { createAztecNodeClient } from "@aztec-labs/aztec.js/node"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
-import { fromWord, hubInstance, hubSalt } from "@pp/bridge-spec/aztec"
+import { fromWord, type HubParams, hubInstance, hubSalt, NO_HUB_TEE } from "@pp/bridge-spec/aztec"
 import { type Abi, type Address, getContractAddress, type Hex } from "viem"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../src/artifacts"
 import { aspRootRegistryArtifact } from "../src/asp-registry-artifact"
 import { assertClassLocked } from "../src/class-lock"
 import { committedClassIds } from "../src/committed-classes"
-import { PORTAL_FACTORY_ABI, PORTAL_FACTORY_CONSTRUCTOR } from "../src/factory-abi"
+import { PORTAL_FACTORY_ABI, PORTAL_FACTORY_CONSTRUCTOR, PROCESSOR_PORTAL_ABI, TEE_REGISTRY_ABI } from "../src/factory-abi"
 import { type Registration, readRegistration } from "../src/factory-registry"
 import type { L1Ctx } from "./l1-ctx"
 import { assertGenerationBindings, type ExpectedBindings, rollupEndpointsOf } from "../src/generation-bindings"
 import { sendGasLimit } from "../src/l1-gas"
-import { hubTokenFor } from "../src/hub-l2"
+import { hubTeeAt, hubTeeIs, hubTokenFor } from "../src/hub-l2"
 import { deriveHubTokenInstance } from "../src/hub-token"
 import { l1ToL2MessageReadiness } from "../src/l1-to-l2-readiness"
 import { registeredTee } from "../src/tee-registry"
@@ -73,6 +73,10 @@ export interface GenerationInputs {
 	/** `"optional"` binds a registry that may hold no key yet, whose caller checked it otherwise; the default
 	 *  requires a registered key. */
 	teeKey?: "required" | "optional"
+	/** Whether the hub names `teeRegistry` and that registry's `L2_RECIPIENT`, so its tokens' discovery takes only
+	 *  outputs an S1 of this link vouches for, or neither, so their outputs are standard notes. Fixed for the
+	 *  generation: the hub's address commits to it. */
+	hubTee: "checked" | "unchecked"
 	/** PortalFactory's creation code, read and checked by the caller: the factory step sends it as given, its arguments
 	 *  encoded from {@link PORTAL_FACTORY_CONSTRUCTOR}, and reads no artifact. */
 	factoryBytecode: Hex
@@ -86,8 +90,10 @@ export interface GenerationRecord {
 		guardian: Address
 	}
 	l2: {
-		hub: { address: string; salt: Hex; constructorArtifact: "constructor"; constructorArgs: [string, Address, string] }
+		hub: { address: string; salt: Hex; constructorArtifact: "constructor"; constructorArgs: HubArgs }
 		aspRegistry: string
+		/** The TEE pair the hub holds for its tokens' discovery; null for a hub that holds none. */
+		tee: { registry: Address; l2Recipient: Hex } | null
 		tokenClassId: string
 		tokenArtifactSha256: string
 	}
@@ -309,9 +315,32 @@ async function deployFactory(
 
 // ─── L2 hub ──────────────────────────────────────────────────────────────────
 
-type HubArgs = [string, Address, string]
+/** `(token_class_id, l1_factory, asp_registry, tee_registry, tee_l2_recipient)`, as hex. */
+type HubArgs = [string, Address, string, Address, Hex]
 
-const hubConstructorArgs = (tokenClassId: string, factory: Address, aspRegistry: string): HubArgs => [tokenClassId, factory, aspRegistry]
+/** The TEE pair a hub of this generation holds: the hub's last two constructor arguments. */
+export type HubTee = Pick<HubParams, "teeRegistry" | "teeL2Recipient">
+
+const hubConstructorArgs = (tokenClassId: string, factory: Address, aspRegistry: string, tee: HubTee): HubArgs => [
+	tokenClassId,
+	factory,
+	aspRegistry,
+	lc(tee.teeRegistry),
+	tee.teeL2Recipient.toLowerCase() as Hex,
+]
+
+/**
+ * The pair a `kind` hub holds: for a checked one, the registry the factory binds and the recipient that registry names in
+ * its `register_signer` messages, read on L1, so a token's discovery reads the very registration a later spend proves.
+ */
+async function hubTeeOf(l1: L1Ctx, kind: GenerationInputs["hubTee"], teeRegistry: Address): Promise<HubTee> {
+	if (kind === "unchecked") return NO_HUB_TEE
+	const l2Recipient = await l1.pub.readContract({ address: teeRegistry, abi: TEE_REGISTRY_ABI, functionName: "L2_RECIPIENT" })
+	if (BigInt(l2Recipient) === 0n) throw new Error(`enclave registry ${teeRegistry} names no L2 recipient — a checked hub needs one`)
+	if (BigInt(l2Recipient) >= Fr.MODULUS)
+		throw new Error(`enclave registry ${teeRegistry} names L2 recipient ${l2Recipient}, past the field — no hub can hold it`)
+	return { teeRegistry: lc(teeRegistry), teeL2Recipient: l2Recipient.toLowerCase() }
+}
 
 /** The registry is part of every token's address, so a malformed one is refused before any side effect. */
 function validAspRegistry(aspRegistry: string): string {
@@ -320,8 +349,8 @@ function validAspRegistry(aspRegistry: string): string {
 	return aspRegistry
 }
 
-export function deriveHub(tokenClassId: string, factory: Address, aspRegistry: string): Promise<ContractInstanceWithAddress> {
-	return hubInstance(tokenBridgeHubArtifact, { tokenClassId, factory, registry: aspRegistry })
+export function deriveHub(tokenClassId: string, factory: Address, aspRegistry: string, tee: HubTee): Promise<ContractInstanceWithAddress> {
+	return hubInstance(tokenBridgeHubArtifact, { tokenClassId, factory, registry: aspRegistry, ...tee })
 }
 
 /**
@@ -359,7 +388,13 @@ async function deployHub(
 	const sent = (await Contract.deploy(
 		l2.wallet,
 		tokenBridgeHubArtifact,
-		[Fr.fromHexString(args[0]), EthAddress.fromString(args[1]), AztecAddress.fromStringUnsafe(args[2])],
+		[
+			Fr.fromHexString(args[0]),
+			EthAddress.fromString(args[1]),
+			AztecAddress.fromStringUnsafe(args[2]),
+			EthAddress.fromString(args[3]),
+			AztecAddress.fromStringUnsafe(args[4]),
+		],
 		"constructor",
 		{ salt, universalDeploy: true } as never,
 	).send(l2.deployOpts as never)) as unknown as { receipt: { txHash: unknown } }
@@ -379,11 +414,23 @@ async function assertGeneration(l1: L1Ctx, l2: L2Ctx, record: GenerationRecord):
 		"factory.L2_HUB",
 	)
 	await assertClassLocked(l2.node, record.l2.hub.address, "hub")
+	await assertHubTee(l1, l2, record)
 	const hub = await registerHub(l2.wallet, record.l2.hub)
 	if ((await hubTokenFor(hub, "0x0000000000000000000000000000000000000000", l2.from.toString())) !== undefined) {
 		throw new Error("hub token_for(0x0) answered a non-zero token — the hub is not the freshly-constructed one")
 	}
 	console.log("  ✓ factory.L2_HUB, hub class-update lock, hub.token_for")
+}
+
+/** A checked hub names the registry the portals take co-signatures from; either hub holds exactly its constructor pair. */
+async function assertHubTee(l1: L1Ctx, l2: L2Ctx, record: GenerationRecord): Promise<void> {
+	const [, , , teeRegistry, teeL2Recipient] = record.l2.hub.constructorArgs
+	if (record.l2.tee !== null) {
+		const bound = { address: record.l1.implementation, abi: PROCESSOR_PORTAL_ABI, functionName: "TEE_REGISTRY" } as const
+		assertSame(String(await l1.pub.readContract(bound)), teeRegistry, "implementation.TEE_REGISTRY")
+	}
+	if (!hubTeeIs(await hubTeeAt(l2.node, record.l2.hub.address), { teeRegistry, teeL2Recipient }))
+		throw new Error(`hub ${record.l2.hub.address} does not hold the TEE pair it was deployed with — STOP`)
 }
 
 /**
@@ -403,17 +450,18 @@ async function assertAspRegistry(node: AztecNode, aspRegistry: string): Promise<
 /**
  * Deploys a generation, or resumes one from `journal`, and reads it back.
  * @throws Error before any send, on a resume too, when `inputs.teeRegistry` holds no registered key ({@link registeredTee})
- * and `inputs.teeKey` is not `"optional"`,
+ * and `inputs.teeKey` is not `"optional"`, when a checked hub's registry names no L2 recipient,
  * or when a non-zero `inputs.aspRegistry` is not the committed registry class under its constructor's class-update lock
  */
 export async function deployGeneration(l1: L1Ctx, l2: L2Ctx, inputs: GenerationInputs, journal: DeployJournal): Promise<GenerationRecord> {
 	const aspRegistry = validAspRegistry(inputs.aspRegistry)
 	if (inputs.teeKey !== "optional") await registeredTee(l1.pub, inputs.teeRegistry)
+	const tee = await hubTeeOf(l1, inputs.hubTee, inputs.teeRegistry)
 	await assertAspRegistry(l2.node, aspRegistry)
 	const { tokenClassId } = await publishClasses(l2, journal)
 	const predicted = await predictFactory(l1, journal, inputs.teeRegistry)
-	const args = hubConstructorArgs(tokenClassId, predicted.factory, aspRegistry)
-	const hub = await deriveHub(tokenClassId, predicted.factory, aspRegistry)
+	const args = hubConstructorArgs(tokenClassId, predicted.factory, aspRegistry, tee)
+	const hub = await deriveHub(tokenClassId, predicted.factory, aspRegistry, tee)
 	// The hub deploys to the rollup this node follows, so the implementation must pin that one.
 	const rollup = await rollupEndpointsOf(l2.node)
 	const { factory, implementation } = await deployFactory(l1, inputs, predicted, hub.address.toString(), rollup, journal)
@@ -434,6 +482,7 @@ export async function deployGeneration(l1: L1Ctx, l2: L2Ctx, inputs: GenerationI
 				constructorArgs: args,
 			},
 			aspRegistry,
+			tee: inputs.hubTee === "checked" ? { registry: args[3], l2Recipient: args[4] } : null,
 			tokenClassId,
 			tokenArtifactSha256: tokenArtifactSha256(),
 		},

@@ -58,7 +58,7 @@ const word = (n: bigint): Hex => `0x${n.toString(16).padStart(64, "0")}`
 
 const witness = () => new MembershipWitness(L1_TO_L2_MSG_TREE_HEIGHT, 0n, Array(L1_TO_L2_MSG_TREE_HEIGHT).fill(Fr.ZERO) as never)
 
-async function preimage(args = 3): Promise<InstancePreimage> {
+async function preimage(args: number): Promise<InstancePreimage> {
 	return {
 		salt: Fr.random(),
 		deployer: await AztecAddress.random(),
@@ -80,7 +80,7 @@ async function stubValidityRequest(shape: StubShape): Promise<ValidityRequestV1>
 			erc20: "0xe200000000000000000000000000000000000e20",
 			metadata: { nameWord: word(0x5359n), symbolWord: word(0x53n), decimals: 6 },
 			register: witness(),
-			hubPreimage: await preimage(),
+			hubPreimage: await preimage(5),
 			aspRegistryPreimage: await preimage(5),
 		},
 		anchor: BlockHeader.empty(),

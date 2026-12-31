@@ -8,7 +8,7 @@ import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import type { AztecSendHooks, Sent } from "../../data/ports"
 import type { DataSource } from "../../data/source"
 import { connectAztec, FIXTURE_PAGE, labelRow, receiptsReading, renderApp, seededStore } from "../../test-utils/app"
-import { PIN_POLICY } from "../../data/adapters/discovery-pin"
+import { CHECKED_HUB } from "../../data/adapters/checked-hub"
 import { shortHex } from "../../ui"
 import { PRIVATE_PUBLIC } from "./ExitDialogs"
 
@@ -164,7 +164,7 @@ describe("one amount from as many labels as it takes", () => {
 		const lives: (() => boolean)[] = []
 		const b = batches()
 		const app = renderApp({
-			build: { pin: PIN_POLICY, claimS1: true },
+			build: { checkedHub: CHECKED_HUB, claimS1: true },
 			store: withLabels([10, 10, 10]),
 			patch: (s) => {
 				const patched = b.patch({ ...s, exitSeed })

@@ -1,7 +1,7 @@
 import { useApp, useSignerVerdict } from "../../app/context"
 import type { AztecAction } from "../../data/capabilities"
 import { exitNeedsSpendWallet, grantNeeds, pageOffers, sendNeedsSpendWallet } from "../../data/capabilities"
-import { messageOf, pageMessageOf, pinCodeOf } from "../../data/errors"
+import { codeOf, pageMessageOf } from "../../data/errors"
 import { type LabelView, labelOpen } from "../../data/labels"
 import type { TxAction } from "../../data/tx"
 import { signerReason } from "../bridge/SignerStop"
@@ -13,11 +13,12 @@ import { signerReason } from "../bridge/SignerStop"
 export const WALLET_READ_FAILED =
 	"Check that your Aztec wallet is open and unlocked. The page reads again by itself and shows them once your wallet answers, or try again now."
 
-/** A failed read's words when the wallet's discovery pin failed it, which no retry mends; `undefined` for any other. */
-export function pinFailure(error: unknown): string | undefined {
-	const code = pinCodeOf(error)
-	return code === null ? undefined : messageOf(code)
-}
+/** A token read the deployment refused: the bridge on chain is not the one this build was made for, which no read changes. */
+export const DEPLOYMENT_READ_MISMATCH =
+	"The bridge on chain does not match this page's deployment, so this page cannot read from it, and reading again will not change that. Reload the page; if this stays, this page is not the bridge's own."
+
+/** Whether a token read failed because the deployment refused it, which the page reads no more on its own. */
+export const deploymentRefused = (error: unknown): boolean => codeOf(error) === "DEPLOYMENT_MISMATCH"
 
 /**
  * Why an Aztec action is closed, first reason first: for the ragequit and Send, which go through the enclave signer

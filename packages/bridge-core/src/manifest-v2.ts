@@ -64,6 +64,12 @@ export const bridgeBlockSchema = z
 				hub: l2RecordSchema,
 				/** The ASP registry the hub passes to every token it derives; zero in a generation without one. */
 				aspRegistry: aztecAddress,
+				/**
+				 * The TEE registry and L2 recipient a checked hub holds, under whose link its tokens' discovery takes
+				 * protected outputs; null for an unchecked hub, which holds zero for both. Required, so a record written
+				 * before hubs held the pair is refused, not read as either kind.
+				 */
+				tee: z.object({ registry: evmAddressV2, l2Recipient: aztecAddress }).strict().nullable(),
 				tokenClassId: bytes32,
 				tokenArtifactSha256: z.string().regex(/^[0-9a-f]{64}$/),
 			})
@@ -71,6 +77,23 @@ export const bridgeBlockSchema = z
 		tokens: z.array(manifestTokenSchema),
 	})
 	.strict()
+
+const isZero = (hex: string) => /^0x0+$/.test(hex)
+const sameHex = (a: unknown, b: string) => typeof a === "string" && a.toLowerCase() === b.toLowerCase()
+
+/** The hub record's arguments are the manifest's own values, its TEE pair the record's `tee` or zero for none. */
+function hubArgsMatch(b: z.infer<typeof bridgeBlockSchema>): boolean {
+	const args = b.l2.hub.constructorArgs
+	const tee = b.l2.tee ?? { registry: `0x${"0".repeat(40)}`, l2Recipient: `0x${"0".repeat(64)}` }
+	return (
+		args.length === 5 &&
+		args[0] === b.l2.tokenClassId &&
+		sameHex(args[1], b.l1.factory) &&
+		args[2] === b.l2.aspRegistry &&
+		sameHex(args[3], tee.registry) &&
+		sameHex(args[4], tee.l2Recipient)
+	)
+}
 
 export const manifestV2Schema = z
 	.object({
@@ -84,17 +107,19 @@ export const manifestV2Schema = z
 	.strict()
 	.superRefine((m, ctx) => {
 		if (!m.bridge) return
-		const hubArgs = m.bridge.l2.hub.constructorArgs
-		if (
-			hubArgs.length !== 3 ||
-			hubArgs[0] !== m.bridge.l2.tokenClassId ||
-			String(hubArgs[1]).toLowerCase() !== m.bridge.l1.factory.toLowerCase() ||
-			hubArgs[2] !== m.bridge.l2.aspRegistry
-		) {
+		if (!hubArgsMatch(m.bridge)) {
 			ctx.addIssue({
 				code: "custom",
 				path: ["bridge", "l2", "hub", "constructorArgs"],
-				message: "hub constructorArgs must be [tokenClassId, factory, aspRegistry] matching the manifest",
+				message:
+					"hub constructorArgs must be [tokenClassId, factory, aspRegistry, tee.registry, tee.l2Recipient] matching the manifest, the last two zero when tee is null",
+			})
+		}
+		if (m.bridge.l2.tee && (isZero(m.bridge.l2.tee.registry) || isZero(m.bridge.l2.tee.l2Recipient))) {
+			ctx.addIssue({
+				code: "custom",
+				path: ["bridge", "l2", "tee"],
+				message: "a checked hub's registry and recipient are both non-zero",
 			})
 		}
 		if (m.bridge.l2.hub.constructorArtifact !== "constructor") {
@@ -151,9 +176,21 @@ export function parseManifestV2(raw: unknown): ManifestV2 {
  */
 /** The hub instance the manifest record derives to — every token derivation hangs off this address. */
 export async function deriveManifestHub(b: NonNullable<ManifestV2["bridge"]>) {
-	const [tokenClassId, factory, aspRegistry] = b.l2.hub.constructorArgs as [string, string, string]
+	const [tokenClassId, factory, aspRegistry, teeRegistry, teeL2Recipient] = b.l2.hub.constructorArgs as [
+		string,
+		string,
+		string,
+		string,
+		string,
+	]
 	return getContractInstanceFromInstantiationParams(tokenBridgeHubArtifact, {
-		constructorArgs: [Fr.fromHexString(tokenClassId), EthAddress.fromString(factory), AztecAddress.fromStringUnsafe(aspRegistry)],
+		constructorArgs: [
+			Fr.fromHexString(tokenClassId),
+			EthAddress.fromString(factory),
+			AztecAddress.fromStringUnsafe(aspRegistry),
+			EthAddress.fromString(teeRegistry),
+			AztecAddress.fromStringUnsafe(teeL2Recipient),
+		],
 		constructorArtifact: b.l2.hub.constructorArtifact,
 		salt: Fr.fromHexString(b.l2.hub.salt),
 		deployer: AztecAddress.ZERO,

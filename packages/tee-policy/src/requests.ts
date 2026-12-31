@@ -38,10 +38,10 @@ import type {
 /** `[Field; MAX_DEPTH]` in `pp_hash::LabelPath`; a test pins it to `@pp/bridge-spec`'s `MAX_DEPTH`. */
 export const LABEL_PATH_MAX_SIBLINGS = 19
 /**
- * How many fields each preimage's constructor takes: the hub's `(token_class_id, l1_factory, asp_registry)`, and the
- * registry's `(admin, poster, birth_intake, asp_signer, asp_window)`.
+ * How many fields each preimage's constructor takes: the hub's `(token_class_id, l1_factory, asp_registry,
+ * tee_registry, tee_l2_recipient)`, and the registry's `(admin, poster, birth_intake, asp_signer, asp_window)`.
  */
-export const CONSTRUCTOR_ARGS = { hub: 3, aspRegistry: 5 } as const
+export const CONSTRUCTOR_ARGS = { hub: 5, aspRegistry: 5 } as const
 
 const hex = (bytes: number, field: string) => canonical(bytes, field).transform((v) => v as `0x${string}`)
 /** An L1 address in one form, lower-case, whatever case it arrives in: checksum parsers refuse mixed case they cannot verify. */

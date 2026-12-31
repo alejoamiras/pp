@@ -1,13 +1,6 @@
-import { readFileSync, writeFileSync } from "node:fs"
-import { join } from "node:path"
-import { fileURLToPath } from "node:url"
-import { serializeStackManifest } from "@pp/bridge-core"
 import { S1_ANCHOR_MARGIN } from "@pp/bridge-core/validity-request"
 import type { Address, Hex } from "viem"
 import { describe, expect, it, vi } from "vitest"
-import { toStackManifest } from "../manifest"
-import { parseDeployment } from "../schema"
-import { scratchHome } from "../test-support"
 import { checkedSigner, pinnedManifest } from "./signer"
 
 const m = vi.hoisted(() => ({ readTeePin: vi.fn(), teePinInputOf: vi.fn(), registrationMessageOf: vi.fn(), teeRegistryFor: vi.fn() }))
@@ -107,31 +100,17 @@ describe("the pinned manifest", () => {
 		})
 	})
 
-	/** A stack manifest whose generation carries `pin`, as the local stack writes one, or none. */
-	const stack = (pin?: typeof PIN) => {
-		const own = parseDeployment(
-			JSON.parse(readFileSync(fileURLToPath(new URL("../../deployments/testnet-own.json", import.meta.url)), "utf8")),
-		)
-		const m = toStackManifest(own)
-		const path = join(scratchHome(), "stack.json")
-		writeFileSync(path, serializeStackManifest({ ...m, bridge: { ...(m.bridge as NonNullable<typeof m.bridge>), ...pin } }))
-		return { kind: "rehearse", manifest: path } as const
-	}
-
-	it("on a rehearsal, carries the stack manifest's pin once the portal takes its registry, and refuses a manifest with none", async () => {
-		m.teeRegistryFor.mockResolvedValue({ registry: a(0x40), keyRequired: true })
+	it("carries the binding's pin once the portal takes its registry", async () => {
+		m.teeRegistryFor.mockResolvedValue({ registry: a(0x40), keyRequired: true, pin: PIN })
 		const l1 = { readContract: async () => a(0x40) } as never
-		expect((await pinnedManifest(stack(PIN), l1, d, manifest, undefined)).bridge).toEqual({ portal: a(0x99), ...PIN })
-		await expect(pinnedManifest(stack(), l1, d, manifest, undefined)).rejects.toMatchObject({
-			guard: "enclave",
-			message: expect.stringMatching(/records no enclave pin$/),
-		})
+		const rehearsal = { kind: "rehearse", manifest: "stack.json" } as const
+		expect((await pinnedManifest(rehearsal, l1, d, manifest, undefined)).bridge).toEqual({ portal: a(0x99), ...PIN })
 	})
 
 	it("refuses a portal that takes co-signatures from another registry than the pin's", async () => {
-		m.teeRegistryFor.mockResolvedValue({ registry: a(0x40), keyRequired: true })
+		m.teeRegistryFor.mockResolvedValue({ registry: a(0x40), keyRequired: true, pin: PIN })
 		const l1 = { readContract: async () => a(0x41) } as never
-		await expect(pinnedManifest(stack(PIN), l1, d, manifest, undefined)).rejects.toMatchObject({
+		await expect(pinnedManifest({ kind: "rehearse", manifest: "stack.json" }, l1, d, manifest, undefined)).rejects.toMatchObject({
 			guard: "enclave",
 			message: expect.stringMatching(new RegExp(`the portal takes co-signatures from ${a(0x41)}, the file's pin names ${a(0x40)}`)),
 		})

@@ -141,6 +141,7 @@ jobs:
               - '!packages/bridge-core/test/integration/stack/**/*.stack.test.ts'
               - '!packages/bridge-core/test/integration/stack/**/*.recovery.test.ts'
               - '!packages/bridge-core/vitest.stack.config.ts'
+              - '!packages/bridge-core/vitest.experimental.config.ts'
               - '!packages/bridge-core/vitest.recovery.config.ts'
               - '!packages/bridge-core/vitest.record.config.ts'
             # The unit test files the forge job runs against its artifacts, as scripts/ci-cd/forge-tests.ts finds them:

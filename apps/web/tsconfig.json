@@ -21,7 +21,7 @@
 			"#ragequit-s1": ["./src/data/adapters/ragequit-s1.ts"],
 			"#screened-s1": ["./src/data/adapters/screened-s1.ts"],
 			"#screened-exit-s1": ["./src/data/adapters/screened-exit-s1.ts"],
-			"#discovery-pin": ["./src/data/adapters/discovery-pin.ts"]
+			"#checked-hub": ["./src/data/adapters/checked-hub.ts"]
 		}
 	},
 	"include": ["src", "scripts", "e2e", "vite.config.ts", "vitest.config.ts"]

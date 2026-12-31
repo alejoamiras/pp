@@ -934,9 +934,9 @@ describe("the bridge driver", () => {
 		}
 	})
 
-	// Fails if a preflight whose session call outlasts bridge-core's answer (the session pins the wallet after it) is
-	// taken as younger than bridge-core's entry, so a Submit after proving meets PREFLIGHT_REQUIRED.
-	test("a preflight's age counts from before the session's call, which pins the wallet after bridge-core answers", async () => {
+	// Fails if a preflight whose session call outlasts bridge-core's answer is taken as younger than bridge-core's
+	// entry, so a Submit after proving meets PREFLIGHT_REQUIRED.
+	test("a preflight's age counts from before the session's call, which can end after bridge-core answers", async () => {
 		const h = harness()
 		const answered = h.session.preflight
 		h.session.preflight = async (r, e) => {

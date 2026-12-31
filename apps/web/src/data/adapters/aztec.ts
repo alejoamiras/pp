@@ -11,7 +11,9 @@ import { type ExecutionPayload, mergeExecutionPayloads, TxHash, type TxReceipt, 
 import { getFeeJuiceBalance } from "@aztec-labs/aztec.js/utils"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
 import { labelledTokenArtifact } from "@pp/bridge-core/artifacts"
+import { hubTeeAt, hubTeeIs } from "@pp/bridge-core/hub-l2"
 import { bridgeNode } from "@pp/bridge-core/node-transport"
+import { NO_HUB_TEE } from "@pp/bridge-spec/aztec/hub-address"
 import type { Hex } from "viem"
 import { z } from "zod"
 import type { AppContract } from "../capabilities"
@@ -38,28 +40,33 @@ export interface AztecDeps {
 	>
 	/** The live connection's wallet, or `null`. */
 	current(): HeldWallet | null
-	/** Where the wallet's discovery is pinned: the scope keys the pin's calls need, and the pin itself. */
-	pin?: DiscoveryPinning
-}
-
-export interface DiscoveryPinning {
-	readonly scopes: readonly string[]
 	/**
-	 * Reads what the pin names, touching no wallet, and answers the write that pins a wallet's discovery of the token
-	 * to it, idempotently.
-	 * @throws BridgeFailure with the code of the failed read; the write throws with a `PinCode`, or the wallet's failure
+	 * The TEE pair the hub must hold, as hex: the token's discovery reads it from the hub, so it decides which protected
+	 * outputs a wallet stores. `NO_HUB_TEE` for an unchecked hub; `"either"` on a build that sends nothing.
 	 */
-	prepare(): Promise<(wallet: Wallet) => Promise<void>>
+	hubTee: HubExpected
 }
 
-/** The deps over the target's node, each request ending at the bridge node's deadline; `current` is the page's connector's. */
+/** A hub's TEE registry and that registry's L2 recipient, as `NO_HUB_TEE` spells them. */
+export type HubTee = { readonly teeRegistry: string; readonly teeL2Recipient: string }
+
+/**
+ * The hub a build takes: one holding this pair, or `"either"` kind on a build that sends nothing, which only shows what
+ * its wallet's discovery keeps under that hub's rule.
+ */
+export type HubExpected = HubTee | "either"
+
+/**
+ * The deps over the target's node, each request ending at the bridge node's deadline; `current` is the page's connector's.
+ * `hubTee` is as `AztecDeps.hubTee`, with `null` for an unchecked hub.
+ */
 export function aztecDeps(
 	nodeUrl: string,
 	deployment: AztecDeps["deployment"],
 	current: AztecDeps["current"],
-	pin?: DiscoveryPinning,
+	hubTee: HubExpected | null,
 ): AztecDeps {
-	return { deployment, node: bridgeNode(nodeUrl), current, ...(pin ? { pin } : {}) }
+	return { deployment, node: bridgeNode(nodeUrl), current, hubTee: hubTee ?? NO_HUB_TEE }
 }
 
 export interface AztecSend {
@@ -128,17 +135,22 @@ export function boundTo(d: Pick<AztecDeps, "current">, epoch: number): HeldWalle
 const registrations = new WeakMap<Wallet, Map<string, Promise<void>>>()
 
 /**
- * Registers `c`. Where discovery is pinned, the token's pin is read before the wallet learns the token and written right
- * after, before anything reads it: a read syncs the token, unpinned, and so would the wallet's own sync if a failed
- * read of the pin left the token registered without it.
+ * Refuses a hub whose TEE pair is not `d.hubTee`. The token's discovery reads that pair from the hub: under a hub of the
+ * other kind, a wallet either keeps protected outputs no S1 vouches for, which a build that seals S1s relies on it to
+ * drop, or drops those of a build whose transactions publish no S1. A build that sends nothing takes either kind.
+ * @throws BridgeFailure `DEPLOYMENT_MISMATCH`; a failed read as it is
  */
+async function assertHubTee(d: AztecDeps): Promise<void> {
+	if (d.hubTee === "either") return
+	if (!hubTeeIs(await hubTeeAt(d.node, d.deployment.hub), d.hubTee)) throw new BridgeFailure("DEPLOYMENT_MISMATCH")
+}
+
+/** Registers `c`; the token only under a hub `assertHubTee` takes, read before the wallet learns the token. */
 async function register(d: AztecDeps, held: HeldWallet, c: AppContract): Promise<void> {
-	const pin = c === "token" && d.pin ? await d.pin.prepare() : undefined
 	const address = d.deployment[c]
-	const instance = await d.node.getContract(sdk(address))
+	const [instance] = await Promise.all([d.node.getContract(sdk(address)), c === "token" ? assertHubTee(d) : undefined])
 	if (!instance || parseAztecAddress(instance.address) !== address) throw new BridgeFailure("DEPLOYMENT_MISMATCH")
 	await held.wallet.registerContract(instance, REGISTERED[held.kind][c])
-	await pin?.(held.wallet)
 }
 
 /** Teaches `held`'s wallet each of `which` once, and only a contract the grant lets the app register. */
@@ -147,17 +159,13 @@ export async function registerScoped(d: AztecDeps, held: HeldWallet, which: read
 	registrations.set(held.wallet, known)
 	for (const c of which) {
 		const address = d.deployment[c]
-		if (!held.grant.contracts.includes(address)) throw new BridgeFailure("NOT_GRANTED")
-		const pinned = c === "token" && d.pin !== undefined
 		// Checked on every call: a cached registration says nothing of this connection's grant.
-		if (pinned && !d.pin?.scopes.every((k) => held.grant.scopes.has(k))) throw new BridgeFailure("NOT_GRANTED")
-		// An unpinned registration of the token never stands for a pinned one.
-		const key = pinned ? `${address}:pinned` : address
-		let done = known.get(key)
+		if (!held.grant.contracts.includes(address)) throw new BridgeFailure("NOT_GRANTED")
+		let done = known.get(address)
 		if (done === undefined) {
 			done = register(d, held, c)
-			known.set(key, done)
-			done.catch(() => known.delete(key))
+			known.set(address, done)
+			done.catch(() => known.delete(address))
 		}
 		await done
 	}

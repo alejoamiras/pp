@@ -26,18 +26,24 @@ const addr = (n: number) => `0x${n.toString(16).padStart(40, "0")}` as const
 const word = (n: number | bigint) => `0x${n.toString(16).padStart(64, "0")}` as const
 const asWord = (a: string) => `0x${a.slice(2).padStart(64, "0")}`
 const [FACTORY, IMPLEMENTATION, REGISTRY, TEE] = [addr(18), addr(50), addr(51), addr(52)]
+/** The pin the local stack records for its generation's registry, which that registry holds and a rehearsal binds. */
+const STACK_PIN = { teeRegistry: REGISTRY, pcr0Hash: `0x${"5e".repeat(32)}`, teeL2Recipient: `0x${"0d".repeat(32)}` }
 const POOL = { poolVault: addr(11), entrypoint: addr(12), aspRegistry: addr(13), keystore: addr(14), asset: addr(15), deployBlock: "1" }
 const N = OWN.network
 const read = (to: string, signature: string) => `${to.toLowerCase()}:${toFunctionSelector(signature)}`
 
 /**
  * The calls the stack generation answers: its implementation, that implementation's enclave registry, and that
- * registry's verdict on any key it logged.
+ * registry's verdict on any key it logged and the pin it holds.
  */
 const READS: Record<string, string> = {
 	[`${FACTORY}:${toFunctionSelector("IMPLEMENTATION()")}`]: asWord(IMPLEMENTATION),
 	[`${IMPLEMENTATION}:${toFunctionSelector("TEE_REGISTRY()")}`]: asWord(REGISTRY),
 	[`${REGISTRY}:${toFunctionSelector("isTeeRegistered(address)")}`]: word(1),
+	[`${REGISTRY}:${toFunctionSelector("L2_RECIPIENT()")}`]: STACK_PIN.teeL2Recipient,
+	[`${REGISTRY}:${toFunctionSelector("PCR0_HASH()")}`]: STACK_PIN.pcr0Hash,
+	[`${REGISTRY}:${toFunctionSelector("TEE_CERT_MANAGER()")}`]: asWord(addr(54)),
+	[`${REGISTRY}:${toFunctionSelector("TEE_NITRO_VALIDATOR()")}`]: asWord(addr(55)),
 	// The file's pool as its own deploy sets it up, and the file's rollup as the L1 registry names it.
 	[read(POOL.entrypoint, "poolVault()")]: asWord(POOL.poolVault),
 	[read(POOL.poolVault, "aspRegistry()")]: asWord(POOL.aspRegistry),
@@ -177,7 +183,10 @@ const BRIDGE = {
 function stackManifest(home: string): string {
 	const pool = { ...POOL, aspApiUrl: loopback(OWN.network.aspPort) }
 	const path = join(home, "stack.json")
-	writeFileSync(path, JSON.stringify({ version: 1, chainId: 31337, l1Rpc: rpc, aztecNode: rpc, pool, bridge: BRIDGE }))
+	writeFileSync(
+		path,
+		JSON.stringify({ version: 1, chainId: 31337, l1Rpc: rpc, aztecNode: rpc, pool, bridge: { ...BRIDGE, ...STACK_PIN } }),
+	)
 	return path
 }
 

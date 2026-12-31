@@ -4,6 +4,7 @@
 
 pub mod birth;
 mod circom_poseidon;
+pub mod link;
 mod test;
 pub mod validity;
 pub mod validity_da;

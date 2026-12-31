@@ -378,7 +378,7 @@ const fresh = (st: State, a: Attempt) =>
 
 /**
  * The session's preflight, and the time its binding ages from: before the call, since bridge-core's 10 minutes start
- * at its answer and the session may still pin the wallet after it, so the entry never looks younger than it is.
+ * at its answer and the session still registers the token after it, so the entry never looks younger than it is.
  */
 async function preflightAt(st: State, recipient: AztecAddress, epoch: number): Promise<number> {
 	st.binding = null

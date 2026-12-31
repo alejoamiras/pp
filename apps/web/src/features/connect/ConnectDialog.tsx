@@ -98,14 +98,9 @@ export const CONNECT_GRANT = `${SHARES} It also lets the page register the bridg
 /** What a build that reads only asks instead: one simulated read, its public balance's, and no send or fee sponsor. */
 export const READ_GRANT = `${SHARES} It also lets the page register the bridge and token contracts and simulate the read of your public balance at the token. It asks for no send.`
 
-/** What a pinned build's request adds: the token's `store_discovery_pin`, written once for the whole wallet, and its read. */
-export const PIN_GRANT =
-	"Here it also lets the page pin your wallet's discovery of the token's protected notes, once and for every account the wallet holds, to those whose S1 an enclave key of this bridge signed, and read that pin."
-
-/** `CONNECT_GRANT`, or `READ_GRANT` where the build reads only; then `PIN_GRANT` where it pins discovery. */
-export function connectGrant(t: Pick<CapabilityTargets, "pin" | "noExitCosigner">): string {
-	const grant = readsOnly(t) ? READ_GRANT : CONNECT_GRANT
-	return t.pin ? `${grant} ${PIN_GRANT}` : grant
+/** `CONNECT_GRANT`, or `READ_GRANT` where the build reads only. */
+export function connectGrant(t: Pick<CapabilityTargets, "noExitCosigner">): string {
+	return readsOnly(t) ? READ_GRANT : CONNECT_GRANT
 }
 
 export function ConnectDialog(props: Props) {

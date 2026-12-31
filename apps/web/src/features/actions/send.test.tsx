@@ -2,7 +2,7 @@
 import { onlineManager } from "@tanstack/react-query"
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
-import { PIN_POLICY } from "../../data/adapters/discovery-pin"
+import { CHECKED_HUB } from "../../data/adapters/checked-hub"
 import { AspRecordRefused } from "../../data/adapters/screened-record"
 import { AllowListError, NothingSent, pageMessageOf, ProviderError } from "../../data/errors"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
@@ -568,7 +568,7 @@ describe("the Send dialog where the wallet seals each transaction", () => {
 		})
 		const lives: unknown[] = []
 		const app = renderApp({
-			build: { pin: PIN_POLICY, claimS1: true },
+			build: { checkedHub: CHECKED_HUB, claimS1: true },
 			store: twoTxs(),
 			patch: (s) => {
 				const patched = b.patch({ ...s, sendSeed })
@@ -633,7 +633,7 @@ describe("the Send dialog where the wallet seals each transaction", () => {
 		})
 		// Two transactions, as `twoTxs`, and a label of one note the plan reaches only once the second's label is out.
 		const app = renderApp({
-			build: { pin: PIN_POLICY, claimS1: true },
+			build: { checkedHub: CHECKED_HUB, claimS1: true },
 			store: withLabels([...Array.from({ length: 6 }, () => EIGHT), [10]]),
 			patch: (s) =>
 				b.patch({
@@ -677,7 +677,7 @@ describe("the Send dialog where the wallet seals each transaction", () => {
 		let live: (() => boolean) | undefined
 		let release = () => {}
 		const app = renderApp({
-			build: { pin: PIN_POLICY, claimS1: true },
+			build: { checkedHub: CHECKED_HUB, claimS1: true },
 			store: withLabels([[10]]),
 			patch: (s) => ({
 				...s,

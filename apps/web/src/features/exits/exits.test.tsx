@@ -5,7 +5,7 @@ import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest"
 import { MAX_SETTLES, MULTICALL3 } from "@pp/bridge-core/batch"
 import type { ExitStatus, ExitTicket, SettleOutcome } from "../../data/stack-types"
 import { BridgeFailure, messageOf, ProviderError } from "../../data/errors"
-import { PIN_POLICY } from "../../data/adapters/discovery-pin"
+import { CHECKED_HUB } from "../../data/adapters/checked-hub"
 import { ACCOUNTS, LABELS } from "../../data/fixtures/seed"
 import type { ExitPort, ExitView } from "../../data/ports"
 import type { DataSource } from "../../data/source"
@@ -681,7 +681,7 @@ describe("collect all", () => {
 	test("where the enclave signer co-signs, the signer's verdict closes Collect and Collect all with its reason, and a passing check reopens them", async () => {
 		const settle = vi.fn()
 		const app = renderApp({
-			build: { pin: PIN_POLICY, signer: true },
+			build: { checkedHub: CHECKED_HUB, signer: true },
 			patch: (s) => ({
 				...s,
 				deployment: { ...s.deployment, claimS1: true },
@@ -709,7 +709,7 @@ describe("collect all", () => {
 	// its badge or its note that a proof alone lets it be collected, or that an identical exit paid in its place needs its
 	// proof finalized, where only the exit's own does; or if a page whose collect waits for no finality names it.
 	test.each([
-		{ build: "the enclave signer's policy", b: { pin: PIN_POLICY, claimS1: true as const }, final: true },
+		{ build: "the enclave signer's policy", b: { checkedHub: CHECKED_HUB, claimS1: true as const }, final: true },
 		{ build: "no such policy", b: {}, final: false },
 	])(
 		"on a page with $build, a proving exit's badge and note name Ethereum's finality only where its collect waits for it",
@@ -738,7 +738,7 @@ describe("collect all", () => {
 	// page makes only while signed in and shown, or leaves out collecting, which the verdict closes as well; or if signing
 	// in, which starts that re-check, does not say so.
 	test("signed out, the signer's stop on Exits names collecting and offers Check again in place of a re-check by itself", async () => {
-		const app = renderApp({ build: { pin: PIN_POLICY, signer: true, claimS1: true } })
+		const app = renderApp({ build: { checkedHub: CHECKED_HUB, signer: true, claimS1: true } })
 		await app.user.click(screen.getByRole("button", { name: "Exits" }))
 		app.control.failSigner("SIGNER_UNREACHABLE")
 		await act(async () => app.source.signer?.check())

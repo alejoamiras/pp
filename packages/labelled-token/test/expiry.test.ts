@@ -14,6 +14,7 @@ const AZTEC = join(import.meta.dirname, "../../../contracts/bridge/aztec")
 const LABEL_CHECK = "asp_registry/src/label_check.nr"
 const TOKEN = "labelled_token/src/main.nr"
 const VALIDITY = "labelled_token/src/validity.nr"
+const DISCOVERY = "labelled_token/src/discovery.nr"
 
 describe("expiry", () => {
 	const all = sources(AZTEC)
@@ -66,11 +67,14 @@ describe("expiry", () => {
 	})
 
 	test("is set by every function that reads the registry at the anchor, except the request pair", () => {
+		// Discovery reads its minter's link at the header a sync reads, unconstrained and in no transaction: no expiry binds it.
 		expect(callers(all, "get_anchor_block_header", "public_storage_historical_read", "historical_public_storage_read")).toEqual([
 			`${LABEL_CHECK}:birth_intake_at_anchor`,
 			`${LABEL_CHECK}:expire_at_anchor`,
 			`${LABEL_CHECK}:record_at_anchor`,
+			`${DISCOVERY}:immutable_at`,
 		])
+		expect(all.get(DISCOVERY)).toMatch(/\bpub\(crate\) unconstrained fn immutable_at\b/)
 		expect(callers(all, "record_at_anchor")).toEqual([`${LABEL_CHECK}:live_roots`])
 		expect(callers(all, "live_roots")).toEqual([`${LABEL_CHECK}:check_label`])
 		expect(statements(labelCheck, "check_label", "live_roots")).toBe(1)
