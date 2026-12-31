@@ -1861,6 +1861,13 @@ describe("record signing (D7 timed)", () => {
 			latest.put(r)
 			signed.push(r)
 		})
+		// Asks, not signatures: an ask the signer finds not due signs nothing.
+		let asks = 0
+		const observe = signer.observe.bind(signer)
+		signer.observe = (...a) => {
+			asks++
+			return observe(...a)
+		}
 		const bot = new Poster(c.ports, book, {
 			self: SELF,
 			inclusionMarginSec: 144n,
@@ -1869,7 +1876,7 @@ describe("record signing (D7 timed)", () => {
 			...(stopping ? { stopping } : {}),
 		})
 		const route = (path: string) => respond("GET", path, book, latest)
-		return { ...c, bot, signed, lines, route, posts: () => posts, last: () => signed.at(-1)?.signed.record }
+		return { ...c, bot, signed, lines, route, posts: () => posts, asks: () => asks, last: () => signed.at(-1)?.signed.record }
 	}
 
 	it("serves each signature at the record route while an addition is held, and as another account's poster", async () => {
@@ -1887,6 +1894,7 @@ describe("record signing (D7 timed)", () => {
 		t.advance(root(set3), set3)
 		expect(await t.bot.tick()).toEqual({ post: false, reason: "not_poster" })
 		expect(t.signed).toHaveLength(3)
+		expect(t.asks(), "one ask a tick: a post, a held addition and another account's poster").toBe(3)
 		expect(served()).toEqual(t.signed.at(-1))
 		expect(served().lists).toEqual({ pool: set3, birth: [] })
 	})
