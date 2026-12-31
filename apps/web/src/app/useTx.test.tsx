@@ -877,11 +877,20 @@ test.each(["transferPrivate"] as const)(
 			return { status: "reverted", txHash: TX_HASH, block: 40 }
 		}
 		let outcome: { ok: boolean; code?: string; txHash?: Hex } = { ok: true }
+		// The callback as the page rendered it before the send: it holds the claim once the send lock frees, with
+		// no render in between.
+		const { claimBlocked } = result.current
+		let early: unknown
 		await act(async () => {
 			outcome = (await result.current.run(action, FROM, reverting, OPTS)) as typeof outcome
+			early = claimBlocked(FROM)
 		})
 		expect([outcome.ok, UNCONFIRMED.has(outcome.code as UiCode), outcome.txHash]).toEqual([false, true, TX_HASH])
-		expect([result.current.blocked(action, FROM), result.current.claimBlocked(FROM)]).toEqual(["TX_UNSETTLED", "TX_UNSETTLED"])
+		expect([early, result.current.blocked(action, FROM), result.current.claimBlocked(FROM)]).toEqual([
+			"TX_UNSETTLED",
+			"TX_UNSETTLED",
+			"TX_UNSETTLED",
+		])
 	},
 )
 
