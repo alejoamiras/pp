@@ -90,12 +90,12 @@ page lists where it departs from what a real wallet does.
 ## `sendTx`
 
 21. On a deployment with a policy signer, refuse every spend the page sends through `sendTx`: a ragequit, a screened
-    transfer or exit, the hub's public exit, and every other token call that spends a private note.
+    transfer or exit, and every other token call but `emit_validity`.
 22. Run every send, a sealed one included, under one send slot with a deadline (`SEND_DEADLINE_MS`, 10 minutes; past
     it, every send is `SPEND_WALLET_STUCK` until the wallet reloads). Before a proven spend reaches the node,
     check its enqueued calls and the S1 it logs, rebuild the request from the proof's effects and require it to equal
     the kept one.
-23. Refuse a send with `SPEND_SEND_REFUSED`, `SPEND_EXIT_UNSUPPORTED` or `SPEND_WALLET_STUCK` only. An ordinary send
+23. Refuse a send with `SPEND_SEND_REFUSED` or `SPEND_WALLET_STUCK` only. An ordinary send
     that fails fails with its own error, prefixed when its text is one of those codes.
 
 ## Refusals, and what survives them
