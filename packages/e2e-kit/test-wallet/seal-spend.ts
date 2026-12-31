@@ -131,7 +131,10 @@ export type KeptSpend = {
 	/** `validityDigestV1` of the body the policy signs for `request`, which the S1 answering it signs. */
 	digest: Hex
 	answer: SealedSpend
-	/** When the entry dies, as `SealSpendDeps.now` counts: `KEPT_SPEND_MS` after the user approved the spend. */
+	/**
+	 * When the entry dies, as `SealSpendDeps.now` counts: `KEPT_SPEND_MS` after the earliest approval among the calls it
+	 * answered (`sharedWith`).
+	 */
 	expires: number
 }
 
@@ -456,6 +459,7 @@ function recordRefusal(e: unknown, early: boolean): SpendWalletRefusal {
  * Seals the ragequit or screened spend `intent` asks for, built by the wallet, to the key `tee` registered under the
  * wallet's pin, with the payload and the anchor it was built at; or refuses with the code of the first check that fails.
  * An intent a kept entry answers gets that entry's answer again; an identical one already building shares that build.
+ * Either way the entry ends no later than this call's consent showed (`sharedWith`).
  * @returns never a rejection for a failure inside: a dependency's throw is a refusal, its text dropped
  */
 export async function sealSpend(intent: string, tee: string, d: SealSpendDeps, s: SpendSeals): Promise<SealSpendResult> {
@@ -464,10 +468,10 @@ export async function sealSpend(intent: string, tee: string, d: SealSpendDeps, s
 		const kept = s.kept.find(build.slot, read.recipient, d.now())
 		// A consent that showed a kept spend's time left never leads to another spend: that one answers, or none does.
 		if (build.replays !== undefined) return kept?.handle === build.replays ? kept.answer : refuse("SPEND_ENDED")
-		if (kept) return kept.answer
+		if (kept) return sharedWith(kept.answer, build.approvedAt, d, s)
 		const key = replayKey(build.slot, read.recipient)
 		const shared = s.building.get(key)
-		if (shared) return await shared
+		if (shared) return sharedWith(await shared, build.approvedAt, d, s)
 		const admitted = s.admission.admit((waited) => turn(build, waited ? undefined : read, d, s))
 		if (!admitted) return refuse("SPEND_BUSY")
 		s.building.set(key, admitted)
@@ -481,13 +485,24 @@ export async function sealSpend(intent: string, tee: string, d: SealSpendDeps, s
 	}
 }
 
+/**
+ * `r`, the answer of an entry another call kept, for a call the user approved at `approvedAt`: the entry's expiry drops
+ * to that approval's window where it ends sooner, and never rises, so the spend never outlives what either consent
+ * showed. Nothing else about the entry changes.
+ */
+function sharedWith(r: SealSpendResult, approvedAt: number, d: Pick<SealSpendDeps, "now">, s: SpendSeals): SealSpendResult {
+	const e = r.ok ? s.kept.byHandle(r.handle, d.now()) : undefined
+	if (e) e.expires = Math.min(e.expires, approvedAt + KEPT_SPEND_MS)
+	return r
+}
+
 /** One admitted build. A build that waited reads the pin again, and is answered by an entry kept under that read. */
 async function turn(b: Build, first: PinRead | undefined, d: SealSpendDeps, s: SpendSeals): Promise<SealSpendResult> {
 	try {
 		const read = first ?? (await pinRead(d, b.setup.pin, b.enclave, s))
 		if (!first) {
 			const kept = s.kept.find(b.slot, read.recipient, d.now())
-			if (kept) return kept.answer
+			if (kept) return sharedWith(kept.answer, b.approvedAt, d, s)
 		}
 		return await built(b, read, d, s)
 	} catch (e) {

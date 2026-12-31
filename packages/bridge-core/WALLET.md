@@ -51,7 +51,7 @@ page lists where it departs from what a real wallet does.
    when its consent opens shows the time left and never extends it; if that spend ends while the consent is open (it
    is sent or being sent, refused or replaced, or runs out), refuse (`SPEND_ENDED`) and build nothing. One whose
    consent opened before that spend was kept shows the full time and gets the same spend, which may end sooner than
-   shown, never later, since its time runs from the first approval.
+   shown, never later, since its time runs from the earliest approval among them.
 9. Seal only for an account you hold that was imported for the bridge. Keep its nullifier key in memory; it leaves
    only inside sealed plaintext.
 10. Build the payload yourself from the intent; never take a payload, request, link or notes from the page. Put the

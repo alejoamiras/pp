@@ -243,6 +243,44 @@ describe("sealSpend", () => {
 		expect(h.count("seal")).toBe(4)
 	})
 
+	// Fails if a call that approved first, then waited on its account read while an identical call approved, built and
+	// kept the spend, gets that spend for longer than its own consent showed.
+	it.each([
+		["kept by the later call", false],
+		["still building for the later call", true],
+	] as const)("ends a spend two approvals share at the earlier one's window: the spend %s", async (_, building) => {
+		const h = await harness()
+		const { held } = h.deps
+		let go = () => {}
+		let waiting = false
+		h.deps.held = async () => {
+			if (h.consents.length === 1) {
+				waiting = true
+				await new Promise<void>((r) => {
+					go = r
+				})
+			}
+			return held()
+		}
+		const earlierAt = h.clock.now
+		const earlier = h.ask(intent("06"))
+		await until(() => waiting)
+		h.clock.now += 1_000
+		const open = building ? h.holdSimulation() : () => {}
+		const later = h.ask(intent("06"))
+		if (building) await until(() => h.count("simulate") === 1)
+		else await later
+		go()
+		if (building) {
+			await until(() => h.count("nhkOf") === 2)
+			open()
+		}
+		const [a, b] = await Promise.all([earlier, later])
+		expect(a).toEqual(b)
+		expect([h.count("simulate"), h.count("seal")]).toEqual([1, 1])
+		expect(h.seals.kept.byHandle(a?.ok ? a.handle : "", h.clock.now)?.expires).toBe(earlierAt + KEPT_SPEND_MS)
+	})
+
 	it("keeps a spend for its window from the user's approval, not the build's end, and a replay neither extends it nor asks for more than what is left of it", async () => {
 		const h = await harness()
 		const { consent, simulate } = h.deps
