@@ -9,20 +9,7 @@ import { combineRoots } from "@pp/bridge-spec"
 import { beforeAll, describe, expect, inject, test } from "vitest"
 import { land, prove } from "./internals"
 import { deployRegistry, type Registry, type Tree, tree } from "./registry"
-import { requestCodes } from "./requests"
-import {
-	attach,
-	balance,
-	type Deployed,
-	type Device,
-	deployStage,
-	labels,
-	publicBalance,
-	publicNoteLabels,
-	seeded,
-	sendOpts,
-	values,
-} from "./token"
+import { attach, balance, type Deployed, type Device, deployStage, labels, seeded, sendOpts, values } from "./token"
 
 const L = 0x1abe1n
 const SPEND_WINDOW = 600n
@@ -74,7 +61,9 @@ const seed = (call: ContractFunctionInteraction) => seeded(call, deployed.token.
 const mint = (h: Holder, amount: bigint) => seed(h.stub.methods.mint(deployed.token.address, h.from, amount, L)).send(sendOpts(h) as never)
 const transfer = (h: Holder, to: Holder, amount: bigint, pool: Tree = LIVE) =>
 	seed(h.token.methods.transfer_private(to.from, amount, L, pool.path(L, BIRTH.root)))
-const unshield = (h: Holder, amount: bigint) => seed(h.token.methods.unshield(amount, L, LIVE.path(L, BIRTH.root)))
+/** The stub's screened exit burn, as the hub's private exit makes it: its public step re-checks the anchored root. */
+const exit = (h: Holder, amount: bigint, birth: Tree = BIRTH) =>
+	seed(h.stub.methods.exit_checked(deployed.token.address, amount, L, LIVE.path(L, birth.root)))
 const ragequit = (h: Holder, amount: bigint) => seed(h.stub.methods.ragequit(deployed.token.address, amount, L))
 
 describe("move: discovery", () => {
@@ -107,20 +96,16 @@ describe("move: anchor vs inclusion", () => {
 		await expect(transfer(alice, bob, 1n).simulate({ from: alice.from } as never)).rejects.toThrow(/NotMember/)
 	})
 
-	test("an unshield reverts once a post retires its root, though only birth_root changed; its notes stay spendable, and a transfer, a shield and a request opening proven before a revert is final land", async () => {
+	test("a checked exit reverts once a post retires its root, though only birth_root changed; its notes stay spendable, and a transfer proven before the revert is final lands", async () => {
 		await mint(racer, 40n)
 		await mint(racer, 20n)
 		await settledBalance(racer, 60n)
 		await heartbeat()
-		// A public balance for the shield below.
-		expect((await land(base.node, await prove(racer, unshield(racer, 6n)))).executionResult).toBe(TxExecutionResult.SUCCESS)
-		const proven = await prove(racer, unshield(racer, 15n))
+		const proven = await prove(racer, exit(racer, 15n))
 		const calls = proven.tx.getPublicCallRequestsWithCalldata().filter((c) => c.request.contractAddress.equals(deployed.token.address))
-		// `finish_unshield(owner, amount, anchored_root)` after the selector: the anchored record's one
-		// root, not its time or either subtree.
-		expect(calls.map((c) => c.calldata.slice(1).map((f) => f.toBigInt()))).toEqual([
-			[racer.from.toBigInt(), 15n, combineRoots(LIVE.root, BIRTH.root)],
-		])
+		// `finish_checked_burn(anchored_root)` after the selector: the anchored record's one root, not its time or
+		// either subtree.
+		expect(calls.map((c) => c.calldata.slice(1).map((f) => f.toBigInt()))).toEqual([[combineRoots(LIVE.root, BIRTH.root)]])
 		// The node reports an assertion without its message: the same bytes passing before the post
 		// and failing after it tie the revert to the new birth root.
 		expect((await base.node.simulatePublicCalls(proven.tx, false)).revertReason).toBeUndefined()
@@ -129,108 +114,56 @@ describe("move: anchor vs inclusion", () => {
 		const receipt = await land(base.node, proven)
 		expect(receipt.executionResult).toBe(TxExecutionResult.REVERTED)
 		const reverted = Number(receipt.blockNumber)
-		expect(await publicBalance(racer.token, racer.from)).toBe(6n)
-		expect(await values(racer.token, racer.from, L)).toEqual([34n, 20n])
+		expect(await values(racer.token, racer.from, L)).toEqual([40n, 20n])
 
-		// Each open action proven alone right after a revert of its own lands, before a later block makes that
-		// revert final, which is when the wallet drops whatever it left behind. The label's leaf stays on the
-		// pool side, so a path under the record that reverted the unshield still checks.
-		const finalized = async (name: string) => {
-			const at = await base.node.getBlockNumber("finalized")
-			console.log(`[move] ${name} proven at finalized ${at}`)
-			return at
-		}
-		/** Proves an unshield under the record with birth root `from`, posts `to`, and lands it reverted; returns its block. */
-		const revertUnder = async (from: Tree, to: Tree) => {
-			const p = await prove(racer, seed(racer.token.methods.unshield(15n, L, LIVE.path(L, from.root))))
-			await registry.post(LIVE.root, to.root)
-			const r = await land(base.node, p)
-			expect(r.executionResult).toBe(TxExecutionResult.REVERTED)
-			return Number(r.blockNumber)
-		}
-		const rounds = [
-			{
-				name: "transfer",
-				revert: async () => reverted,
-				call: () => seed(racer.token.methods.transfer_private(bob.from, 5n, L, LIVE.path(L, BIRTH_NEXT.root))),
-			},
-			{ name: "shield", revert: () => revertUnder(BIRTH_NEXT, BIRTH), call: () => racer.token.methods.shield(racer.from, 4n) },
-			{ name: "request opening", revert: () => revertUnder(BIRTH, BIRTH_NEXT), call: () => racer.token.methods.open_request() },
-		]
+		// A transfer proven right after the revert lands before a later block makes that revert final, which is when
+		// the wallet drops whatever it left behind. The label's leaf stays on the pool side, so a path under the
+		// record that reverted the exit still checks.
 		const bobBefore = await balance(bob.token, bob.from)
-		const landed = new Map<string, string>()
-		for (const { name, revert, call } of rounds) {
-			const block = await revert()
-			const p = await prove(racer, call())
-			expect(await finalized(`${name}, revert in ${block},`), `${name} proven before its revert is final`).toBeLessThan(block)
-			const r = await land(base.node, p)
-			expect(r.executionResult, name).toBe(TxExecutionResult.SUCCESS)
-			landed.set(name, String(r.txHash))
-		}
-		const next = LIVE.path(L, BIRTH_NEXT.root)
+		const sent = await prove(racer, seed(racer.token.methods.transfer_private(bob.from, 5n, L, LIVE.path(L, BIRTH_NEXT.root))))
+		expect(await base.node.getBlockNumber("finalized"), "transfer proven before its revert is final").toBeLessThan(reverted)
+		expect((await land(base.node, sent)).executionResult).toBe(TxExecutionResult.SUCCESS)
 
 		// Then two more spends that make change, each proven once the one before lands.
 		for (const [name, call] of [
-			["unshield", seed(racer.token.methods.unshield(10n, L, next))],
+			["checked exit", exit(racer, 10n, BIRTH_NEXT)],
 			["partial ragequit", ragequit(racer, 10n)],
 		] as const) {
-			const p = await prove(racer, call)
-			await finalized(name)
-			expect((await land(base.node, p)).executionResult, name).toBe(TxExecutionResult.SUCCESS)
+			expect((await land(base.node, await prove(racer, call))).executionResult, name).toBe(TxExecutionResult.SUCCESS)
 		}
-		expect(await publicBalance(racer.token, racer.from)).toBe(12n)
-		await settled(
-			() => values(racer.token, racer.from, L),
-			(v) => v.join() === [19n, 10n].join(),
-			"label L after the transfer, the unshield and the ragequit",
-		)
-		// What each early action delivered: L's 29 alone in the private balance, the shield's note among the public
-		// notes, the transfer's note to bob, and the opened request.
-		await settledBalance(racer, 29n)
-		await settled(
-			() => publicNoteLabels(racer.token, racer.from),
-			(rows) => rows.length === 1 && rows[0]?.[1] === 4n,
-			"the shield's public note",
-		)
+		await settledBalance(racer, 35n)
 		await settledBalance(bob, bobBefore + 5n)
-		await settled(
-			() => requestCodes(racer.wallet, deployed.token.address, racer.from),
-			(codes) => codes.some((c) => String(c.txHash) === landed.get("request opening")),
-			"the request opened",
-		)
 	})
 
-	test("an unshield lands after a re-post of the same roots, and after A→B→A", async () => {
+	test("a checked exit lands after a re-post of the same roots, and after A→B→A", async () => {
 		await mint(fresh, 30n)
 		await settledBalance(fresh, 30n)
 		await heartbeat()
-		const held = await prove(fresh, unshield(fresh, 10n))
+		const held = await prove(fresh, exit(fresh, 10n))
 		await heartbeat()
 		expect((await land(base.node, held)).executionResult).toBe(TxExecutionResult.SUCCESS)
-		expect(await publicBalance(fresh.token, fresh.from)).toBe(10n)
+		await settledBalance(fresh, 20n)
 
 		await heartbeat()
-		const aba = await prove(fresh, unshield(fresh, 5n))
+		const aba = await prove(fresh, exit(fresh, 5n))
 		await registry.post(REVOKED.root, BIRTH.root)
 		await heartbeat()
 		expect((await land(base.node, aba)).executionResult).toBe(TxExecutionResult.SUCCESS)
-		expect(await publicBalance(fresh.token, fresh.from)).toBe(15n)
 		await settledBalance(fresh, 15n)
 	})
 
-	test("an unshield lands across a post that only adds, and reverts once a second one retires its root", async () => {
+	test("a checked exit lands across a post that only adds, and reverts once a second one retires its root", async () => {
 		await mint(fresh, 9n)
 		await settledBalance(fresh, 24n)
 		await heartbeat()
-		const kept = await prove(fresh, unshield(fresh, 2n))
+		const kept = await prove(fresh, exit(fresh, 2n))
 		await registry.post(LIVE.root, BIRTH_MORE.root, true)
 		expect((await land(base.node, kept)).executionResult).toBe(TxExecutionResult.SUCCESS)
 		await settledBalance(fresh, 22n)
 		// Proven at an anchor whose record holds the first root only as its prior.
-		const dropped = await prove(fresh, unshield(fresh, 3n))
+		const dropped = await prove(fresh, exit(fresh, 3n))
 		await registry.post(LIVE.root, BIRTH_MOST.root, true)
 		expect((await land(base.node, dropped)).executionResult).toBe(TxExecutionResult.REVERTED)
-		expect(await publicBalance(fresh.token, fresh.from)).toBe(17n)
 		await settledBalance(fresh, 22n)
 	})
 })

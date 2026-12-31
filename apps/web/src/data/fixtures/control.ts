@@ -4,7 +4,7 @@
  */
 import { type Address, isAddress } from "viem"
 import type { StaleRootCode } from "../stack-types"
-import { approveBirths, pauseIntake, resetAllowList } from "./allow-list"
+import { postList, resetAllowList } from "./allow-list"
 import { type FixtureOp, isFixtureOp } from "./faults"
 import { selectedAccount } from "./l1"
 import { ACCOUNTS } from "./seed"
@@ -19,13 +19,9 @@ export interface FixtureSnapshot {
 	aztec: { block: number; time: string }
 	notes: { commitment: string; label: string; value: string; status: string }[]
 	balances: { owner: string; label: string; value: string }[]
-	publicNotes: { owner: string; label: string; value: string }[]
-	publicBalances: { owner: string; amount: string }[]
 	bridges: { id: string; amount: string; label: string; state: string; l1TxHash?: string }[]
 	exits: { l2TxHash: string; messageIndexInTx: number; kind: string; amount: string; settled: boolean }[]
-	allowList: { sequence: string; pendingBirths: number }
-	/** No key: a code is read from the page, as a person copies it. */
-	requests: { owner: string; commitment: string; paid: boolean }[]
+	allowList: { sequence: string }
 	sent: { l1: number; aztec: number }
 }
 
@@ -36,12 +32,10 @@ export interface FixtureControl {
 	reproveNext(code: StaleRootCode): void
 	/** The next call of `op` never settles (a `prove` until the page cancels it). */
 	hangNext(op: FixtureOp): void
-	/** Posts a record that approves every pending shield; after a reset, it is the next post. */
-	approveBirths(): void
+	/** Posts a new record of the same lists, now; after a reset, it is the next post. */
+	postList(): void
 	/** Replaces the registry's poster: the record is cleared, at the next sequence, until the next post. */
 	resetAllowList(): void
-	/** Sets the registry's birth intake to zero (`true`) or back: the token then refuses shields, openings and payments. */
-	pauseIntake(paused: boolean): void
 	/** Mines `blocks` Ethereum blocks (12 s each; an Aztec block every 6). */
 	advance(blocks: number): void
 	state(): FixtureSnapshot
@@ -52,8 +46,6 @@ export interface FixtureControl {
 	declineNextGrant(): void
 	/** Every later connect shares a second account, as when the person picks two in the wallet. */
 	shareSecondAccount(): void
-	/** Every later connect's grant allows no private event read, as a wallet that answers without `data`. */
-	withholdEvents(): void
 	/** Clears an account's keys (the owner's by default) from the fixture keystore, as for one that never registered. */
 	unregisterOwner(account?: Address): void
 	/** Leaves an Ethereum account (the owner by default) with no ETH. */
@@ -94,8 +86,6 @@ function snapshot(w: World): FixtureSnapshot {
 		aztec: { block: w.aztecBlock(), time: str(w.aztecTime()) },
 		notes: s.notes.map((n) => ({ commitment: str(n.commitment), label: str(n.label), value: str(n.value), status: n.status })),
 		balances: s.aztecNotes.map((n) => ({ owner: n.owner, label: str(n.label), value: str(n.value) })),
-		publicNotes: (s.publicNotes ?? []).map((n) => ({ owner: n.owner, label: str(n.label), value: str(n.value) })),
-		publicBalances: s.publicBalances.map((b) => ({ owner: b.owner, amount: str(b.amount) })),
 		bridges: s.bridges.map((b) => ({
 			id: b.id,
 			amount: str(b.amount),
@@ -110,8 +100,7 @@ function snapshot(w: World): FixtureSnapshot {
 			amount: str(e.amount),
 			settled: e.settledTx !== undefined,
 		})),
-		allowList: { sequence: str(s.allowList.sequence), pendingBirths: s.allowList.pendingBirths.length },
-		requests: (s.requests ?? []).map((r) => ({ owner: r.owner, commitment: str(r.commitment), paid: r.paid !== undefined })),
+		allowList: { sequence: str(s.allowList.sequence) },
 		sent: { ...s.sent },
 	}
 }
@@ -127,9 +116,8 @@ export function createControl(w: World, wallet: { remoteDisconnect(): void }): F
 			w.update((s) => void s.faults.reprove.push(code))
 		},
 		hangNext: (op) => w.update((s) => void s.faults.hang.push(checkOp(op))),
-		approveBirths: () => approveBirths(w),
+		postList: () => postList(w),
 		resetAllowList: () => resetAllowList(w),
-		pauseIntake: (paused) => pauseIntake(w, paused === true),
 		advance(blocks) {
 			if (!Number.isSafeInteger(blocks) || blocks < 0 || blocks > MAX_ADVANCE)
 				throw new Error("__ppFixtures.advance: blocks must be an integer from 0 to 100000")
@@ -157,10 +145,6 @@ export function createControl(w: World, wallet: { remoteDisconnect(): void }): F
 		shareSecondAccount: () =>
 			w.update((s) => {
 				s.shareSecond = true
-			}),
-		withholdEvents: () =>
-			w.update((s) => {
-				s.withholdEvents = true
 			}),
 		unregisterOwner: (account = ACCOUNTS.owner) => {
 			if (!isAddress(account)) throw new Error(`__ppFixtures.unregisterOwner: bad address ${JSON.stringify(account)}`)

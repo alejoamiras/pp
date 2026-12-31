@@ -1,5 +1,5 @@
 //! A holder's claims and change reach it without opening a handshake for its own pair: the claim's mint, and
-//! every path that writes change: the ragequit, the private exit, a send and an unshield.
+//! every path that writes change: the ragequit, the private exit and a send.
 
 use crate::test::utils::{
     claim, deposit, fund, Hub, label_balance, only_pool_label, PORTAL_A, post_pool_root, register_a, send_bridge_message,
@@ -85,14 +85,6 @@ unconstrained fn first_send_with_change_opens_no_own_handshake() {
     h.env.call_private(holder, LabelledToken::at(token).transfer_private(other, 1, label, only_pool_label()));
     assert_eq(announcements(last_effect(h), holder), 0);
     assert_eq(label_balance(h, token, holder, label), 5);
-}
-
-#[test]
-unconstrained fn first_unshield_with_change_opens_no_own_handshake() {
-    let (h, holder, token, label) = received();
-    h.env.call_private(holder, LabelledToken::at(token).unshield(4, label, only_pool_label()));
-    assert_eq(announcements(last_effect(h), holder), 0);
-    assert_eq(label_balance(h, token, holder, label), 2);
 }
 
 #[test]

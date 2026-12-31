@@ -316,11 +316,6 @@ export async function postRoots(world: World, post: { sequence: bigint; l1Block:
 
 const pathArg = (path: LabelPath) => ({ index: path.index, depth: path.depth, siblings: [...path.siblings] })
 
-/** Moves `amount` of one label's notes to the holder's public balance, checked against `path`. */
-export function unshield(h: Holder, amount: bigint, label: bigint, path: LabelPath) {
-	return seeded(h.token.methods.unshield(amount, new Fr(label), pathArg(path)), h.token.address).send(h.opts as never)
-}
-
 /** The token's private transfer of `amount` of one label's notes to `to`, checked against `path`, seeded. */
 export function transferPrivate(h: Holder, to: AztecAddress, amount: bigint, label: bigint, path: LabelPath) {
 	return seeded(h.token.methods.transfer_private(to, amount, new Fr(label), pathArg(path)), h.token.address)
@@ -333,12 +328,6 @@ export function exitPrivate(h: Holder, world: World, payee: unknown, amount: big
 
 /** The holder as a prover: its wallet, account and the fee its sends pay. */
 export const proverOf = (h: Holder) => ({ wallet: h.wallet, from: h.address, fee: h.opts.fee as { gasSettings?: unknown } })
-
-/** The holder's public balance, read through its own wallet. */
-export async function publicBalance(h: Holder): Promise<bigint> {
-	const r = (await h.token.methods.balance_of_public(h.address).simulate({ from: h.address } as never)) as unknown
-	return BigInt(((r as { result?: unknown }).result ?? r) as bigint)
-}
 
 export interface OutboxAcceptance {
 	depth: number

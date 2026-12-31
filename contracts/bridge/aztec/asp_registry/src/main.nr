@@ -222,7 +222,7 @@ pub contract AspRootRegistry {
         self.emit(PosterChanged { sequence, poster: next });
     }
 
-    /// Zero pauses shields anchored after it: the token's read of the intake rejects it.
+    /// No token reads the intake.
     #[external("public")]
     fn set_birth_intake(next: AztecAddress) {
         assert_admin(self.msg_sender(), self.storage.admin.read());

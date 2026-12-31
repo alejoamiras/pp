@@ -442,7 +442,6 @@ describe("createBridgeClient", () => {
 		expectTypeOf<Parameters<BridgeClient["recover"]>>().toEqualTypeOf<[BridgeSession, AztecAddress]>()
 		expectTypeOf<Parameters<BridgeClient["records"]>>().toEqualTypeOf<[BridgeSession]>()
 		expectTypeOf<keyof Parameters<BridgeClient["ragequitPayload"]>[0]>().toEqualTypeOf<"payee" | "amount" | "label">()
-		expectTypeOf<keyof Parameters<BridgeClient["exitPublicPayload"]>[0]>().toEqualTypeOf<"payee" | "amount">()
 		expectTypeOf<keyof Parameters<BridgeClient["exitPrivatePayload"]>[0]>().toEqualTypeOf<"payee" | "amount" | "label" | "path">()
 		expectTypeOf<keyof Parameters<BridgeClient["exitTickets"]>[0]>().toEqualTypeOf<"payee" | "fromBlock">()
 	})
@@ -464,26 +463,16 @@ describe("createBridgeClient", () => {
 			return this.input.label
 		}
 	}
-	it.each([
-		["ragequitPayload", "ragequit", (c: BridgeClient, a: FormModel) => c.ragequitPayload(a)],
-		["exitPublicPayload", "exit_public", (c: BridgeClient, a: FormModel) => c.exitPublicPayload(a)],
-	] as const)(
-		"%s builds the hub's %s from a getter-backed form as called, not as the caller edits it before it resolves",
-		async (_, name, build) => {
-			const form = new FormModel({ payee: "0x000000000000000000000000000000000000bEEF", amount: 1n, label: 3n })
-			const built = build(setup().client, form)
-			form.input = { payee: "0x000000000000000000000000000000000000dEaD", amount: 2n, label: 4n }
-			const call = (await built).calls.find((c) => c.name === name)
-			expect(call?.to.toString()).toBe(HUB)
-			const asCalled = name === "ragequit" ? [0xbeefn, 1n, 3n] : [0xbeefn, 1n]
-			expect(call?.args.slice(1).map((x) => x.toBigInt())).toEqual(asCalled)
-		},
-	)
+	it("ragequitPayload builds the hub's ragequit from a getter-backed form as called, not as the caller edits it before it resolves", async () => {
+		const form = new FormModel({ payee: "0x000000000000000000000000000000000000bEEF", amount: 1n, label: 3n })
+		const built = setup().client.ragequitPayload(form)
+		form.input = { payee: "0x000000000000000000000000000000000000dEaD", amount: 2n, label: 4n }
+		const call = (await built).calls.find((c) => c.name === "ragequit")
+		expect(call?.to.toString()).toBe(HUB)
+		expect(call?.args.slice(1).map((x) => x.toBigInt())).toEqual([0xbeefn, 1n, 3n])
+	})
 
-	it.each([
-		["ragequitPayload", (c: BridgeClient, a: FormModel) => c.ragequitPayload(a)],
-		["exitPublicPayload", (c: BridgeClient, a: FormModel) => c.exitPublicPayload(a)],
-	] as const)("%s rejects, never throws, when reading the request throws", async (_, build) => {
+	it("ragequitPayload rejects, never throws, when reading the request throws", async () => {
 		const form = new FormModel({ payee: "0x000000000000000000000000000000000000bEEF", amount: 1n, label: 3n })
 		Object.defineProperty(form, "payee", {
 			get: () => {
@@ -492,7 +481,7 @@ describe("createBridgeClient", () => {
 		})
 		let built: Promise<unknown> | undefined
 		expect(() => {
-			built = build(setup().client, form)
+			built = setup().client.ragequitPayload(form)
 		}).not.toThrow()
 		await expect(built).rejects.toBeInstanceOf(BridgeClientError)
 	})
@@ -645,20 +634,17 @@ describe("createBridgeClient", () => {
 		["names a signer", 31337, { ...pin, signer: { url: "http://127.0.0.1:19004" } }],
 		["pins an enclave off chain 31337", 11155111, pin],
 		["leaves the pin out off chain 31337", 11155111, {}],
-	])("builds no public exit where the manifest %s, reading nothing, and still builds a private one", async (_, chainId, bridge) => {
+	])("builds a private exit where the manifest %s, for its caller to add the S1", async (_, chainId, bridge) => {
 		const payee: Address = "0x000000000000000000000000000000000000bEEF"
 		const t = setup({ chainId, l1ChainId: chainId, manifest: (m) => ({ ...m, chainId, bridge: { ...m.bridge!, ...bridge } }) })
-		await expect(t.client.exitPublicPayload({ payee, amount: 1n })).rejects.toMatchObject({ code: "EXIT_WITHOUT_S1" })
-		expect([t.reader.getChainId, t.node.getNodeInfo].map((f) => f.mock.calls.length)).toEqual([0, 0])
-		// Its caller adds the S1 a private exit carries there.
 		const path = { index: 1, depth: 1, siblings: [5n, ...Array<bigint>(18).fill(0n)] }
 		const built = await t.client.exitPrivatePayload({ payee, amount: 1n, label: 3n, path })
 		expect(built.calls.map((c) => c.name)).toContain("exit_private")
 	})
 
-	it("refuses a public exit when the deployment check fails", async () => {
+	it("refuses a ragequit when the deployment check fails", async () => {
 		const payee: Address = "0x000000000000000000000000000000000000bEEF"
-		await expect(setup({ chainId: 1 }).client.exitPublicPayload({ payee, amount: 1n })).rejects.toMatchObject({
+		await expect(setup({ chainId: 1 }).client.ragequitPayload({ payee, amount: 1n, label: 3n })).rejects.toMatchObject({
 			code: "CHAIN_MISMATCH",
 		})
 	})

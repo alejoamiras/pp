@@ -13,15 +13,11 @@ under the claimer's own secret). `ragequit` burns a
 label's notes and sends the portal the message that pays an Ethereum address, with a public
 `RagequitTicket` that names no Aztec account; every refusal comes before the burn. A transaction's
 fee payer is public, so a ragequit paid from the holder's own Fee Juice names the holder: pay it
-through a fee-paying contract. `exit_public` burns the caller's public balance, which the token's
-checked `unshield` fills, and sends the portal the label-0 exit message with a public
-`PublicExitTicket`; its refusals also come before the burn, and the burn names the caller. On a
-generation with a policy signer a public exit carries no S1, so the enclave refuses to co-sign its
-settle and it is never paid. The client (`@pp/bridge-core`) builds none where its manifest names a
-signer or is off chain 31337.
-`exit_private` sends the same message and ticket from the caller's notes in one private call: the
-token's `burn_checked_for_exit` applies `unshield`'s registry check, and its public steps run as the
-token and the hub, so a transaction paid through a fee-paying contract names no Aztec account.
+through a fee-paying contract. `exit_private` burns the caller's notes in one private call and sends
+the portal the label-0 exit message with a public `PublicExitTicket`; its refusals come before the
+burn. The token's `burn_checked_for_exit` proves the label against a live root of the ASP registry,
+and its public steps run as the token and the hub, so a transaction paid through a fee-paying
+contract names no Aztec account.
 `exit_private_pair` does the same for two of the caller's labels: the token's `burn_checked_pair`
 checks both against one root read, and one message and one ticket carry their sum, so no public call
 names either part. The transaction's landed note hashes and nullifiers are public, as for any
@@ -30,7 +26,7 @@ notes spent, or two changes) and, with outside knowledge of the notes, narrow th
 `register_token` is the hub's only registration entrypoint; its consume and publish run on the
 local network (`test:hub`), since the TXE cannot publish. `claim_secret` and `register_hash` are the shared derivation libraries; `keystone` pins
 them against their TypeScript and Solidity mirrors. `bridge_message` (the v1 bridge contents)
-and `pp_hash` (circom Poseidon, label paths, birth hashes, the S1's DA layout) implement the wire format that
+and `pp_hash` (circom Poseidon, label paths, the note commitment, the S1's DA layout) implement the wire format that
 [`packages/bridge-spec`](../../../packages/bridge-spec/README.md) specifies; keystone runs its
 generated `src/vectors_v1.nr` against them.
 
@@ -99,9 +95,9 @@ Ethereum block the poster read, and `prior_root`, the root of the record this on
 still live. A token checks a label with one private call, `label_check::check_label`: it reads the
 record at the transaction's anchor, sets the expiry, and proves `hash_1([label])` is under `root` or
 `prior_root` with `pp_hash`'s LeanIMT path: up to 18 levels inside either list's tree, then the level
-that joins it to the other list's root. A depth-0 path joins nothing and is refused. An unshield then
-re-checks in public, with `assert_live`, that the root it matched is still the record's `root` or
-`prior_root`.
+that joins it to the other list's root. A depth-0 path joins nothing and is refused. A checked exit
+then re-checks in public, with `assert_live`, that the root it matched is still the record's `root`
+or `prior_root`.
 
 The constructor takes the admin, the poster, the birth intake, the ASP key that signs the registry's
 records (`asp_signer`, an L1 address) and its window in seconds (`asp_window`). It refuses a zero key, a
@@ -139,24 +135,18 @@ What each key can do:
   so the dropped label stays spendable against the prior until a post that does not keep it), or stop
   posting, which leaves both roots spendable. It cannot change the poster, the admin or the birth
   intake, and nothing here can mint, burn, move notes or block a claim or a ragequit.
-- **Admin.** Replace the poster and set the birth intake (zero pauses shields). Replacing the poster
+- **Admin.** Replace the poster and set the birth intake, which no token reads. Replacing the poster
   clears both roots, the lengths, the block and the time for later anchors, at the sequence after the
   record it replaces, so a post prepared against that record can no longer land. Two resets in flight
   land in either order; each advances the sequence, and the one that executes last sets the poster.
-  A new or zero intake
-  applies to shields anchored after it: a shield anchored earlier still announces to the old intake
-  until its transaction expires. It cannot post unless it makes itself poster, and nobody can change
-  the admin.
+  It cannot post unless it makes itself poster, and nobody can change the admin.
 
 Events: `post_root` emits `RootPosted` (`RootRecord`'s fields in order, then `ListSizes`'), `set_poster` emits
 `PosterChanged` (the cleared record's sequence and the new poster) and `set_birth_intake` emits
 `BirthIntakeChanged`. They keep the order of several updates in one block for a watcher; storage
 stays the authority, and nothing on chain reads them.
 
-Time: a checked spend expires `SPEND_WINDOW` (600 s) after its anchor; a shield, which reads the birth
-intake, `INTAKE_WINDOW` (1800 s) after its own. A request opening reads the intake too but announces
-nothing, so it keeps the wallet's default expiry; its payment reverts unless that intake is still the
-registry's. No record ages out: `root_time`
+Time: a checked spend expires `SPEND_WINDOW` (600 s) after its anchor. No record ages out: `root_time`
 bounds only how late a post may land, and if posts stop, both roots of the last record stay spendable.
 Claims and ragequits never read the registry.
 
@@ -171,14 +161,13 @@ Known limits:
   keep is trusted only as far as the lengths, as above.
 - `birth_root` has no Ethereum counterpart, so no watcher can compare it: the registry takes the
   poster's value. Only `pool_root` can be compared, with `root_time`, against Ethereum at `l1_block`.
-- An unshield reverts if its root, when it executes, is neither the record's `root` nor its
+- A checked exit reverts if its root, when it executes, is neither the record's `root` nor its
   `prior_root`, whichever list holds its label: after a post that removes a leaf, or two posts since
   its proof. A root that was replaced and then restored, even across a poster rotation, passes again.
   Its public step names the root it matched, so it shows whether its proof used the prior.
 - A checked spend's published expiry is exactly `anchor + 600`: below the PXE's 1800 s expiry step,
   it survives exactly, and marks the transaction as a checked spend of this token to anyone who reads
-  it, unless another bound in the same transaction is earlier. Shields use one of the PXE's steps, so
-  they share their offset with every transaction whose expiry is 30 to under 60 minutes away.
+  it, unless another bound in the same transaction is earlier.
 - Either list admits any label, so the poster can admit a label the Ethereum ASP revoked by putting
   it in the birth list, and the ASP a birth label by putting it in its own.
 - A lost or stolen admin key cannot be replaced on chain; recovery is a new registry and a new token

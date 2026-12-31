@@ -4,8 +4,7 @@
  * still proves against their root; otherwise the spend waits for that load's next turn, never asking for one. A
  * label the list does not hold, or a record with no list, sends nothing. Each spend then goes out like every
  * other Aztec send, through `sendThroughWallet`. The check, the payloads and the send stay apart, so a
- * caller can put a checked call into a payload of its own. A shield spends no label, and an unshield of public notes
- * spends none the list admits, so neither reads a path.
+ * caller can put a checked call into a payload of its own.
  */
 import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Contract } from "@aztec-labs/aztec.js/contracts"
@@ -13,18 +12,17 @@ import { SponsoredFeePaymentMethod } from "@aztec-labs/aztec.js/fee"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
 import type { Wallet } from "@aztec-labs/aztec.js/wallet"
-import { labelledTokenArtifact, outputSeedCapsule, withOneOutputSeed } from "@pp/bridge-core/artifacts"
+import { labelledTokenArtifact, outputSeedCapsule } from "@pp/bridge-core/artifacts"
 import { provesAgainst } from "@pp/label-paths"
 import { registeredBy } from "../capabilities"
-import { assertOneTx, assertSpendable, inPairs, MAX_EXIT_LABELS_PER_TX, MAX_LABELS_PER_TX, sendsAsPair } from "../chunks"
+import { assertOneTx, assertSpendable, MAX_LABELS_PER_TX, sendsAsPair } from "../chunks"
 import { type AllowListCode, AllowListError, BridgeFailure, codeOf, NothingSent } from "../errors"
 import { NO_LIST_CODES, noListCode } from "../list-post"
 import { isAztecPoint } from "../parse"
 import type { AllowListPort, AllowListView, AztecPort, AztecSendHooks, Sent } from "../ports"
 import { checkedBatch, type LabelSend } from "../send-plan"
 import type { AztecAddress, LabelPath } from "../stack-types"
-import { type AztecDeps, boundTo, sendThroughWallet, sponsoredBatch } from "./aztec"
-import { assertIntakeOpen } from "./intake"
+import { type AztecDeps, boundTo, sendThroughWallet } from "./aztec"
 import { listsKey } from "./snapshot-protocol"
 
 export interface TokenSendDeps {
@@ -34,12 +32,6 @@ export interface TokenSendDeps {
 	sponsoredFpc: AztecAddress
 	/** A label's note values as the connected wallet reports them when called. */
 	notes: AztecPort["notesByLabel"]
-	/** A label's public note values as the connected wallet reports them when called. */
-	publicNotes: AztecPort["publicNoteValues"]
-	/** The account's public balance as the connected wallet reports it when called. */
-	publicBalance: AztecPort["publicBalance"]
-	/** The registry whose birth intake a shield announces to. */
-	registry: AztecAddress
 }
 
 const sdk = (a: AztecAddress) => SdkAddress.fromStringUnsafe(a)
@@ -262,32 +254,10 @@ export function spendPayloads(d: Pick<TokenSendDeps, "sponsoredFpc"> & { token: 
 					parts.map((a, i) => labelPart(a, paths[i] as LabelPath)),
 				)
 				.request(spent()),
-		unshield: (wallet: Wallet, a: { amount: bigint; label: bigint }, path: LabelPath): Promise<ExecutionPayload> =>
-			token(wallet).methods.unshield(a.amount, new Fr(a.label), pathArg(path)).request(spent()),
-		/**
-		 * Part `i` on `paths[i]`, behind one sponsored payment, in the calls `inPairs` groups: two parts to an
-		 * `unshield_pair`, any other to `unshield`. Each call credits its parts' total; the calls share one seed.
-		 */
-		unshieldLabels: async (
-			wallet: Wallet,
-			parts: readonly { amount: bigint; label: bigint }[],
-			paths: readonly LabelPath[],
-		): Promise<ExecutionPayload> => {
-			const { methods } = token(wallet)
-			const calls: ExecutionPayload[] = []
-			for (const [one, two] of inPairs(parts.map((a, i) => labelPart(a, paths[i] as LabelPath))))
-				calls.push(await (two ? methods.unshield_pair([one, two]) : methods.unshield(one.amount, one.label, one.path)).request())
-			return withOneOutputSeed(await sponsoredBatch(d.sponsoredFpc, calls), sdk(d.token))
-		},
-		shield: (wallet: Wallet, a: { to: AztecAddress; amount: bigint }): Promise<ExecutionPayload> =>
-			token(wallet).methods.shield(sdk(a.to), a.amount).request({ fee }),
-		/** Writes no protected output, so it carries no seed. */
-		unshieldPublicNotes: (wallet: Wallet, a: { amount: bigint; label: bigint }): Promise<ExecutionPayload> =>
-			token(wallet).methods.unshield_public_notes(a.amount, new Fr(a.label)).request({ fee }),
 	}
 }
 
-type TokenSend = "transferPrivate" | "transferLabels" | "transferPair" | "unshield" | "shield" | "unshieldPublicNotes"
+type TokenSend = "transferPrivate" | "transferLabels" | "transferPair"
 
 /**
  * Each part's label notes, read after the checks' wait, so notes spent or arrived meanwhile (from another tab)
@@ -304,9 +274,7 @@ function assertRecipient(to: AztecAddress): void {
 	if (!isAztecPoint(to)) throw new BridgeFailure("RECIPIENT_INVALID")
 }
 
-export function stackTokenSends(
-	d: TokenSendDeps,
-): Pick<AztecPort, "transferPrivate" | "transferBatch" | "unshield" | "unshieldBatch" | "shield" | "unshieldPublicNotes"> {
+export function stackTokenSends(d: TokenSendDeps): Pick<AztecPort, "transferPrivate" | "transferBatch"> {
 	const payloads = spendPayloads({ token: d.aztec.deployment.token, sponsoredFpc: d.sponsoredFpc })
 	const send = async (
 		action: TokenSend,
@@ -354,32 +322,6 @@ export function stackTokenSends(
 					return send("transferPair", from, hooks, (wallet) => payloads.transferPair(wallet, to, rows, paths))
 				return send("transferLabels", from, hooks, (wallet) => payloads.transferLabels(wallet, to, rows, paths))
 			})
-		},
-		unshield: (from, a, on) => spend("unshield", from, a, on, (wallet, path) => payloads.unshield(wallet, a, path)),
-		unshieldBatch: async (from, { sends }, on) => {
-			const rows = checkedBatch(sends, MAX_EXIT_LABELS_PER_TX)
-			return checkedSend(
-				d.allowList,
-				rows.map((s) => s.label),
-				on,
-				async (paths, hooks) => {
-					for (const p of await partsNow(d, from, rows)) assertSpendable(p.notes, p.amount)
-					return send("unshield", from, hooks, (wallet) => payloads.unshieldLabels(wallet, rows, paths))
-				},
-			)
-		},
-		shield: async (from, { to, amount }, on) => {
-			assertRecipient(to)
-			// A balance spent since the dialog opened fails the wallet's simulation past the handoff, which holds the account.
-			if ((await d.publicBalance(from)) < amount) throw new BridgeFailure("OVER_PUBLIC_BALANCE")
-			await assertIntakeOpen(d.aztec.node, d.registry)
-			return send("shield", from, on, (wallet) => payloads.shield(wallet, { to, amount }))
-		},
-		unshieldPublicNotes: async (from, a, on) => {
-			// The token refuses a zero amount, and notes that cannot cover it, only in the wallet's simulation, past the handoff.
-			if (a.amount <= 0n) throw new BridgeFailure("AMOUNT_INVALID")
-			assertSpendable(await d.publicNotes(from, a.label), a.amount)
-			return send("unshieldPublicNotes", from, on, (wallet) => payloads.unshieldPublicNotes(wallet, a))
 		},
 	}
 }

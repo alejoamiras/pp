@@ -226,28 +226,28 @@ describe("a page that reads only, over bridges a page that sends left in the jou
 	})
 })
 
-describe("a page with no way back out of Aztec", () => {
-	// Fails if a page that cannot send bridged funds lets the Ethereum spend start without saying so first, if a page
-	// whose ragequit only a wallet that builds spend requests can make leaves that wallet, and the account it needs,
-	// unsaid, or says it where the ragequit needs neither; or if a page whose wallet seals a withdrawal from a label says
-	// the ragequit is the only way back.
+describe("what the form says of bridged funds before the spend", () => {
+	const LEAVE = "Bridged funds leave only from their label"
+	const SEALED = "Bridged funds need a wallet that builds spend requests"
+	// Fails if a page that cannot send bridged funds lets the Ethereum spend start without saying so first; if a page
+	// whose sends or ways back only a wallet that builds spend requests can make leaves that wallet, and the account it
+	// needs, unsaid, or says it where no spend needs either; or if a page whose wallet seals a withdrawal from a label
+	// says the ragequit is the only way back.
 	test.each([
-		{ build: "exits", b: undefined, warns: [] as string[], send: true },
+		{ build: "exits", b: undefined, title: null, warns: [] as string[], send: true },
 		{
 			build: "a checked hub",
 			b: { checkedHub: CHECKED_HUB },
-			warns: ["can't send bridged funds or unshield them", "go back to Ethereum only by ragequit"],
+			title: LEAVE,
+			warns: ["can't send bridged funds", "go back to Ethereum only by ragequit"],
 			send: false,
 		},
 		{
 			build: "a checked hub, with claims that publish an S1",
 			b: { checkedHub: CHECKED_HUB, claimS1: true as const },
+			title: SEALED,
 			warns: [
-				"can't unshield bridged funds",
-				"go back to Ethereum only from their label, by Withdraw to Ethereum or by ragequit, each of which needs",
-				"a wallet that builds spend requests",
-				"the account added to it for the bridge",
-				"Sending privately needs the same.",
+				"To send them or take them back to Ethereum you need a wallet that builds spend requests and the account added to it for the bridge.",
 			],
 			send: true,
 		},
@@ -260,22 +260,25 @@ describe("a page with no way back out of Aztec", () => {
 				},
 				claimS1: true as const,
 			},
+			title: LEAVE,
 			warns: [
-				"can't send bridged funds or unshield them",
-				"only from their label, by Withdraw to Ethereum or by ragequit",
+				"can't send bridged funds",
+				"go back to Ethereum only from their label, by Withdraw to Ethereum or by ragequit, each of which needs",
 				"a wallet that builds spend requests",
+				"the account added to it for the bridge",
 			],
 			send: false,
 		},
-	])("on a page with $build, the form says before Bridge to Aztec what it can't do with the funds", async ({ b, warns, send }) => {
+	])("on a page with $build, the form says before Bridge to Aztec what the funds need", async ({ b, title, warns, send }) => {
 		await openBridge(memoryStore(), undefined, undefined, b)
-		const warning = within(screen.getByTestId("bridge-form")).queryByTestId("no-way-back")
+		const form = within(screen.getByTestId("bridge-form"))
+		const warning = form.queryByTestId("bridged-funds-warning")
 		expect(warning === null).toBe(warns.length === 0)
 		for (const words of warns) expect(warning?.textContent).toContain(words)
-		expect(/spend requests/.test(warning?.textContent ?? "")).toBe(warns.includes("a wallet that builds spend requests"))
-		expect(/Sending privately/.test(warning?.textContent ?? "")).toBe(warns.includes("Sending privately needs the same."))
+		expect([LEAVE, SEALED].filter((t) => form.queryByText(t) !== null)).toEqual(title === null ? [] : [title])
+		expect(/spend requests/.test(warning?.textContent ?? "")).toBe(warns.some((w) => w.includes("spend requests")))
 		// A checked hub leaves Send open only where its private send publishes an S1, through the wallet's seal.
-		expect(/\bsend\b/.test(warning?.textContent ?? "")).toBe(!send)
+		expect(/can't send/.test(warning?.textContent ?? "")).toBe(!send)
 	})
 })
 
@@ -1476,7 +1479,7 @@ describe("stops and blocks", () => {
 		await screen.findByText("Approve the claim in your Aztec wallet")
 		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
 		const row = () => labelRow(LABELS.active)
-		const closed = () => ["Send from this label", "Unshield"].map((name) => disabled(row().getByRole("button", { name })))
+		const closed = () => ["Send from this label", "Withdraw to Ethereum"].map((name) => disabled(row().getByRole("button", { name })))
 		await waitFor(() => row().getAllByText(messageOf("CLAIM_BUSY")))
 		expect(closed()).toEqual([true, true])
 		await act(async () => settle())
@@ -1490,7 +1493,7 @@ describe("stops and blocks", () => {
 			...s,
 			aztec: {
 				...s.aztec,
-				unshield: (_from, _a, on) => {
+				transferPrivate: (_from, _a, on) => {
 					on.handoff()
 					return new Promise<Sent>((resolve) => {
 						settle = () => resolve({ txHash: `0x${"5e".repeat(32)}`, status: "success" })
@@ -1499,10 +1502,11 @@ describe("stops and blocks", () => {
 			},
 		}))
 		await app.user.click(screen.getByRole("button", { name: "Back to balances" }))
-		await app.user.click(labelRow(LABELS.active).getByRole("button", { name: "Unshield" }))
+		await app.user.click(labelRow(LABELS.active).getByRole("button", { name: "Send from this label" }))
 		const dialog = within(await screen.findByTestId("action-dialog"))
 		await app.user.type(dialog.getByLabelText(/Amount/), "5")
-		await app.user.click(dialog.getByRole("button", { name: "Unshield" }))
+		await app.user.type(dialog.getByLabelText("Recipient on Aztec"), ACCOUNTS.aztec2)
+		await app.user.click(dialog.getByRole("button", { name: "Send" }))
 		await app.user.click(await dialog.findByRole("button", { name: "Close" }))
 		await app.user.click(sections().getByRole("button", { name: "Bridge" }))
 		const claim = () => screen.getByRole<HTMLButtonElement>("button", { name: "Claim on Aztec" })

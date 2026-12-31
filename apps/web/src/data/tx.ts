@@ -7,37 +7,18 @@ import { type AspRecordFacts, codeOf, factsOf, isUserRejection, type UiCode } fr
 import type { Hex } from "viem"
 import type { AztecReceipt, Sent } from "./ports"
 
-export type TxAction =
-	| "transferPrivate"
-	| "unshield"
-	| "unshieldPublicNotes"
-	| "shield"
-	| "ragequit"
-	| "exitPublic"
-	| "exitPrivate"
-	| "openRequest"
-	| "payRequest"
+export type TxAction = "transferPrivate" | "ragequit" | "exitPrivate"
 
 /** Whether each action's transaction has a public step, read from the contracts' enqueues: only such a transaction can revert. */
 export const PUBLIC_STEP: Readonly<Record<TxAction, boolean>> = {
 	transferPrivate: false,
-	openRequest: false,
-	unshield: true,
-	unshieldPublicNotes: true,
-	shield: true,
 	ragequit: true,
-	exitPublic: true,
 	exitPrivate: true,
-	payRequest: true,
 }
 
 /** What a reverted send of each action says; any other action reads `TX_REVERTED`. */
 const REVERTED: Partial<Record<TxAction, UiCode>> = {
-	unshield: "UNSHIELD_REVERTED",
-	unshieldPublicNotes: "UNSHIELD_PUBLIC_NOTES_REVERTED",
 	exitPrivate: "WITHDRAW_REVERTED",
-	exitPublic: "PUBLIC_WITHDRAW_REVERTED",
-	payRequest: "PAYMENT_REVERTED",
 }
 
 /** `reason` is untrusted chain text: it reaches the screen only through `revertCopy`. */
@@ -112,61 +93,18 @@ export const pastExpiry = (expiresAt: bigint, slotSeconds: number, checkpointed:
 	checkpointed > expiresAt + BigInt(slotSeconds)
 
 /**
- * What a reverted shield holds page-wide, with claims, until its block is final. A send, a shield and a request
- * opening make constrained deliveries from the account (the recipient's note, the shield's note and announcement,
- * the opening's announcement); until the revert is final, one to the shield's recipient or to the intake can fail on
- * the device that proved the shield. Both unshields and the private exit deliver only change, and a claim its mint,
- * each to its owner unconstrained (`self_delivery`), so none of them can fail that way: they are held so that one wait
- * closes every action `WAIT_FINALITY` names. An exact-chunk ragequit makes no delivery, and a payment's note is
- * completed in public.
- */
-export const DELIVERS: ReadonlySet<TxAction> = new Set([
-	"transferPrivate",
-	"unshield",
-	"unshieldPublicNotes",
-	"exitPrivate",
-	"shield",
-	"openRequest",
-])
-
-/**
  * What a kept revert closes until it can no longer land, each closed action with the code it shows. It ends once
- * `revertVerdict` releases it or the send lands. `timed`: its deadline passing ends it too (`pastDeadline`), sound
- * only for a label-checked spend, whose proof expires `SPEND_WINDOW` after an anchor no later than its revert
- * block; a public exit sets no expiry of its own and stays valid for the protocol's maximum transaction lifetime. `own`: it closes
- * sends from its own account only. `claims`: claims wait too.
+ * `revertVerdict` releases it, the send lands, or its deadline passes (`pastDeadline`), which is sound for a
+ * label-checked spend, whose proof expires `SPEND_WINDOW` after an anchor no later than its revert block. Every
+ * account's sends wait on it.
  */
-export type RevertHold = {
-	readonly closes: Readonly<Partial<Record<TxAction, UiCode>>>
-	readonly timed: boolean
-	readonly own: boolean
-	readonly claims: boolean
-}
-
-const closing = (actions: Iterable<TxAction>, code: UiCode) => Object.fromEntries([...actions].map((a) => [a, code]))
+export type RevertHold = { readonly closes: Readonly<Partial<Record<TxAction, UiCode>>> }
 
 /**
  * Each action whose public step can fail after the wallet proved it, and that a block replacing the one it reverted
- * in can still carry, holds what a retry could double:
- * - a shield's debit fails over the public balance: delivering sends and claims, page-wide;
- * - unshield and private exit re-check the label's roots: both, page-wide, and a private exit also the public one,
- *   which would pay the same payee again;
- * - a public exit's burn fails over the public balance: a public exit from that account, whose retry shares nothing
- *   with it, so both could pay the payee;
- * - a payment re-checks the birth intake: payments, page-wide. A retry of the same code shares its nullifiers, but a
- *   payment of a new code from any account shares nothing with it, so both could land. Its call sets no expiry.
- * An unshield of public notes holds nothing: its public step only credits, checking no root, and a retry that lands
- * beside it moves only more of the owner's own value to the owner's own public balance.
+ * in can still carry, holds what a retry could double: a private exit re-checks the label's roots, so private exits
+ * wait, page-wide, as a retry from other notes would pay the payee again.
  */
 export const REVERT_HOLDS: Readonly<Partial<Record<TxAction, RevertHold>>> = {
-	shield: { closes: closing(DELIVERS, "WAIT_FINALITY"), timed: false, own: false, claims: true },
-	unshield: { closes: closing(["unshield", "exitPrivate"], "WAIT_REVERTED"), timed: true, own: false, claims: false },
-	exitPrivate: {
-		closes: { ...closing(["unshield", "exitPrivate"], "WAIT_REVERTED"), exitPublic: "WAIT_LABEL_WITHDRAW" },
-		timed: true,
-		own: false,
-		claims: false,
-	},
-	exitPublic: { closes: { exitPublic: "WAIT_PUBLIC_WITHDRAW" }, timed: false, own: true, claims: false },
-	payRequest: { closes: { payRequest: "WAIT_PAYMENT" }, timed: false, own: false, claims: false },
+	exitPrivate: { closes: { exitPrivate: "WAIT_REVERTED" } },
 }

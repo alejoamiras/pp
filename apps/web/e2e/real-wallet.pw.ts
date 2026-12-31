@@ -2,9 +2,9 @@
  * The pinned release of the real wallet, driven through its own windows behind the browser-level
  * fence (run with `bun run --cwd packages/e2e-kit test:real-wallet`). Serial: each test builds on
  * the state the previous one left. The wallet holds two accounts and grants both; every flow runs
- * from the first, the two "pays the other account" tests pay the second, and `requests` runs from the
- * second. Payer: anvil's seeded accounts on L1, the SponsoredFPC on Aztec; the wallet's accounts never
- * hold Fee Juice.
+ * from the first, and "pays the other account" pays the second, first from the label's row, then
+ * the rest from the panel. Payer: anvil's seeded accounts on L1, the SponsoredFPC on Aztec; the
+ * wallet's accounts never hold Fee Juice.
  */
 import type { Page } from "@playwright/test"
 import { createBridgeClient, type KeyValueStore } from "@pp/bridge-core"
@@ -12,11 +12,9 @@ import { MAX_BATCH } from "@pp/bridge-core/batch"
 import { anvilKey } from "@pp/bridge-core/sandbox"
 import { EXECUTE_APPROVAL_MS } from "@pp/e2e-kit/real-wallet/driver.ts"
 import { expect, type RealWallet, refusals, test } from "@pp/e2e-kit/real-wallet/fixture.ts"
-import { LOCAL_WALLET_ENV } from "@pp/e2e-kit/real-wallet/local-build.ts"
 import type { PoolNoteView } from "@pp/pool-client"
 import { createPublicClient, erc20Abi, http } from "viem"
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
-import { FIND_CODE_MS } from "../src/features/actions/RequestDialogs"
 import { formatAmount, plainAmount } from "../src/ui/format"
 import { approvedNote, ownPoolUser, seededStack } from "./stack"
 import { amountOf, expectNoAccountInPublic, signInToPool } from "./support"
@@ -62,10 +60,6 @@ function capOf(...waits: number[]): number {
 let claimed: { label: bigint; amount: bigint; init: bigint } | undefined
 /** What `withdraws` left in the first account for `pays the other account`. */
 let left: { label: bigint; amount: bigint } | undefined
-/** What `pays the other account` left: the label's change with the first account, its credit with the second. */
-let paid: { from: string; to: string; label: bigint; change: bigint; credit: bigint } | undefined
-/** What the Send of the rest left with the second account, which `requests` runs from. */
-let received: { account: string; label: bigint; amount: bigint } | undefined
 
 /** The account the app has selected; `aztec-account` matches one tab per granted account. */
 async function selectedAccount(page: Page): Promise<string> {
@@ -333,10 +327,11 @@ test("withdraws", async ({ realWallet: rw, run }) => {
 })
 
 // The only check of the wallet's discovery across its own accounts. Fails if the wallet cannot prove
-// or send a private transfer to its other account from the app, or if that account's tab does not
-// read the note through the wallet rather than keep the sender's row.
+// or send a private transfer to its other account from the app, from the label's row or from the
+// panel with All, or if that account's tab does not read the notes through the wallet rather than
+// keep the sender's row.
 test("pays the other account", async ({ realWallet: rw, run }) => {
-	test.setTimeout(capOf(ACTIVE_MS, EXECUTE_APPROVAL_MS, PROVED_MS, READ_MS, DISCOVERED_MS))
+	test.setTimeout(capOf(ACTIVE_MS, EXECUTE_APPROVAL_MS, PROVED_MS, READ_MS, EXECUTE_APPROVAL_MS, PROVED_MS, READ_MS, DISCOVERED_MS))
 	if (!left) throw new Error("withdraws left no balance to send")
 	const page = rw.appPage
 	const s = await seededStack(run)
@@ -346,8 +341,15 @@ test("pays the other account", async ({ realWallet: rw, run }) => {
 	if (!to) throw new Error(`no second account among the tabs ${JSON.stringify(tabs)}`)
 	const sent = left.amount / 2n
 	const change = `${formatAmount(left.amount - sent, s.decimals)}${s.symbol}`
-	const credit = `${formatAmount(sent, s.decimals)}${s.symbol}`
+	const credit = `${formatAmount(left.amount, s.decimals)}${s.symbol}`
 	expect(credit, "the credit renders unlike the change, so a stale sender row fails").not.toBe(change)
+	/** The `n`th transaction the wallet sent succeeded, and the SponsoredFPC paid exactly its fee. */
+	const sponsored = async (n: number, what: string) => {
+		const tx = await rw.chain.sentTx(rw.node.sentTxHashes()[n] ?? "")
+		const sponsorship = await rw.chain.sponsorship(tx)
+		expect(tx.succeeded, `the ${what} succeeded`).toBe(true)
+		expect(sponsorship.written, "the SponsoredFPC's balance dropped by exactly the fee").toBe(sponsorship.before - sponsorship.fee)
+	}
 
 	const row = page.locator(`[data-testid="label-row"][data-label="${left.label}"]`)
 	await expect(row).toHaveAttribute("data-state", "ACTIVE", { timeout: ACTIVE_MS })
@@ -360,197 +362,32 @@ test("pays the other account", async ({ realWallet: rw, run }) => {
 	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: PROVED_MS })
 	rw.log(`private send approved to sent in ${((Date.now() - start) / 1000).toFixed(1)} s`)
 	expect(rw.node.sentTxHashes(), "the wallet sent exactly one more transaction").toHaveLength(5)
+	await sponsored(4, "private send")
 	await dialog.getByRole("button", { name: "Close" }).click()
 	await expect(amountOf(row)).toHaveText(change, { timeout: READ_MS })
 
-	await page.locator(`[data-testid="aztec-account"][data-address="${to}"]`).click()
-	await expect(page.getByTestId("connect-panel")).toHaveAttribute("data-account", to)
-	const switched = Date.now()
-	await expect(amountOf(row)).toHaveText(credit, { timeout: DISCOVERED_MS })
-	rw.log(`the other account's tab read the note ${((Date.now() - switched) / 1000).toFixed(1)} s after the switch`)
-	expect(rw.node.sentTxHashes(), "the wallet sent nothing after the transfer").toHaveLength(5)
-	paid = { from, to, label: left.label, change: left.amount - sent, credit: sent }
-})
-
-/**
- * Unshields `amount` of `label` and shields all of it back, each approved in the wallet; returns the public note
- * the shield made, once it shows offering Unshield alone and no private label beside `label`'s.
- */
-async function publicNoteFrom(rw: RealWallet, label: bigint, amount: bigint, decimals: number) {
-	const page = rw.appPage
-	const dialog = page.getByTestId("action-dialog")
-	await page.locator(`[data-testid="label-row"][data-label="${label}"]`).getByRole("button", { name: "Unshield" }).click()
-	await dialog.getByLabel(/Amount/).fill(plainAmount(amount, decimals))
-	await rw.driver.approveExecute(() => dialog.getByRole("button", { name: "Unshield" }).click())
-	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: PROVED_MS })
-	await dialog.getByRole("button", { name: "Close" }).click()
-	await page.getByTestId("public-row").getByRole("button", { name: "Shield", exact: true }).click()
-	await expect(dialog.getByLabel(/Amount/)).toBeVisible()
-	await dialog.getByRole("button", { name: "All" }).click()
-	await rw.driver.approveExecute(() => dialog.getByRole("button", { name: "Shield", exact: true }).click())
-	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: PROVED_MS })
-	await dialog.getByRole("button", { name: "Close" }).click()
-	const birth = page.getByTestId("public-note-row")
-	await expect(birth).toHaveCount(1, { timeout: READ_MS })
-	await expect(birth.getByRole("button"), "a public note offers no private spend").toHaveText(["Unshield"])
-	await expect(page.getByTestId("label-row"), "the shield adds no private label").toHaveCount(1)
-	return birth
-}
-
-// Fails if the wallet refuses, cannot prove or cannot send the shield or the public notes' unshield behind
-// the sponsored payment; if a shield's note shows as a private label or a Send takes it; or if the other
-// account's tab does not read the Send's note.
-test("shields into a public note that no Send takes, pays the other account the bridged label's rest, and unshields the note back", async ({
-	realWallet: rw,
-	run,
-}) => {
-	test.setTimeout(
-		capOf(
-			EXECUTE_APPROVAL_MS,
-			PROVED_MS,
-			EXECUTE_APPROVAL_MS,
-			PROVED_MS,
-			EXECUTE_APPROVAL_MS,
-			PROVED_MS,
-			EXECUTE_APPROVAL_MS,
-			PROVED_MS,
-			READ_MS,
-		),
-	)
-	if (!paid) throw new Error("pays the other account left nothing to send")
-	const { from, to, label, change, credit } = paid
-	const page = rw.appPage
-	const s = await seededStack(run)
-	const shown = (v: bigint) => `${formatAmount(v, s.decimals)}${s.symbol}`
-	const moved = change / 2n
-	expect(moved, "the change splits between a public note and the label").toBeGreaterThan(0n)
-	await page.locator(`[data-testid="aztec-account"][data-address="${from}"]`).click()
-	await expect(page.getByTestId("connect-panel")).toHaveAttribute("data-account", from)
-	const row = page.locator(`[data-testid="label-row"][data-label="${label}"]`)
-	await expect(amountOf(row)).toHaveText(shown(change), { timeout: READ_MS })
-	const birth = await publicNoteFrom(rw, label, moved, s.decimals)
-	await expect(amountOf(birth)).toHaveText(shown(moved))
-	expect(rw.node.sentTxHashes(), "the unshield and the shield went out once each").toHaveLength(7)
-
-	// Everything the panel's Send can take is the label's rest: the public note is no label it reads.
-	const dialog = page.getByTestId("action-dialog")
+	// The panel's Send with All takes the label's rest: one approval, one transaction.
 	await page.getByTestId("connect-panel").getByRole("button", { name: "Send", exact: true }).click()
 	await dialog.locator(`[data-testid="own-recipient"][data-address="${to}"]`).click()
 	await dialog.getByRole("button", { name: "All" }).click()
 	const preview = dialog.getByTestId("send-preview")
 	await expect(preview).toContainText("1 approval in your wallet")
 	await expect(preview.locator("[data-label]")).toHaveCount(1)
-	const start = Date.now()
+	const rest = Date.now()
 	await rw.driver.approveExecute(() => dialog.getByRole("button", { name: "Send", exact: true }).click())
 	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: PROVED_MS })
-	rw.log(`send of the rest approved to sent in ${((Date.now() - start) / 1000).toFixed(1)} s`)
-	const sent = rw.node.sentTxHashes()
-	expect(sent, "one approval sent exactly one more transaction").toHaveLength(8)
-	const tx = await rw.chain.sentTx(sent[7] ?? "")
-	const sponsorship = await rw.chain.sponsorship(tx)
-	expect(tx.succeeded, "the send succeeded").toBe(true)
-	expect(sponsorship.written, "the SponsoredFPC paid the fee").toBe(sponsorship.before - sponsorship.fee)
+	rw.log(`send of the rest approved to sent in ${((Date.now() - rest) / 1000).toFixed(1)} s`)
+	expect(rw.node.sentTxHashes(), "one approval sent exactly one more transaction").toHaveLength(6)
+	await sponsored(5, "send of the rest")
 	await dialog.getByRole("button", { name: "Close" }).click()
-	await expect(page.getByTestId("label-row")).toHaveCount(0, { timeout: READ_MS })
-	await expect(amountOf(birth), "the Send left the public note as it was").toHaveText(shown(moved))
-
-	const publicRow = page.getByTestId("public-row")
-	await birth.getByRole("button", { name: "Unshield" }).click()
-	await dialog.getByRole("button", { name: "All" }).click()
-	const unshielding = Date.now()
-	await rw.driver.approveExecute(() => dialog.getByRole("button", { name: "Unshield", exact: true }).click())
-	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: PROVED_MS })
-	rw.log(`public notes' unshield approved to sent in ${((Date.now() - unshielding) / 1000).toFixed(1)} s`)
-	const all = rw.node.sentTxHashes()
-	expect(all, "one approval sent exactly one more transaction").toHaveLength(9)
-	const unshield = await rw.chain.sentTx(all[8] ?? "")
-	expect(unshield.succeeded, "the public notes' unshield succeeded").toBe(true)
-	await dialog.getByRole("button", { name: "Close" }).click()
-	await expect(amountOf(publicRow), "the shield's value is back in the public balance").toHaveText(shown(moved), { timeout: READ_MS })
-	await expect(birth).toHaveCount(0, { timeout: READ_MS })
+	await expect(row).toHaveCount(0, { timeout: READ_MS })
 
 	await page.locator(`[data-testid="aztec-account"][data-address="${to}"]`).click()
 	await expect(page.getByTestId("connect-panel")).toHaveAttribute("data-account", to)
-	await expect(amountOf(row)).toHaveText(shown(credit + change - moved), { timeout: DISCOVERED_MS })
-	await expect(page.getByTestId("public-note-row"), "nothing of the shield reached the other account").toHaveCount(0)
-	expect(rw.node.sentTxHashes(), "the wallet sent nothing after the unshield").toHaveLength(9)
-	received = { account: to, label, amount: credit + change - moved }
-})
-
-// Fails if the wallet refuses the data grant or either send, cannot prove `open_request` or `pay_request`,
-// or answers `getPrivateEvents` in a shape the SDK refuses, so the page never shows the code; or if the
-// payment does not reach the account's list as paid and its wallet as a public note, offering Unshield alone.
-test("requests", async ({ realWallet: rw, run }) => {
-	test.skip(
-		!process.env[LOCAL_WALLET_ENV],
-		"needs a wallet that answers getPrivateEvents with decoded events, which the pinned 1.3.0 does not",
-	)
-	test.setTimeout(
-		capOf(
-			EXECUTE_APPROVAL_MS,
-			PROVED_MS,
-			READ_MS,
-			EXECUTE_APPROVAL_MS,
-			PROVED_MS,
-			FIND_CODE_MS,
-			EXECUTE_APPROVAL_MS,
-			PROVED_MS,
-			READ_MS,
-		),
-	)
-	if (!received) throw new Error("the Send of the rest left nothing with the second account")
-	const { account, label, amount } = received
-	const page = rw.appPage
-	const s = await seededStack(run)
-	const shown = (v: bigint) => `${formatAmount(v, s.decimals)}${s.symbol}`
-	const unshielded = amount / 2n
-	const requested = unshielded / 2n
-	expect(requested, "the unshielded part pays a request").toBeGreaterThan(0n)
-	await expect(page.getByTestId("connect-panel")).toHaveAttribute("data-account", account)
-
-	const dialog = page.getByTestId("action-dialog")
-	const publicRow = page.getByTestId("public-row")
-	await page.locator(`[data-testid="label-row"][data-label="${label}"]`).getByRole("button", { name: "Unshield" }).click()
-	await dialog.getByLabel(/Amount/).fill(plainAmount(unshielded, s.decimals))
-	await rw.driver.approveExecute(() => dialog.getByRole("button", { name: "Unshield" }).click())
-	await expect(dialog).toHaveAttribute("data-state", "done", { timeout: PROVED_MS })
-	await dialog.getByRole("button", { name: "Close" }).click()
-	await expect(amountOf(publicRow)).toHaveText(shown(unshielded), { timeout: READ_MS })
-
-	await page.getByTestId("connect-panel").getByRole("button", { name: "Request a payment" }).click()
-	const request = page.getByRole("dialog", { name: "Request a payment" })
-	const opened = Date.now()
-	await rw.driver.approveExecute(() => request.getByRole("button", { name: "Create the code" }).click())
-	await expect(request).toHaveAttribute("data-state", "done", { timeout: PROVED_MS })
-	await expect(request.getByTestId("request-code")).toBeVisible({ timeout: FIND_CODE_MS })
-	rw.log(`request approved to its code shown in ${((Date.now() - opened) / 1000).toFixed(1)} s`)
-	const code = (await request.getByTestId("request-code").innerText()).trim()
-	expect(code).toMatch(/^ppreq2(?::0x[0-9a-f]{64}){4}$/)
-	await request.getByRole("button", { name: "Close" }).click()
-	const requestRow = page.getByRole("list", { name: "Requests" }).getByTestId("request-row")
-	await expect(requestRow).toHaveAttribute("data-status", "waiting", { timeout: READ_MS })
-
-	await publicRow.getByRole("button", { name: "Pay a request" }).click()
-	const pay = page.getByRole("dialog", { name: "Pay a request" })
-	await pay.getByLabel("Request code").fill(code)
-	await pay.getByLabel(/Amount/).fill(plainAmount(requested, s.decimals))
-	const paying = Date.now()
-	await rw.driver.approveExecute(() => pay.getByRole("button", { name: "Pay", exact: true }).click())
-	await expect(pay).toHaveAttribute("data-state", "done", { timeout: PROVED_MS })
-	rw.log(`payment approved to sent in ${((Date.now() - paying) / 1000).toFixed(1)} s`)
-	const sent = rw.node.sentTxHashes()
-	expect(sent, "the unshield, the opening and the payment went out once each").toHaveLength(12)
-	expect((await rw.chain.sentTx(sent[11] ?? "")).succeeded, "the payment succeeded").toBe(true)
-	await pay.getByRole("button", { name: "Close" }).click()
-	await expect(amountOf(publicRow)).toHaveText(shown(unshielded - requested), { timeout: READ_MS })
-
-	await expect(requestRow).toHaveAttribute("data-status", "paid", { timeout: READ_MS })
-	const credited = page.getByTestId("public-note-row")
-	await expect(credited).toHaveCount(1, { timeout: DISCOVERED_MS })
-	await expect(amountOf(credited)).toHaveText(shown(requested))
-	await expect(credited.getByRole("button"), "a paid note offers no private spend").toHaveText(["Unshield"])
-	await expect(page.getByTestId("label-row"), "the payment adds no private label").toHaveCount(1)
-	expect(rw.node.sentTxHashes(), "the wallet sent nothing after the payment").toHaveLength(12)
+	const switched = Date.now()
+	await expect(amountOf(row)).toHaveText(credit, { timeout: DISCOVERED_MS })
+	rw.log(`the other account's tab read the note ${((Date.now() - switched) / 1000).toFixed(1)} s after the switch`)
+	expect(rw.node.sentTxHashes(), "the wallet sent nothing after the transfers").toHaveLength(6)
 })
 
 // On a pool user of its own, from the first account, which "claims" initialized: the cap's claims on a warm account.

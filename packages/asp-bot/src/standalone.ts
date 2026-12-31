@@ -30,8 +30,6 @@ export type StandaloneBotConfig = {
 		chainId: number
 		/** The Aztec registry's `AztecAddress.toString()`. */
 		registry: Hex
-		/** Labelled tokens whose births the intake approves. */
-		tokens: Hex[]
 		/** The 20-byte address the registry pins as the ASP key; exactly when `secrets.aspSigner` is set. */
 		aspSigner?: Hex
 		/** The registry's window: how long after a signature a client's anchor may be, in [1, 2^32). */
@@ -48,20 +46,16 @@ export type StandaloneBotConfig = {
 	listCadenceSec?: number
 	/** Sent with every ASP API request; default `pp-aztec-bridge-bot/<version>`. Must start with that product token. */
 	userAgent?: string
-	/** Birth receipt reads in flight at once, in [1, 32]; default 8. */
-	readConcurrency?: number
 	/** A tick that takes longer than this to decide writes `tick_slow`, in [1, 1799]; default 300. */
 	tickWarnSec?: number
-	/** Ticks of pending births not falling, or unresolved ones, before one warning, in [1, 1000]; default 10. */
-	pendingStallTicks?: number
 	/** Aztec chain time between two signatures of unchanged roots, in seconds; default 300. */
 	signCadenceSec?: number
 	/** How far the checkpointed tip trails the blocks clients anchor to, in seconds; default 60. */
 	checkpointLagSec?: number
 }
 
-/** `intake` exactly when `deployment.tokens` is non-empty; `aspSigner`, a 32-byte secp256k1 key, exactly when `deployment.aspSigner` is set. */
-export type BotSecrets = { poster: Fr; intake?: Fr; aspSigner?: Hex }
+/** `aspSigner`, a 32-byte secp256k1 key, exactly when `deployment.aspSigner` is set. */
+export type BotSecrets = { poster: Fr; aspSigner?: Hex }
 
 export type StandaloneOptions = {
 	signal: AbortSignal
@@ -87,11 +81,7 @@ export function checkStandaloneConfig(c: StandaloneBotConfig, s: BotSecrets): vo
 	if (!Number.isSafeInteger(cadence) || cadence < 0 || cadence > MAX_LIST_CADENCE_SEC)
 		throw fixed(new RangeError(`listCadenceSec must be in [0, ${MAX_LIST_CADENCE_SEC}]: ${cadence}`))
 	if (!Number.isInteger(c.port) || c.port < 1 || c.port > 65_535) throw fixed(new RangeError(`port must be in [1, 65535]: ${c.port}`))
-	checkWithin("readConcurrency", c.readConcurrency, 1, 32)
 	checkWithin("tickWarnSec", c.tickWarnSec, 1, 1799)
-	checkWithin("pendingStallTicks", c.pendingStallTicks, 1, 1000)
-	if (c.deployment.tokens.length > 0 !== (s.intake !== undefined))
-		throw fixed(new RangeError("secrets.intake is required with tokens and refused without them"))
 	checkAspConfig(c)
 	checkAspSigner(c, s)
 }
@@ -270,14 +260,14 @@ export function loggedStep(log: Ports["log"], step: string, fn: () => Promise<Re
 }
 
 /**
- * Runs the poster, the snapshot server and the birth reader in this process, with keys given as
- * values: Ethereum's `latest` block, proving on, the node's gas estimate. Claims exactly `c.port` in the host
- * registry before binding it on 127.0.0.1, and keeps the wallet store on a tmpfs it allocates. Reads
+ * Runs the poster and the snapshot server in this process, with keys given as values: Ethereum's `latest`
+ * block, proving on, the node's gas estimate. Claims exactly `c.port` in the host registry before binding
+ * it on 127.0.0.1, and keeps the wallet store on a tmpfs it allocates. Reads
  * no stdin. Resolves once `o.signal` aborts and the server, the wallet, the store and the port row are
  * gone, at any stage of the start; a start that fails removes them too. Nothing is called back after
  * the abort.
  * @throws RangeError for a config out of range; PortClaimConflict when another run holds `c.port`;
- * Error when the registry's roles are not the derived accounts, the host has no tmpfs `/dev/shm`, or
+ * Error when the registry's poster is not the derived account, the host has no tmpfs `/dev/shm`, or
  * the port row could not be released
  */
 export async function runStandaloneBot(c: StandaloneBotConfig, s: BotSecrets, o: StandaloneOptions): Promise<void> {
@@ -351,13 +341,12 @@ async function run(
 			proverEnabled: true,
 			gas: "node",
 			postTimeoutSec: c.postTimeoutSec,
-			secrets: { poster: s.poster.toString() as Hex, ...(s.intake ? { intake: s.intake.toString() as Hex } : {}) },
+			secrets: { poster: s.poster.toString() as Hex },
 			aspRoot: scopedRoot(d, c.userAgent),
 			aspLeaves: scopedLeaves(d, c.userAgent),
 			onPosted: own.posted,
 			checkRoles: true,
 			signal: o.signal,
-			...(c.readConcurrency ? { readConcurrency: c.readConcurrency } : {}),
 		},
 		log,
 	)
@@ -379,7 +368,6 @@ async function run(
 		aspFloorMs: ASP_FLOOR_MS,
 		listCadenceSec: BigInt(c.listCadenceSec ?? 0),
 		...(c.tickWarnSec ? { tickWarnSec: c.tickWarnSec } : {}),
-		...(c.pendingStallTicks ? { pendingStallTicks: c.pendingStallTicks } : {}),
 		stopping: () => o.signal.aborted,
 	})
 	const served = () => (o.signal.aborted ? undefined : own.served())
@@ -387,8 +375,7 @@ async function run(
 		// Until its own first post lands, every tick asks for one.
 		tick: (postNow) => poster.tick(postNow || own.none()),
 		blockNumber: live.blockNumber,
-		readiness: () =>
-			served() ? { url: server.url, port: server.port, poster: live.poster, birthIntake: live.birthIntake ?? "" } : null,
+		readiness: () => (served() ? { url: server.url, port: server.port, poster: live.poster, birthIntake: "" } : null),
 		emit: (e) => {
 			const post = served()
 			if (e.event === "ready" && post) o.onReady?.({ url: server.url, post })

@@ -7,7 +7,6 @@ use aztec::macros::aztec;
 #[aztec]
 pub contract BridgeStub {
     use aztec::{
-        context::gas::GasOpts,
         macros::{events::event, functions::external},
         messages::delivery::MessageDelivery,
         protocol::{
@@ -30,11 +29,12 @@ pub contract BridgeStub {
         comptime { FunctionSelector::from_signature("mint_from_bridge((Field),u128,Field)") };
     global BURN_FOR_EXIT: FunctionSelector =
         comptime { FunctionSelector::from_signature("burn_for_exit((Field),u128,Field)") };
-    global BURN_PUBLIC_FOR_EXIT: FunctionSelector =
-        comptime { FunctionSelector::from_signature("burn_public_for_exit((Field),u128)") };
     global EMIT_VALIDITY: FunctionSelector = comptime { FunctionSelector::from_signature("emit_validity()") };
     global BURN_CHECKED_FOR_EXIT: FunctionSelector = comptime {
         FunctionSelector::from_signature("burn_checked_for_exit((Field),u128,Field,(u32,u8,[Field;19]))")
+    };
+    global BURN_CHECKED_PAIR: FunctionSelector = comptime {
+        FunctionSelector::from_signature("burn_checked_pair((Field),[(u128,Field,(u32,u8,[Field;19]));2])")
     };
 
     #[event]
@@ -108,20 +108,27 @@ pub contract BridgeStub {
         let _ = self.context.call_private_function(token, BURN_CHECKED_FOR_EXIT, args);
     }
 
-    #[external("public")]
-    fn ragequit_public(token: AztecAddress, amount: u128) {
-        let from = self.msg_sender();
-        let _ = self.context.call_public_function(
-            token,
-            BURN_PUBLIC_FOR_EXIT,
-            [from.to_field(), amount as Field],
-            GasOpts::default(),
-        );
+    /// `exit_checked` for two of the caller's labels, as the hub's private exit pair burns them. Each
+    /// part is laid out as the token's `LabelPart`: amount, label, path.
+    #[external("private")]
+    fn exit_checked_pair(token: AztecAddress, amounts: [u128; 2], labels: [Field; 2], paths: [LabelPath; 2]) {
+        let mut args = [0; 1 + 2 * (4 + MAX_DEPTH)];
+        args[0] = self.msg_sender().to_field();
+        for p in 0..2 {
+            let at = 1 + p * (4 + MAX_DEPTH);
+            args[at] = amounts[p] as Field;
+            args[at + 1] = labels[p];
+            let fields = paths[p].serialize();
+            for i in 0..fields.len() {
+                args[at + 2 + i] = fields[i];
+            }
+        }
+        let _ = self.context.call_private_function(token, BURN_CHECKED_PAIR, args);
     }
 
     /// Another app's message to the caller that opens the caller's self-pair handshake as an
     /// interactive one. Handshakes are per (sender, recipient) and shared across apps, so the token's
-    /// later constrained deliveries to the caller (a send or a shield to itself) reuse it.
+    /// later constrained deliveries to the caller (a send to itself) reuse it.
     #[external("private")]
     fn probe_interactive_handshake() {
         let me = self.msg_sender();

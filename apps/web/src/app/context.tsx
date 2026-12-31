@@ -184,7 +184,7 @@ type ForgetParts = Pick<App, "source" | "bridge" | "eth" | "connect" | "tx" | "c
 /**
  * Forget this device: drops what this tab keeps of the user's activity. Held sends, revert waits and the lock of a
  * collect in flight stay, with what ends them, a notice included: each stands for a transaction that may still land,
- * which the page must not send again meanwhile. A collect, a Collect all or a request status that ends later keeps
+ * which the page must not send again meanwhile. A collect or a Collect all that ends later keeps
  * nothing, and a sealed send, withdrawal or ragequit not yet handed to the wallet ends at once, so it asks the enclave
  * nothing.
  * The bridge records and the tab's own memory go after the disconnect, so no read the old connection answers meanwhile
@@ -206,7 +206,6 @@ function useForget({ source, bridge, eth, connect, tx, collecting, leftOut, setP
 			source.allowList.forget()
 			queryClient.clear()
 			source.exits.forget()
-			source.receipts.forgetRequestStatuses()
 			forgetRecipients()
 			forgetNotices()
 			collecting.forget()

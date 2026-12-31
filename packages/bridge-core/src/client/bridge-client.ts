@@ -2,7 +2,7 @@ import type { AztecAddress } from "@aztec-labs/stdlib/aztec-address"
 import type { ExecutionPayload } from "@aztec-labs/stdlib/tx"
 import { boundedHttp } from "@pp/l1-http"
 import { type Address, createPublicClient, type Hash, type Hex, type WalletClient } from "viem"
-import { type StackManifest, settlesThroughPolicy } from "../stack-manifest"
+import type { StackManifest } from "../stack-manifest"
 import { guarded, translate } from "./boundary"
 import {
 	abortable,
@@ -23,8 +23,6 @@ import {
 	verifyDeployment,
 } from "./deployment"
 import { type ExitPrivateNode, type ExitPrivateRequest, exitPrivatePayload } from "./exit-private"
-import { BridgeClientError } from "./errors"
-import { exitPublicPayload } from "./exit-public"
 import { exitStatus } from "./exits"
 import { FinalWindows } from "./final-windows"
 import {
@@ -119,20 +117,11 @@ export interface BridgeClient {
 	 */
 	ragequitPayload(a: { payee: Address; amount: bigint; label: bigint }): Promise<ExecutionPayload>
 	/**
-	 * The hub's `exit_public` of `amount` of the sender's public balance of the deployment's token to
-	 * `payee`. `a` is read once, at the call.
-	 * @throws BridgeClientError `EXIT_WITHOUT_S1`, before anything is read, where `settlesThroughPolicy` holds: where
-	 *   the manifest names a signer, or is off chain 31337. A deployment with a policy signer settles only exits that
-	 *   carry an S1;
-	 *   `SPEND_MISMATCH` naming the refused field in `source`
-	 */
-	exitPublicPayload(a: { payee: Address; amount: bigint }): Promise<ExecutionPayload>
-	/**
 	 * The hub's `exit_private` of `amount` of the sender's `label` notes to `payee`, checked against
 	 * `path` (built from the registry record and its snapshot, e.g. with `@pp/label-paths`), paid by the
-	 * SponsoredFPC. Its ticket is a public exit's (`kind: "public"`, the content type, not an account),
-	 * so `exitTickets`, `exitStatus` and `settle` serve it unchanged. At most 8 notes of the label are
-	 * spent; the change keeps the label. `a`, path included, is read once, at the call.
+	 * SponsoredFPC. Its ticket's `kind` is `"public"`, the content type, not an account; `exitTickets`,
+	 * `exitStatus` and `settle` serve it. At most 8 notes of the label are spent; the change keeps the
+	 * label. `a`, path included, is read once, at the call.
 	 * @throws BridgeClientError `SPEND_MISMATCH` naming the refused field in `source`;
 	 * `STAGE_UNSUPPORTED` when the deployment's hub or token is not this commit's or it has no registry
 	 * (`source` `HubClass`, `TokenClass`, `NoRegistry`)
@@ -217,13 +206,6 @@ export const l1Reader = (url: string, timing: ClientTiming) =>
 		pollingInterval: timing.pollingIntervalMs,
 		ccipRead: false,
 	})
-
-/**
- * `build`, or a refusal before anything is read where `settlesThroughPolicy(manifest)`: a deployment with a policy
- * signer settles only exits that carry an S1.
- */
-const unlessPolicySigned = (manifest: StackManifest, build: BridgeClient["exitPublicPayload"]): BridgeClient["exitPublicPayload"] =>
-	settlesThroughPolicy(manifest) ? () => Promise.reject(new BridgeClientError("EXIT_WITHOUT_S1")) : build
 
 /**
  * `createBridgeClient` over given IO. The manifest's fields are copied here; later changes to it are
@@ -312,7 +294,6 @@ export function bridgeClientOver(
 		recover: async (s, recipient) => recover(await recordsContext(), s, recipient),
 		records: async (s) => records(await recordsContext(), s),
 		ragequitPayload: (a) => payload(() => ({ payee: a.payee, amount: a.amount, label: a.label }), ragequitPayload),
-		exitPublicPayload: unlessPolicySigned(manifest, (a) => payload(() => ({ payee: a.payee, amount: a.amount }), exitPublicPayload)),
 		exitPrivatePayload: (a) =>
 			payload(
 				() => {

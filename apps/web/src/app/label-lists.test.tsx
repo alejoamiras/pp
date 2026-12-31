@@ -36,7 +36,7 @@ function renderLists(aztec: AztecPort) {
 	const view = renderHook(
 		({ account }) => ({
 			rows: useBalances(aztec, account, true),
-			more: useShowMore(aztec, "balances", account),
+			more: useShowMore(aztec, account),
 			pinned: useBalances(aztec, A, true),
 		}),
 		{ wrapper, initialProps: { account: A } },

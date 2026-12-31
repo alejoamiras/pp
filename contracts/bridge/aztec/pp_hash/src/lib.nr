@@ -1,10 +1,10 @@
-//! The pool's circom Poseidon and LeanIMT membership, the birth hashes of Aztec-born labels, and the S1's DA layout.
+//! The pool's circom Poseidon and LeanIMT membership, the labelled note's commitment, and the S1's DA layout.
 //! Mirrored by `@pp/bridge-spec` (TS) and checked against its generated vectors in keystone.
 //! Assert messages are the shared rejection names.
 
-pub mod birth;
 mod circom_poseidon;
 pub mod link;
+pub mod note;
 mod test;
 pub mod validity;
 pub mod validity_da;

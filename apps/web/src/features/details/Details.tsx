@@ -3,7 +3,7 @@ import { useApp, usePageOffers } from "../../app/context"
 import { recoveryPrecise } from "../../app/copy"
 import { useLive } from "../../app/live"
 import { useAllowList } from "../../app/queries"
-import { type AztecAction, buildRefusal, grantNeeds, offersCollect } from "../../data/capabilities"
+import { type AztecAction, buildRefusal, offersCollect } from "../../data/capabilities"
 import { chainName } from "../../data/chain"
 import { listPost } from "../../data/list-post"
 import { chainAge, bridgeView, REPOSTED_ON_CHANGE } from "../../data/model"
@@ -18,41 +18,16 @@ const NAMES: Record<AztecAction, string> = {
 	notes: "Read notes",
 	claim: "Claim a bridge",
 	ragequit: "Leave to Ethereum (ragequit)",
-	publicBalance: "Read the public balance",
 	transferPrivate: "Send privately",
 	transferLabels: "Send from several labels",
 	// Two labels' notes in one transaction: a send from several labels, which a build may refuse apart from one label's.
 	transferPair: "Send from several labels",
-	unshield: "Unshield",
-	unshieldPair: "Unshield",
-	// A checked hub refuses the public withdrawal alone, so it and a label's private ones go by different names.
-	exitPublic: "Withdraw to Ethereum from your public balance",
 	exitPrivate: "Withdraw from a label",
 	exitPrivatePair: "Withdraw from a label",
-	shield: "Shield",
-	openRequest: "Request a payment",
-	payRequest: "Pay a request",
-	requestCodes: "Read request codes",
-	publicNotes: "Read public notes",
-	publicNoteValues: "Read public notes",
-	unshieldPublicNotes: "Unshield public notes",
 }
 
 /** The grant lines Details shows, in order. */
-const GRANTED: readonly AztecAction[] = [
-	"balances",
-	"claim",
-	"ragequit",
-	"transferPrivate",
-	"transferLabels",
-	"unshield",
-	"exitPrivate",
-	"exitPublic",
-	"shield",
-	"unshieldPublicNotes",
-	"openRequest",
-	"payRequest",
-]
+const GRANTED: readonly AztecAction[] = ["balances", "claim", "ragequit", "transferPrivate", "transferLabels", "exitPrivate"]
 
 /**
  * The names the build refuses, read from its refusals, each once: a name whose actions are only partly refused stays
@@ -112,10 +87,7 @@ function Deployment() {
 	return <Facts facts={facts} />
 }
 
-/**
- * What the wallet's grant allows, of the actions the build offers, each as its button needs it (`grantNeeds`): the
- * build's own refusals are no grant's, and listed apart.
- */
+/** What the wallet's grant allows, of the actions the build offers: the build's own refusals are no grant's, and listed apart. */
 function Grant() {
 	const { refusal, connection, source } = useApp()
 	if (!connection) return <p className="text-meta text-ink-3">No Aztec wallet is connected.</p>
@@ -123,7 +95,7 @@ function Grant() {
 		<ul className="grid gap-1 text-meta text-ink-2" data-testid="wallet-allows">
 			{GRANTED.filter((a) => buildRefusal(a, source.deployment) === undefined).map((a) => (
 				<li key={a}>
-					{NAMES[a]}: {grantNeeds(a).every((n) => refusal(n) === null) ? "allowed" : "not allowed"}
+					{NAMES[a]}: {refusal(a) === null ? "allowed" : "not allowed"}
 				</li>
 			))}
 		</ul>

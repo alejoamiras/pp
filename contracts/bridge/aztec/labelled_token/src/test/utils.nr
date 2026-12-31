@@ -1,14 +1,9 @@
-use crate::{LabelledToken, outputs::OUTPUT_SEED_CAPSULE};
+use crate::{LabelledToken, outputs::OUTPUT_SEED_CAPSULE, parts::LabelPart};
 use asp_registry::{AspRootRegistry, label_check::LabelPath};
 use aztec::{
-    ephemeral::EphemeralArray,
-    event::EventSelector,
-    oracle::{capsules, message_processing::get_tx_effects},
-    protocol::{
-        address::{AztecAddress, EthAddress}, constants::DOM_SEP__EVENT_LOG_TAG, hash::compute_log_tag,
-        traits::ToField,
-    },
-    test::helpers::{test_environment::TestEnvironment, txe_oracles::get_last_tx_effects},
+    oracle::capsules,
+    protocol::address::{AztecAddress, EthAddress},
+    test::helpers::test_environment::TestEnvironment,
 };
 use bridge_stub::BridgeStub;
 
@@ -140,14 +135,6 @@ pub unconstrained fn transfer(
     s.env.call_private(from, LabelledToken::at(s.token).transfer_private(to, amount, label, path));
 }
 
-pub unconstrained fn unshield(s: Setup, from: AztecAddress, amount: u128, label: Field, path: LabelPath) {
-    s.env.call_private(from, LabelledToken::at(s.token).unshield(amount, label, path));
-}
-
-pub unconstrained fn public_balance(s: Setup, owner: AztecAddress) -> u128 {
-    s.env.view_public(LabelledToken::at(s.token).balance_of_public(owner))
-}
-
 pub unconstrained fn mint(s: Setup, to: AztecAddress, amount: u128, label: Field) {
     s.env.call_private(to, BridgeStub::at(s.stub).mint(s.token, to, amount, label));
 }
@@ -161,6 +148,19 @@ pub unconstrained fn exit_checked(s: Setup, from: AztecAddress, amount: u128, la
     s.env.call_private(
         from,
         BridgeStub::at(s.stub).exit_checked(s.token, amount, label, path),
+    );
+}
+
+/// The stub's screened exit burn of two of `from`'s labels, as the hub's private exit pair makes it.
+pub unconstrained fn exit_checked_pair(s: Setup, from: AztecAddress, parts: [LabelPart; 2]) {
+    s.env.call_private(
+        from,
+        BridgeStub::at(s.stub).exit_checked_pair(
+            s.token,
+            [parts[0].amount, parts[1].amount],
+            [parts[0].label, parts[1].label],
+            [parts[0].path, parts[1].path],
+        ),
     );
 }
 
@@ -191,44 +191,5 @@ pub unconstrained fn assert_labels<let N: u32>(
     assert_eq(got.len(), N);
     for i in 0..N {
         assert(got.get(i) == want[i]);
-    }
-}
-
-pub unconstrained fn public_labels(s: Setup, owner: AztecAddress) -> BoundedVec<(Field, u128), 16> {
-    s.env.execute_utility(LabelledToken::at(s.token).public_note_balances_by_label(owner, 0))
-}
-
-pub unconstrained fn public_note_balance(s: Setup, owner: AztecAddress) -> u128 {
-    s.env.execute_utility(LabelledToken::at(s.token).balance_of_public_notes(owner))
-}
-
-/// `owner`'s public notes hold exactly these `(label, balance)` entries, in this order.
-pub unconstrained fn assert_public_labels<let N: u32>(
-    s: Setup,
-    owner: AztecAddress,
-    want: [(Field, u128); N],
-) {
-    let got = public_labels(s, owner);
-    assert_eq(got.len(), N);
-    for i in 0..N {
-        assert(got.get(i) == want[i]);
-    }
-}
-
-/// The tag an event with this signature carries as its log's first field.
-pub fn event_tag<let N: u32>(signature: str<N>) -> Field {
-    compute_log_tag(EventSelector::from_signature(signature).to_field(), DOM_SEP__EVENT_LOG_TAG)
-}
-
-/// Asserts the last transaction's public logs are exactly `expected`: each log's length, emitting
-/// contract, tag and fields, in emission order.
-pub unconstrained fn assert_public_logs<let N: u32>(s: Setup, expected: [Field; N]) {
-    let tx_hash = get_last_tx_effects().tx_hash;
-    let effect = s.env.utility_context(|_| get_tx_effects(EphemeralArray::from_array([tx_hash])).get(0)).unwrap();
-    assert_eq(effect.revert_code, 0);
-    let logs = effect.public_logs;
-    assert_eq(logs.length, N, "public log count");
-    for i in 0..N {
-        assert_eq(logs.payload[i], expected[i]);
     }
 }

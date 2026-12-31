@@ -4,9 +4,8 @@ import { fixed } from "./error-text"
 const BELOW_INFO = new Set(["verbose", "debug", "trace"])
 
 /**
- * Refuses a process whose Aztec logger runs below info for any module. The bot's PXE decrypts the intake's
- * births, and the SDK prints decrypted events and notes at verbose and debug, outside the bot's own log,
- * which carries a transaction hash and a reason only.
+ * Refuses a process whose Aztec logger runs below info for any module: the SDK prints the PXE's decrypted
+ * events and notes at verbose and debug, outside the bot's own log.
  * @param spec - the logger's level in `LOG_LEVEL` format; defaults to the process's current level
  * @throws Error naming the spec when the default or any module filter is verbose, debug or trace
  */

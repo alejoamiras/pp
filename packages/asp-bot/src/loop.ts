@@ -1,22 +1,19 @@
 import { buildLeanImt } from "@pp/bridge-spec"
 import type { Hex, RootRecord } from "@pp/label-paths"
-import { type BirthCounts, type BirthScan, MAX_BIRTHS } from "./births/reader"
 import { type Decision, decide, L1_CEILING_MARGIN, type L1Block, lagged, type PostArgs } from "./decide"
-import { errorText, fixed } from "./error-text"
+import { errorText } from "./error-text"
 import type { RecordSigner } from "./record-signer"
 import { MAX_HELD_PER_SEQUENCE, type Prepared, type SnapshotBook } from "./server"
 
 /**
  * The `checkpointed` Aztec block a tick pins: every registry read in the tick is at its hash. `checkpoint`, by
- * number and hash, holds it. `proven` is the node's proven tip from the same answer, unverified; absent before the
- * first proven block.
+ * number and hash, holds it.
  */
 export type AztecTip = {
 	number: number
 	hash: Hex
 	time: bigint
 	checkpoint: { number: number; hash: string }
-	proven?: { number: number; hash: string }
 }
 
 /** What a tick reads and does; the live adapters wrap viem, the Aztec node, the ASP API and the wallet. */
@@ -36,11 +33,6 @@ export interface Ports {
 	/** The ASP API's current leaves, in its order. */
 	aspLeaves(): Promise<bigint[]>
 	/**
-	 * Approved birth leaves as of `tip`, with the scan's counts; `leaves` is null while a judgment or a payment window
-	 * short of `tip` holds the list.
-	 */
-	birthLeaves(tip: AztecTip): Promise<BirthScan>
-	/**
 	 * Sends `post_root` and resolves once it is checkpointed, with its block's time. Calls `sent` once, when the
 	 * node has acknowledged the transaction with its hash, before waiting; never when the send fails before that,
 	 * even if the node took the transaction and only its acknowledgement was lost.
@@ -49,14 +41,7 @@ export interface Ports {
 	log(event: string, fields?: Record<string, unknown>): void
 }
 
-type Halt =
-	| "not_poster"
-	| "no_l1_block"
-	| "empty_set"
-	| "asp_root_mismatch"
-	| "size_mismatch"
-	| "matched_block_unconfirmed"
-	| "births_pending"
+type Halt = "not_poster" | "no_l1_block" | "empty_set" | "asp_root_mismatch" | "size_mismatch" | "matched_block_unconfirmed"
 /**
  * A landed post carries the record read after it, `null` when that read failed or found another sequence: `post_root`
  * derives the prior root, so the arguments alone do not give the record. `asp_deferred`: the ASP API is needed but its
@@ -68,7 +53,7 @@ export type TickResult =
 	| { post: false; reason: Halt | "asp_deferred" | "error" }
 
 /** The part of a tick that was running, as `tick_failed` and `tick_abandoned` name it: each read, the API attempt, then the send. */
-export type Step = "tip" | "record" | "poster" | "l1Ceiling" | "l1Block" | "aspRootAt" | "aspApi" | "births" | "sign" | "post"
+export type Step = "tip" | "record" | "poster" | "l1Ceiling" | "l1Block" | "aspRootAt" | "aspApi" | "sign" | "post"
 
 type Pool = { root: bigint; leaves: bigint[] }
 /** The leaves behind a pair of roots: the pool list in the ASP's order, the birth list sorted. */
@@ -96,16 +81,8 @@ const MAX_PENDING_SENDS = 2 * MAX_HELD_PER_SEQUENCE
 
 const later = (a: bigint | null | undefined, b: bigint): bigint => (a === null || a === undefined || b > a ? b : a)
 
-/**
- * A birth scan: its sorted leaves, `null` while a judgment or a short payment window holds the list (with the read
- * failure, if any), or a rejection.
- */
-type Scan = { leaves: bigint[] | null; error?: unknown } | { leaves: null; failed: { thrown: unknown } }
-
 /** A set and the block to post it at; `earlier` when that block was matched on an earlier tick. */
 type ListAt = { pool: Pool; e: L1Block; earlier: boolean }
-
-const ascending = (a: bigint, b: bigint) => (a < b ? -1 : a > b ? 1 : 0)
 
 const drops = (before: readonly bigint[], after: readonly bigint[]): boolean => {
 	const kept = new Set(after)
@@ -157,20 +134,10 @@ export class Poster {
 	/** The sequence of the cleared record last read, or `null` when it was not cleared. */
 	private resetAt: bigint | null = null
 	/**
-	 * The running tick: its start, its birth counts once scanned, its duration when it decided, and whether the stop
-	 * had come when a failure first surfaced, before the ask that follows a decision.
+	 * The running tick: its start, its duration when it decided, and whether the stop had come when a failure first
+	 * surfaced, before the ask that follows a decision.
 	 */
-	private ctx: { started: number; step: Step; counts?: BirthCounts; decidedMs?: number; stoppedAtFailure?: boolean } = {
-		started: 0,
-		step: "tip",
-	}
-	/** The sorted birth leaves and root last built, rebuilt only when the leaves differ. */
-	private births: { leaves: bigint[]; root: bigint } | null = null
-	/** The birth list the registry's record last named that this process held, for the signer; none under a zero root. */
-	private registryBirth: { leaves: readonly bigint[]; root: bigint } | null = null
-	/** The lowest pending count since it last dropped, and the ticks since then; `warned` once per stall. */
-	private stall = { lowest: Number.POSITIVE_INFINITY, ticks: 0, warned: false }
-	private unresolvedTicks = 0
+	private ctx: { started: number; step: Step; decidedMs?: number; stoppedAtFailure?: boolean } = { started: 0, step: "tip" }
 
 	/**
 	 * `aspFloorMs` (default 0) is the least time between two requests of the ASP API's root, counted from the
@@ -178,8 +145,7 @@ export class Poster {
 	 * is not the held set's; in the floor of a matched tick's ask it takes that ask's answer (`apiRootFor`).
 	 * `now` (default `performance.now()`) must be monotonic. `listCadenceSec`
 	 * (default 0) is the least Aztec chain time between two list-changing posts, read times on both sides.
-	 * A tick that takes longer than `tickWarnSec` (default 300) to decide writes `tick_slow`; pending births
-	 * that stop falling, and unresolved ones, warn after `pendingStallTicks` ticks (default 10). A tick that fails
+	 * A tick that takes longer than `tickWarnSec` (default 300) to decide writes `tick_slow`. A tick that fails
 	 * once `stopping` returns true writes `tick_abandoned` instead of `tick_failed`, since teardown stops the
 	 * wallet and the reads under a running tick.
 	 */
@@ -193,7 +159,6 @@ export class Poster {
 			now?: () => number
 			listCadenceSec?: bigint
 			tickWarnSec?: number
-			pendingStallTicks?: number
 			stopping?: () => boolean
 			/** Signs each fresh observation when due, whichever account posts (D7 timed). */
 			signer?: RecordSigner
@@ -228,30 +193,9 @@ export class Poster {
 		return Math.max(0, Math.round(this.now() - this.ctx.started))
 	}
 
-	/** Every line the poster writes carries the tick's duration so far and, once the births are scanned, their counts. */
+	/** Every line the poster writes carries the tick's duration so far. */
 	private log(event: string, fields: Record<string, unknown> = {}): void {
-		this.ports.log(event, { ...fields, tickMs: this.elapsedMs(), ...this.ctx.counts })
-	}
-
-	/** Warns once when pending births stop falling, and once when unresolved ones persist, for `pendingStallTicks` ticks. */
-	private watch(c: BirthCounts): void {
-		const limit = this.opts.pendingStallTicks ?? 10
-		if (c.pending === 0) this.stall = { lowest: Number.POSITIVE_INFINITY, ticks: 0, warned: false }
-		else if (c.pending < this.stall.lowest) this.stall = { lowest: c.pending, ticks: 0, warned: false }
-		else if (++this.stall.ticks >= limit && !this.stall.warned) {
-			this.stall.warned = true
-			this.log("births_stalled", { lowest: this.stall.lowest, ticks: this.stall.ticks })
-		}
-		this.unresolvedTicks = c.unresolved === 0 ? 0 : this.unresolvedTicks + 1
-		if (this.unresolvedTicks === limit) this.log("births_unresolved", { ticks: limit })
-	}
-
-	private birthRoot(sorted: bigint[]): bigint {
-		const last = this.births
-		if (last && last.leaves.length === sorted.length && last.leaves.every((l, i) => l === sorted[i])) return last.root
-		const root = buildLeanImt(sorted).root
-		this.births = { leaves: sorted, root }
-		return root
+		this.ports.log(event, { ...fields, tickMs: this.elapsedMs() })
 	}
 
 	private async run(postNow: boolean): Promise<TickResult> {
@@ -331,7 +275,10 @@ export class Poster {
 		this.resetAt = resetAt
 	}
 
-	/** Builds the birth set as of `tip`, then decides and, when it says so, posts `at.pool` at `at.e` with it. */
+	/**
+	 * Signs, then decides and, when it says so, posts `at.pool` at `at.e`. Every post names the empty birth list, which
+	 * retires a birth root another poster left.
+	 */
 	private async decideOn(
 		tip: AztecTip,
 		record: RootRecord,
@@ -344,15 +291,11 @@ export class Poster {
 		// The feed must not replace a length the record already holds for its root, for the signer either.
 		const poolSize = { root: pool.root, posted: record.poolRoot, postedSize: record.poolSize, size: pool.leaves.length }
 		const poolMismatch = sizeMismatch({ list: "pool", ...poolSize })
-		// Before the scan when the registry's births are in hand without it, so a slow scan costs no signature.
-		const signed = !poolMismatch && (await this.sign(tip, record, at, null))
-		const scan = await this.scanBirths(tip)
 		if (poolMismatch) return this.mismatched(poolMismatch)
-		if (!signed) await this.sign(tip, record, at, scan)
+		await this.sign(tip, record, at)
 		if (notPoster) return this.halt("not_poster", notPoster)
-		const birthLeaves = this.birthsFor(scan, record, pool)
-		if (!Array.isArray(birthLeaves)) return birthLeaves
-		const birthRoot = this.birthRoot(birthLeaves)
+		const birthLeaves: bigint[] = []
+		const birthRoot = 0n
 		const birthSize = { root: birthRoot, posted: record.birthRoot, postedSize: record.birthSize, size: birthLeaves.length }
 		const birthMismatch = sizeMismatch({ list: "birth", ...birthSize })
 		if (birthMismatch) return this.mismatched(birthMismatch)
@@ -387,7 +330,7 @@ export class Poster {
 
 	/**
 	 * A cached pool list builds to the root, which the API still claims, so only a forced download can bring back the
-	 * honest one. A birth list comes from the intake, which the drop does not read again.
+	 * honest one.
 	 */
 	private mismatched(fields: Record<string, unknown>): TickResult {
 		this.drop()
@@ -563,44 +506,18 @@ export class Poster {
 	}
 
 	/**
-	 * The birth scan as of `tip`, its leaves sorted. A scan that rejects is kept as `failed`, whatever it rejected with,
-	 * `undefined` included, for `birthsFor` to judge; so is a list longer than one tree holds, which no root can name.
-	 */
-	private async scanBirths(tip: AztecTip): Promise<Scan> {
-		this.ctx.step = "births"
-		let scan: BirthScan
-		try {
-			scan = await this.ports.birthLeaves(tip)
-		} catch (thrown) {
-			return { leaves: null, failed: { thrown } }
-		}
-		this.ctx.counts = scan.counts
-		this.watch(scan.counts)
-		if (scan.leaves && scan.leaves.length > MAX_BIRTHS) {
-			const thrown = fixed(new Error(`births: ${scan.leaves.length} leaves, past the ${MAX_BIRTHS} one tree holds`))
-			return { leaves: null, failed: { thrown } }
-		}
-		return { leaves: scan.leaves ? [...scan.leaves].sort(ascending) : null, error: scan.error }
-	}
-
-	/**
 	 * Signs the tick's observation when the signer finds it due. Only a set matched at the selected block itself is an
 	 * observation: a set held from an earlier tick is not, and a stopping bot signs nothing. The birth list is the
-	 * registry's at the tip, so a birth reaches a signature once the registry holds it. A pending judgment does not
-	 * prevent signing a pool change when the registered birth list matches the signer's cached registry, posted, or
-	 * last-built list, or when the registered birth root is zero. With no list for the registry's birth root in hand, it
-	 * signs nothing. Without `scan`, it answers `false`, having done nothing, when only the scan could name the
-	 * registry's births.
+	 * registry's at the tip; with no list for the registry's birth root in hand, it signs nothing.
 	 */
-	private async sign(tip: AztecTip, record: RootRecord, at: ListAt, scan: Scan | null): Promise<boolean> {
+	private async sign(tip: AztecTip, record: RootRecord, at: ListAt): Promise<void> {
 		const signer = this.opts.signer
-		if (!signer || at.earlier || this.stopping()) return true
+		if (!signer || at.earlier || this.stopping()) return
 		this.ctx.step = "sign"
-		const birth = this.registryBirths(record, scan)
-		if (!birth && !scan) return false
+		const birth = this.registryBirths(record)
 		if (!birth) {
 			this.log("record_unsigned", { reason: "births_unheld", birthRoot: record.birthRoot, l1Block: at.e.number })
-			return true
+			return
 		}
 		const o = { aztecTime: tip.time, sequence: record.sequence, e: at.e, pool: at.pool.leaves, poolRoot: at.pool.root, birth }
 		const out = await signer.observe(o, this.elapsedSec())
@@ -608,67 +525,11 @@ export class Poster {
 			const r = out.signed.signed.record
 			this.log("record_signed", { root: r.root, priorRoot: r.priorRoot, l1Block: r.l1Block, signedAt: out.signed.signed.signedAt })
 		} else if (out.skipped !== "not_due") this.log("record_unsigned", { reason: out.skipped, l1Block: at.e.number })
-		return true
 	}
 
-	/**
-	 * The birth list `record` names: empty under a zero root, else one this process holds at the record's root and
-	 * length (the registry's it last held, the one it last posted, the one it last built, or the scan's), else `null`, as
-	 * after a restart with other tokens configured.
-	 */
-	private registryBirths(record: RootRecord, scan: Scan | null): readonly bigint[] | null {
-		if (record.birthRoot === 0n) {
-			this.registryBirth = null
-			return []
-		}
-		const names = (leaves: readonly bigint[], root: () => bigint) =>
-			BigInt(leaves.length) === record.birthSize && root() === record.birthRoot
-		const slot = this.registryBirth
-		// The births it posted, matched alone: another account may have posted another pool over them since.
-		const posted = this.posted
-		const built = this.births
-		let leaves: readonly bigint[] | null = null
-		if (slot && names(slot.leaves, () => slot.root)) leaves = slot.leaves
-		else if (posted && names(posted.lists.birth, () => posted.birthRoot)) leaves = posted.lists.birth
-		// Before the scan's check, which rebuilds the memo.
-		else if (built && names(built.leaves, () => built.root)) leaves = built.leaves
-		else if (scan?.leaves && names(scan.leaves, () => this.birthRoot(scan.leaves ?? []))) leaves = scan.leaves
-		if (leaves) this.registryBirth = { leaves, root: record.birthRoot }
-		return leaves
-	}
-
-	/**
-	 * The birth list to post: the scan's, sorted. A set missing an unjudged birth would drop it from the next root, so
-	 * while a judgment holds the list or the scan fails, only a pool change that may drop a leaf posts, with the record's
-	 * own birth list; otherwise a held scan halts the tick and a failed one throws, at the births step.
-	 */
-	private birthsFor(scan: Scan, record: RootRecord, pool: Pool): bigint[] | TickResult {
-		this.ctx.step = "births"
-		if ("failed" in scan) {
-			const { thrown } = scan.failed
-			// A scan cut short by teardown stays a failure: nothing posts once teardown has begun.
-			const kept = this.stopping() ? null : this.birthsForRemoval(record, pool)
-			if (!kept) throw thrown
-			this.log("births_pending", { error: errorText(thrown), removal: true })
-			return kept
-		}
-		if (scan.leaves) return scan.leaves
-		const pending = scan.error === undefined ? {} : { error: errorText(scan.error) }
-		const kept = this.birthsForRemoval(record, pool)
-		if (!kept) return this.halt("births_pending", pending)
-		this.log("births_pending", { ...pending, removal: true })
-		return kept
-	}
-
-	/**
-	 * The record's own birth list, sorted, when `pool` may drop a leaf of its pool list: a known removal, or any
-	 * change over a pool list this process does not know beside an empty birth list, which a zero root names.
-	 * Else `null`.
-	 */
-	private birthsForRemoval(record: RootRecord, pool: Pool): bigint[] | null {
-		const k = this.known(record)
-		if (k) return this.poolDrops(record, pool) ? [...k.lists.birth] : null
-		return record.poolRoot !== 0n && record.birthRoot === 0n && pool.root !== record.poolRoot ? [] : null
+	/** The birth list `record` names when this process holds it: the empty one, under a zero root; else `null`. */
+	private registryBirths(record: RootRecord): readonly bigint[] | null {
+		return record.birthRoot === 0n ? [] : null
 	}
 
 	/** Whether `pool` drops a leaf from the pool list `record` holds, when this process knows that list. */

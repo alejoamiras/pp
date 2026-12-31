@@ -5,7 +5,7 @@ import { ExecutionPayload, mergeExecutionPayloads } from "@aztec-labs/stdlib/tx"
 import { type Address, erc20Abi, type Hash } from "viem"
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts"
 import { afterAll, beforeAll, expect } from "vitest"
-import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../../../../src/artifacts"
+import { tokenBridgeHubArtifact } from "../../../../src/artifacts"
 import { localCosigner } from "../../../../scripts/local-cosigner"
 import { effectAnchorer } from "../../../../src/chain/tx-effect"
 import { type BridgeClient, clientIo, createBridgeClient } from "../../../../src/client/bridge-client"
@@ -19,7 +19,7 @@ import type { SettleRequestContext } from "../../../../src/client/settle-request
 import type { BridgeSession } from "../../../../src/client/session"
 import { LOCAL_TIMING } from "../../../../src/client/timing"
 import type { BridgeReceipt, ExitStatus, ExitTicket } from "../../../../src/client/types"
-import { outputSeedCapsule, withOneOutputSeed } from "../../../../src/output-seed"
+import { withOneOutputSeed } from "../../../../src/output-seed"
 import { memoryStore } from "../../../../src/test/client-fakes"
 import {
 	type Account,
@@ -35,7 +35,6 @@ import {
 	sender,
 	sessionOf,
 } from "./actors"
-import { poolPath } from "./pool-path"
 import { attached, l1Client } from "./stack"
 
 /** Each status poll waits this long; the heartbeat ticks every 2 s. */
@@ -130,18 +129,6 @@ const ragequitCallsOn = (m: Stack, payee: Address, label: bigint, amounts: reado
 		payee,
 		amounts.map((amount) => ({ label, amount })),
 	)
-
-/**
- * `holder`'s sponsored move of `amount` of its `label` notes to its public balance, from `d`, proven on the path of the
- * bot's latest post. A case file runs alone and every approval is an actor's own call, so no other label is approved
- * between that read and the unshield's inclusion.
- */
-async function unshieldOn(m: Stack, d: Device, holder: Holder, label: bigint, amount: bigint) {
-	const path = await poolPath(m, d, label)
-	const arg = { index: path.index, depth: path.depth, siblings: [...path.siblings] }
-	const call = await callPayload(labelledTokenArtifact, d.token, "unshield", [amount, new Fr(label), arg], [outputSeedCapsule(d.token)])
-	return send(d, holder.address, await sponsored(call))
-}
 
 /** The kit's reads and sends that need only the stack. */
 const reads = (m: Stack) => ({
@@ -283,7 +270,6 @@ export function kitOn(m: Stack, dev: () => Device, timings: Record<string, numbe
 		bridgedFrom,
 		claimed,
 		ragequit,
-		unshield: (holder: Holder, label: bigint, amount: bigint) => unshieldOn(m, dev(), holder, label, amount),
 		until,
 		intoLaterEpoch,
 		balanceOf,

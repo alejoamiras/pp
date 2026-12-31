@@ -1,8 +1,8 @@
 # pp_hash
 
 The pool's circom Poseidon (`hash_1`, `hash_2`), LeanIMT membership in `@zk-kit/lean-imt`'s proof
-format (`LabelPath`, `lean_imt_root`, `assert_lean_imt_member`) and the birth hashes of Aztec-born
-labels (`birth::{birth_label, birth_nullifier, birth_id}`). `@pp/bridge-spec` is the TS mirror;
+format (`LabelPath`, `lean_imt_root`, `assert_lean_imt_member`) and the labelled note's commitment
+(`note::note_commitment`). `@pp/bridge-spec` is the TS mirror;
 keystone checks this crate against its generated vectors, and `src/test.nr` holds the crate's own
 cases. The wire-format README in `packages/bridge-spec` is normative.
 

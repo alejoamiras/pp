@@ -11,7 +11,7 @@ import { busyReasonId, PendingAmount } from "./Pending"
 import { useActionReason } from "./reasons"
 
 /** `send-label`: a send from this label alone, a developer action beside the panel's Send. */
-export type LabelAction = "send-label" | "unshield" | "exit" | "ragequit"
+export type LabelAction = "send-label" | "exit" | "ragequit"
 
 const PUBLIC_EXIT = "Ragequit is public: it shows the label on Aztec and on Ethereum."
 
@@ -20,7 +20,7 @@ function rowHelp(view: LabelView | null, offers: { privateExits: boolean; ragequ
 	const lines = [
 		view && !view.can.send ? view.meaning : "",
 		offers.ragequit ? PUBLIC_EXIT : "",
-		offers.privateExits && view?.can.unshield ? "Withdraw to Ethereum does not show the label." : "",
+		offers.privateExits && view?.can.exit ? "Withdraw to Ethereum does not show the label." : "",
 	]
 	return lines.filter((l) => l !== "").join(" ")
 }
@@ -45,12 +45,11 @@ export function LabelRow({ balance, allow, onAction, onCheckAgain }: Props) {
 	const sharedId = useId()
 	const { state, failure, view } = useLabelState(allow, balance)
 	const send = reasonOf("transferPrivate", view)
-	const unshield = reasonOf("unshield", view)
 	// The withdrawal reads the label's notes for its cap.
 	const notes = refusal("notes")
 	const exit = (notes === null ? undefined : say(notes)) ?? reasonOf("exitPrivate", view)
 	const ragequit = reasonOf("ragequit")
-	const shared = send !== undefined && send === unshield && busyReasonId(send) === undefined
+	const shared = send !== undefined && send === exit && busyReasonId(send) === undefined
 	const sharedWith = (reason: string | undefined) => busyReasonId(reason) ?? (shared && reason === send ? sharedId : undefined)
 	const delta = pendingDelta(tx.activity, aztecAccount, balance)
 	const help = rowHelp(view, { privateExits: offersPrivateExits(source.deployment), ragequit: offersRagequit(source.deployment) })
@@ -77,9 +76,6 @@ export function LabelRow({ balance, allow, onAction, onCheckAgain }: Props) {
 				<ActionButton disabledReason={send} sharedReasonId={sharedWith(send)} onClick={() => onAction("send-label", balance)}>
 					Send from this label
 				</ActionButton>
-				<ActionButton disabledReason={unshield} sharedReasonId={sharedWith(unshield)} onClick={() => onAction("unshield", balance)}>
-					Unshield
-				</ActionButton>
 				<ActionButton disabledReason={exit} sharedReasonId={sharedWith(exit)} onClick={() => onAction("exit", balance)}>
 					Withdraw to Ethereum
 				</ActionButton>
@@ -103,13 +99,12 @@ export function LabelRow({ balance, allow, onAction, onCheckAgain }: Props) {
 	)
 }
 
-/** A label row still being read: its four actions at their widths, wrapping as the real ones do, and two lines of help. */
+/** A label row still being read: its three actions at their widths, wrapping as the real ones do, and two lines of help. */
 export function LabelRowSkeleton() {
 	return (
 		<SkeletonRow>
 			<div className="flex flex-wrap items-start gap-1.5">
 				<Bone box className="h-8 w-28" />
-				<Bone box className="h-8 w-20" />
 				<Bone box className="h-8 w-40" />
 				<Bone box className="h-8 w-56" />
 			</div>

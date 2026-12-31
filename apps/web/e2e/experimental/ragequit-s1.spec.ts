@@ -239,9 +239,8 @@ async function leaveAndCollect(
 ): Promise<void> {
 	const { hub, payee, amount } = o
 	const labelRow = o.row
-	// Armed before the dialog opens, so it covers every step of the ragequit. The page reads its public balance through
-	// the same method, so the hold takes only a call naming the hub; one the page made would park the ragequit, and the
-	// release counts it.
+	// Armed before the dialog opens, so it covers every step of the ragequit. It takes only a call naming the hub: one the
+	// page made would park the ragequit, and the release counts it.
 	await holdNext(frame, simulationMethod(), hub)
 	await labelRow.getByRole("button", { name: "Leave to Ethereum (ragequit)" }).click()
 	const dialog = page.getByTestId("action-dialog")

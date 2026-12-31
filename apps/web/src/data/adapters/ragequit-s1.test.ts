@@ -411,7 +411,6 @@ describe("the page's ragequit through the wallet's seal", () => {
 	// account, or if its uncertain send, another wallet kind's, or any other text reads as nothing sent.
 	test.each([
 		["SPEND_SEND_REFUSED", "web", "nothing sent: SPEND_SEND_REFUSED"],
-		["SPEND_EXIT_UNSUPPORTED", "web", "nothing sent: SPEND_EXIT_UNSUPPORTED"],
 		["SPEND_WALLET_STUCK", "web", "nothing sent: SPEND_WALLET_STUCK"],
 		["SPEND_SEND_UNCERTAIN", "web", "sent"],
 		["wallet: SPEND_SEND_REFUSED", "web", "sent"],

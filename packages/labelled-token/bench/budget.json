@@ -4,14 +4,8 @@
 	"burn_for_exit": 41000,
 	"emit_validity": 25000,
 	"mint_from_bridge": 9000,
-	"open_request": 13000,
 	"pay_label": 78000,
-	"pay_request": 15000,
-	"shield": 70000,
 	"transfer_private": 79000,
 	"transfer_private_labels": 15000,
-	"transfer_private_pair": 145000,
-	"unshield": 52000,
-	"unshield_pair": 97000,
-	"unshield_public_notes": 39000
+	"transfer_private_pair": 145000
 }

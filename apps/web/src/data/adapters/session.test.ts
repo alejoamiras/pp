@@ -497,7 +497,7 @@ describe("the stack session", () => {
 		await wallet.getChainInfo?.()
 		await wallet.getAccounts?.()
 		await wallet.simulateTx?.({ calls: [{ to: FPC, name: "sponsor_unconditionally" }] }, { from: RECIPIENT })
-		await expect(wallet.simulateTx?.({ calls: [{ to: TOKEN, name: "transfer_public" }] }, { from: RECIPIENT })).rejects.toMatchObject({
+		await expect(wallet.simulateTx?.({ calls: [{ to: TOKEN, name: "not_in_the_grant" }] }, { from: RECIPIENT })).rejects.toMatchObject({
 			code: "NOT_GRANTED",
 		})
 		// The session's own registration of the token, then the client's calls.

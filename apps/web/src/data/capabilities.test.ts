@@ -1,54 +1,76 @@
 import { describe, expect, test } from "vitest"
 import type { AztecAddress } from "./stack-types"
-import { offersCollect, offersExits, offersPrivateExits, offersRagequit, requiredScopes, stageManifest } from "./capabilities"
+import { offersCollect, offersPrivateExits, offersRagequit, pageOffers, requiredScopes, stageManifest } from "./capabilities"
 import { CHECKED_HUB } from "./adapters/checked-hub"
+import type { Stage } from "./ports"
 
 const at = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as AztecAddress
 const T = { hub: at(0xa1), token: at(0xb2), sponsoredFpc: at(0xc3) }
 const fn = (contract: AztecAddress, f: string) => ({ contract, function: f })
 const sponsor = fn(T.sponsoredFpc, "sponsor_unconditionally")
 const views = [fn(T.token, "private_balances_by_label"), fn(T.token, "private_notes_by_label")]
-/** From 2c on, the token's public notes: a shield's or a paid request's, apart from the private balances. */
-const publicNoteViews = [...views, fn(T.token, "public_note_balances_by_label"), fn(T.token, "public_notes_by_label")]
 
-const events = { type: "data", privateEvents: { contracts: [T.token] } }
-
-const manifest = (simulated: object[], sent: object[], data: object[] = [events], utilities: object[] = publicNoteViews) => ({
+/** The request of a build that sends `sends`, each dry-run and sent with the sponsor. */
+const manifest = (sends: object[]) => ({
 	version: "1.0",
 	metadata: { name: "pp", version: "0.1.0" },
 	capabilities: [
 		{ type: "accounts", canGet: true, canCreateAuthWit: false },
 		{ type: "contracts", contracts: [T.hub, T.token], canRegister: true, canGetMetadata: true },
-		{ type: "simulation", transactions: { scope: [...simulated, sponsor] }, utilities: { scope: utilities } },
-		{ type: "transaction", scope: [...sent, sponsor] },
-		...data,
+		{ type: "simulation", transactions: { scope: [...sends, sponsor] }, utilities: { scope: views } },
+		{ type: "transaction", scope: [...sends, sponsor] },
 	],
 })
 
 const A = [fn(T.hub, "claim_from_pool"), fn(T.hub, "ragequit")]
-const B = [
-	fn(T.token, "transfer_private"),
-	fn(T.token, "transfer_private_labels"),
-	fn(T.token, "transfer_private_pair"),
-	fn(T.token, "unshield"),
-	fn(T.token, "unshield_pair"),
-]
-const C = [fn(T.token, "shield"), fn(T.token, "open_request"), fn(T.token, "pay_request"), fn(T.token, "unshield_public_notes")]
-const D = [fn(T.hub, "exit_public")]
+const B = [fn(T.token, "transfer_private"), fn(T.token, "transfer_private_labels"), fn(T.token, "transfer_private_pair")]
 const E = [fn(T.hub, "exit_private"), fn(T.hub, "exit_private_pair")]
-const PUBLIC = fn(T.token, "balance_of_public")
+
+const STAGES: readonly Stage[] = ["2a", "2b", "2e"]
+const BUILDS = [
+	{},
+	{ claimS1: true },
+	{ checkedHub: CHECKED_HUB },
+	{ checkedHub: CHECKED_HUB, claimS1: true },
+	{ noExitCosigner: true as const },
+	{ checkedHub: CHECKED_HUB, claimS1: true, noExitCosigner: true as const },
+]
 
 describe("the stage manifests", () => {
 	test.each([
-		["2a", manifest(A, A, [], views)],
-		["2b", manifest([...A, PUBLIC, ...B], [...A, ...B], [], views)],
-		["2c", manifest([...A, PUBLIC, ...B, ...C], [...A, ...B, ...C])],
-		["2d", manifest([...A, PUBLIC, ...B, ...C, ...D], [...A, ...B, ...C, ...D])],
-		["2e", manifest([...A, PUBLIC, ...B, ...C, ...D, ...E], [...A, ...B, ...C, ...D, ...E])],
+		["2a", manifest(A)],
+		["2b", manifest([...A, ...B])],
+		["2e", manifest([...A, ...B, ...E])],
 	] as const)("stage %s equals its literal and names no wildcard", (stage, literal) => {
 		const m = stageManifest(stage, T)
 		expect(m).toEqual(literal)
 		expect(JSON.stringify(m)).not.toContain("*")
+	})
+
+	// Fails if any stage of any build asks the wallet for a function or a capability beyond the private side's reads,
+	// sends and exits, or if its page names an offer beyond Send, the private withdrawals and the ragequit.
+	test("no stage of any build asks for or offers anything beyond the private side", () => {
+		const kept = new Set([...views, ...A, ...B, ...E, sponsor, fn(T.token, "emit_validity")].map((s) => s.function))
+		for (const stage of STAGES)
+			for (const build of BUILDS) {
+				const { capabilities } = stageManifest(stage, { ...T, ...build })
+				const scoped = capabilities.flatMap((c) =>
+					c.type === "simulation"
+						? [...(c.transactions?.scope ?? []), ...c.utilities.scope]
+						: c.type === "transaction"
+							? c.scope
+							: [],
+				)
+				expect(
+					scoped.filter((s) => !kept.has(s.function)),
+					stage,
+				).toEqual([])
+				expect(
+					capabilities.map((c) => c.type).filter((t) => t !== "transaction"),
+					stage,
+				).toEqual(["accounts", "contracts", "simulation"])
+				expect(Object.keys(pageOffers(build))).toEqual(["privateExits", "ragequit", "send"])
+			}
 	})
 })
 
@@ -67,11 +89,12 @@ describe("claims that publish an S1", () => {
 			const plain = stageManifest(stage, T)
 			const sealing = stageManifest(stage, s1)
 			const [, , sim, sent] = plain.capabilities
-			if (sim?.type !== "simulation" || sent?.type !== "transaction") throw new Error("a sending build's request lists both")
+			const dryRun = sim?.type === "simulation" ? sim.transactions?.scope : undefined
+			if (dryRun === undefined || sent?.type !== "transaction") throw new Error("a sending build's request lists both")
 			expect(sealing.capabilities).toEqual(
 				plain.capabilities.map((c) =>
 					c === sim
-						? { ...sim, transactions: { scope: [...A.slice(0, 1), emit, ...sim.transactions.scope.slice(1)] } }
+						? { ...sim, transactions: { scope: [...A.slice(0, 1), emit, ...dryRun.slice(1)] } }
 						: c === sent
 							? { ...sent, scope: [...A.slice(0, 1), emit, ...sent.scope.slice(1)] }
 							: c,
@@ -89,46 +112,40 @@ describe("a deployment whose hub is checked", () => {
 		const emit = fn(T.token, "emit_validity")
 		const checked = stageManifest("2e", { ...T, claimS1: true, checkedHub: CHECKED_HUB })
 		const kept = [A[0], emit, fn(T.hub, "ragequit")]
-		const payable = [B[0], B[1], ...C.filter((s) => s.function !== "open_request"), ...E]
-		expect(checked).toEqual(manifest([...kept, PUBLIC, ...payable], [...kept, ...payable]))
+		expect(checked).toEqual(manifest([...kept, B[0], B[1], ...E]))
 	})
 })
 
 describe("a build that bundles no exit co-signer", () => {
-	// Fails if such a build asks for any send, the sponsor that rides in each included, or a transaction capability,
-	// whose empty scope a wallet could read as it likes; or if it drops a read.
+	// Fails if such a build asks for any send, the sponsor that rides in each included, a transaction capability or a
+	// simulation of transactions, whose empty scope a wallet could read as it likes; or if it drops a read.
 	test.each([
 		["with an unchecked hub", {}],
 		["with a checked hub", { claimS1: true, checkedHub: CHECKED_HUB }],
 	])("asks for its reads alone, %s: no send, no sponsor and no transaction capability", (_, build) => {
-		const [accounts, contracts] = manifest([], []).capabilities
+		const [accounts, contracts] = manifest([]).capabilities
 		expect(stageManifest("2e", { ...T, ...build, noExitCosigner: true })).toEqual({
-			...manifest([], []),
-			capabilities: [
-				accounts,
-				contracts,
-				{ type: "simulation", transactions: { scope: [PUBLIC] }, utilities: { scope: publicNoteViews } },
-				events,
-			],
+			...manifest([]),
+			capabilities: [accounts, contracts, { type: "simulation", utilities: { scope: views } }],
 		})
 	})
 })
 
 describe("what a build offers", () => {
-	// Fails if a checked hub's refusal of the public withdrawal takes the ragequit, Collect, or where the wallet seals it
-	// the private withdrawal with it; if a checked hub lets a private withdrawal out where nothing seals it; or if a build
-	// without an exit co-signer offers any of them.
+	// Fails if a checked hub takes the ragequit or Collect away, or the private withdrawal where the wallet seals it; if a
+	// checked hub lets a private withdrawal out where nothing seals it; or if a build without an exit co-signer offers any
+	// of them.
 	test.each([
-		{ build: "an exit co-signer", t: {}, offers: [true, true, true, true] },
-		{ build: "no exit co-signer", t: { noExitCosigner: true as const }, offers: [false, false, false, false] },
-		{ build: "a checked hub", t: { checkedHub: CHECKED_HUB }, offers: [false, false, true, true] },
-		{ build: "a checked hub and sealed claims", t: { checkedHub: CHECKED_HUB, claimS1: true }, offers: [false, true, true, true] },
+		{ build: "an exit co-signer", t: {}, offers: [true, true, true] },
+		{ build: "no exit co-signer", t: { noExitCosigner: true as const }, offers: [false, false, false] },
+		{ build: "a checked hub", t: { checkedHub: CHECKED_HUB }, offers: [false, true, true] },
+		{ build: "a checked hub and sealed claims", t: { checkedHub: CHECKED_HUB, claimS1: true }, offers: [true, true, true] },
 		{
 			build: "a checked hub and no exit co-signer",
 			t: { checkedHub: CHECKED_HUB, noExitCosigner: true as const },
-			offers: [false, false, false, false],
+			offers: [false, false, false],
 		},
-	])("a build with $build offers the public and private withdrawals, the ragequit and Collect: $offers", ({ t, offers }) => {
-		expect([offersExits(t), offersPrivateExits(t), offersRagequit(t), offersCollect(t)]).toEqual(offers)
+	])("a build with $build offers the private withdrawals, the ragequit and Collect: $offers", ({ t, offers }) => {
+		expect([offersPrivateExits(t), offersRagequit(t), offersCollect(t)]).toEqual(offers)
 	})
 })

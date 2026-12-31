@@ -2,10 +2,11 @@
  * The send-time check of a policy generation. A payload that calls the hub's `ragequit`, or a screened spend's call
  * (the token's `transfer_private` or `transfer_private_labels`, the hub's `exit_private` or `exit_private_pair`), is
  * sent only when it is the payload a kept spend of that kind was built as, plus the S1 the enclave signed for that
- * spend's request, and only when its proof spends that request's notes. The hub's public exit is refused, and so is
- * every other token call that spends a private note, at the payload's top level or as an unshield's public step. Every send holds the wallet's one send slot (`SendSlot`) from its entry until
- * its node transport call settles: stage (a) checks the payload at the entry, stage (b) the proven transaction before
- * it reaches the node, against the slot's holder alone.
+ * spend's request, and only when its proof spends that request's notes. Every other token call at the payload's top
+ * level is refused, and so is a hub or token public call the proven transaction enqueues that does not decode. Every
+ * send holds the wallet's one send slot (`SendSlot`) from its entry until its node transport call settles: stage (a)
+ * checks the payload at the entry, stage (b) the proven transaction before it reaches the node, against the slot's
+ * holder alone.
  *
  * Stated limits: a hub or token call made from another contract's code is checked only as stage (b) reads the proven
  * transaction, through the public calls it enqueues to the hub and the token and its private logs under the token's
@@ -35,7 +36,7 @@ import { type ValidityV1, validityDigestV1 } from "@pp/bridge-spec/aztec/validit
 import type { ValidityRequestV1 } from "@pp/tee-policy/policy-signer"
 import { type OneS1, oneS1 } from "@pp/tee-policy/s1"
 import type { Address, Hex, PublicClient } from "viem"
-import { ENQUEUED_EXITS, ENQUEUED_UNSHIELDS, hubPublicCall, payloadScope, tokenPublicCall } from "./hub-calls"
+import { hubPublicCall, payloadScope, tokenPublicCall } from "./hub-calls"
 import { type KeptSpend, type KeptSpends, type Recipient, sameRecipient } from "./seal-spend"
 import { type Holder, type ProtectedSend, SendRefusal, SendSlot } from "./send-slot"
 
@@ -147,7 +148,7 @@ export class SpendSends {
 	/**
 	 * `send()`, run while this invocation holds the slot, once its payload passed stage (a). The slot is freed when its
 	 * node transport call settles, or when this call settles if it is still the holder; an entry it found is dropped.
-	 * @throws Error `SPEND_SEND_REFUSED`, `SPEND_EXIT_UNSUPPORTED` or `SPEND_WALLET_STUCK` for a refusal; for any other
+	 * @throws Error `SPEND_SEND_REFUSED` or `SPEND_WALLET_STUCK` for a refusal; for any other
 	 *   failure of a protected send, `SPEND_SEND_REFUSED` before the node was called and `SPEND_SEND_UNCERTAIN` after;
 	 *   an ordinary send's own error otherwise, as `wallet: <message>` when its message is exactly one of those
 	 */
@@ -157,7 +158,6 @@ export class SpendSends {
 			const holder = await this.slot.acquire()
 			inv.holder = holder
 			const scope = await payloadScope(payload, this.s.hub, this.s.token)
-			if (scope === "exit") refuse("SPEND_EXIT_UNSUPPORTED")
 			if (scope === "refused") refuse()
 			if (scope === "ragequit" || scope === "screened") inv.kind = scope
 			if (inv.kind) await this.#stageA(payload, opts, inv, holder)
@@ -232,21 +232,16 @@ export class SpendSends {
 	}
 
 	/**
-	 * The name of each hub and token call `tx` enqueues; a refusal for one that does not decode, an exit this wallet does
-	 * not send, or an unshield's public step.
+	 * The name of each hub and token call `tx` enqueues; a refusal for one that does not decode.
 	 */
 	async #enqueuedCalls(tx: Tx): Promise<Enqueued[]> {
 		const names: Enqueued[] = []
 		for (const call of tx.getPublicCallRequestsWithCalldata()) {
 			const at = call.request.contractAddress
 			if (at.equals(this.s.hub)) {
-				const name = (await hubPublicCall(call)) ?? refuse()
-				if (ENQUEUED_EXITS.includes(name)) refuse("SPEND_EXIT_UNSUPPORTED")
-				names.push(`hub:${name}`)
+				names.push(`hub:${(await hubPublicCall(call)) ?? refuse()}`)
 			} else if (at.equals(this.s.token)) {
-				const name = (await tokenPublicCall(call)) ?? refuse()
-				if (ENQUEUED_UNSHIELDS.includes(name)) refuse()
-				names.push(`token:${name}`)
+				names.push(`token:${(await tokenPublicCall(call)) ?? refuse()}`)
 			}
 		}
 		return names

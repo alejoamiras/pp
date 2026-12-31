@@ -108,7 +108,7 @@ describe("the nullifier rule", () => {
 		expect(fitsOneTx(shape)).toBe(fits)
 	})
 
-	test("only the entrypoint's calls bind a transaction of exits or unshields: its widest, every label 8 notes with change, stays in budget", () => {
+	test("only the entrypoint's calls bind a transaction of exits: its widest, every label 8 notes with change, stays in budget", () => {
 		// Each label's notes and two more, in the account's first transaction: room to spare, as change spends no nullifier.
 		const widest = MAX_EXIT_LABELS_PER_TX * (MAX_NOTES_PER_BURN + 2) + 1 + ACCOUNT_INIT_NULLIFIERS
 		expect(widest).toBeLessThanOrEqual(TX_NULLIFIER_BUDGET)

@@ -64,9 +64,8 @@ describe("root entry import guard", () => {
 		expect([...graph.bare].filter((m) => m.startsWith("@aztec-labs/") || m === NON_LITERAL)).toEqual([])
 	})
 
-	it("reaches the claim-secret mirror only through a deferred import(), and never the birth or note-commitment module", () => {
+	it("reaches the claim-secret mirror only through a deferred import(), and never the note-commitment module", () => {
 		expect(graph.files.has(resolve(src, "claim-secret.ts"))).toBe(false)
-		expect(graph.files.has(resolve(src, "birth.ts"))).toBe(false)
 		expect(graph.files.has(resolve(src, "note-commitment.ts"))).toBe(false)
 		expect([...graph.lazy].sort()).toEqual(["./claim-secret", "@aztec-labs/foundation/curves/bn254"])
 	})

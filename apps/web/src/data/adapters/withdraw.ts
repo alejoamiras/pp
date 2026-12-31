@@ -23,9 +23,9 @@ import type { AztecAddress, LabelPath } from "../stack-types"
 import { type AztecDeps, boundTo, sendThroughWallet, sponsoredBatch } from "./aztec"
 import { checkedSend, labelPart, pathArg, type TokenSendDeps } from "./token-sends"
 
-export interface WithdrawDeps extends Omit<TokenSendDeps, "registry" | "publicNotes"> {
-	/** Builds `exit_public` and `exit_private` with bridge-core's refusals; nothing on it writes. */
-	client: Pick<BridgeClient, "exitPublicPayload" | "exitPrivatePayload">
+export interface WithdrawDeps extends TokenSendDeps {
+	/** Builds `exit_private` with bridge-core's refusals; nothing on it writes. */
+	client: Pick<BridgeClient, "exitPrivatePayload">
 }
 
 const SPONSOR = "sponsor_unconditionally"
@@ -81,7 +81,7 @@ async function expectPayload(p: ExecutionPayload, fpc: AztecAddress, calls: read
 	for (const [i, call] of calls.entries()) await expectCall(p.calls[i + 1], call)
 }
 
-type HubExit = "exit_public" | "exit_private" | "exit_private_pair"
+type HubExit = "exit_private" | "exit_private_pair"
 type ExitPart = { amount: bigint; label: bigint; path: LabelPath }
 
 /** The hub's exit calls on `deployment`'s token, as `expectCall` compares them. */
@@ -147,11 +147,11 @@ async function exitBatchPayload(
 	return payload
 }
 
-export function stackWithdraw(d: WithdrawDeps): Pick<AztecPort, "exitPublic" | "exitPrivate" | "exitPrivateBatch"> {
-	const { hubCall, exitCall } = hubCalls(d.aztec.deployment)
+export function stackWithdraw(d: WithdrawDeps): Pick<AztecPort, "exitPrivate" | "exitPrivateBatch"> {
+	const { exitCall } = hubCalls(d.aztec.deployment)
 	const send = (
 		aztec: AztecDeps,
-		action: "exitPublic" | "exitPrivate",
+		action: "exitPrivate",
 		from: AztecAddress,
 		payload: ExecutionPayload,
 		on: AztecSendHooks & { unmoved?(): Promise<void> },
@@ -166,14 +166,6 @@ export function stackWithdraw(d: WithdrawDeps): Pick<AztecPort, "exitPublic" | "
 			sent: () => on.sent?.(),
 		})
 	return {
-		async exitPublic(from, a, on) {
-			const { payee, amount } = a
-			const payload = await d.client.exitPublicPayload({ payee, amount })
-			await expectPayload(payload, d.sponsoredFpc, [hubCall("exit_public", [EthAddress.fromString(payee), amount])])
-			// A balance spent since the form fails the wallet's simulation past the handoff, which holds the account.
-			if ((await d.publicBalance(from)) < amount) throw new BridgeFailure("OVER_PUBLIC_BALANCE")
-			return send(d.aztec, "exitPublic", from, payload, on)
-		},
 		async exitPrivate(from, a, on) {
 			const { payee, amount, label } = a
 			return checkedSend(d.allowList, [label], on, async ([path], hooks) => {

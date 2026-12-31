@@ -445,12 +445,12 @@ async function tokenAs(d: AztecDeps, owner: AztecAddress): Promise<Contract> {
 export const noteValues = (values: readonly unknown[]): bigint[] => values.map(parseU128).filter((v): v is bigint => v !== null && v > 0n)
 
 /** The token's views the page reads. */
-export type AztecViews = Pick<AztecPort, "balancesByLabel" | "notesByLabel" | "publicNotesByLabel" | "publicNoteValues" | "publicBalance">
+export type AztecViews = Pick<AztecPort, "balancesByLabel" | "notesByLabel">
 
 /** The token's views over the live connection. */
 export function stackAztec(d: AztecDeps): AztecViews {
 	/** `view`'s `(label, balance)` rows for `owner`, read to `read`'s bound. */
-	const labels = async (owner: AztecAddress, view: "private_balances_by_label" | "public_note_balances_by_label", read?: PagesRead) => {
+	const labels = async (owner: AztecAddress, view: "private_balances_by_label", read?: PagesRead) => {
 		const token = await tokenAs(d, owner)
 		const from = sdk(owner)
 		const page = async (start: number) => entries(await token.methods[view](from, start).simulate({ from }))
@@ -458,7 +458,7 @@ export function stackAztec(d: AztecDeps): AztecViews {
 		return { rows: items.map((r) => parseBalanceRow(fields(r))).filter((b): b is LabelBalance => b !== null), complete }
 	}
 	/** `view`'s values of `owner`'s `label` notes. */
-	const values = async (owner: AztecAddress, label: bigint, view: "private_notes_by_label" | "public_notes_by_label") => {
+	const values = async (owner: AztecAddress, label: bigint, view: "private_notes_by_label") => {
 		const token = await tokenAs(d, owner)
 		const from = sdk(owner)
 		const page = async (start: number) => entries(await token.methods[view](from, label, start).simulate({ from }))
@@ -468,14 +468,5 @@ export function stackAztec(d: AztecDeps): AztecViews {
 	return {
 		balancesByLabel: (owner, read) => labels(owner, "private_balances_by_label", read),
 		notesByLabel: (owner, label) => values(owner, label, "private_notes_by_label"),
-		publicNotesByLabel: (owner, read) => labels(owner, "public_note_balances_by_label", read),
-		publicNoteValues: (owner, label) => values(owner, label, "public_notes_by_label"),
-		async publicBalance(owner) {
-			const token = await tokenAs(d, owner)
-			const from = sdk(owner)
-			const balance = parseU128(resultOf(await token.methods.balance_of_public(from).simulate({ from })))
-			if (balance === null) throw new BridgeFailure("RPC_INCONSISTENT")
-			return balance
-		},
 	}
 }

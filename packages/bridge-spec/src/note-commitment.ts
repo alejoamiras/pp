@@ -1,8 +1,6 @@
 /**
- * The commitment a labelled note carries, mirrored by Noir `pp_hash::birth::note_commitment`. A request's
- * `RequestOpened` event holds the commitment with its owner-side opening (label, randomness), so recomputing
- * it for an address shows whether the request's note belongs to that address. Importing this module starts
- * nothing; Barretenberg starts on the first call.
+ * The commitment a labelled note carries, mirrored by Noir `pp_hash::note::note_commitment`. Importing this
+ * module starts nothing; Barretenberg starts on the first call.
  */
 import { poseidon2HashWithSeparator } from "@aztec-labs/foundation/crypto/poseidon"
 import { Fr } from "@aztec-labs/foundation/curves/bn254"

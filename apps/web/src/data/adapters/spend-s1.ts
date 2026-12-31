@@ -116,7 +116,7 @@ export function sealCallFailure(err: unknown): BridgeFailure {
 }
 
 /** The wallet's send refusals that sent nothing. `SPEND_SEND_UNCERTAIN` may follow a broadcast, so it is not one. */
-const REFUSED_SENDS: ReadonlySet<string> = new Set<SpendCode>(["SPEND_SEND_REFUSED", "SPEND_EXIT_UNSUPPORTED", "SPEND_WALLET_STUCK"])
+const REFUSED_SENDS: ReadonlySet<string> = new Set<SpendCode>(["SPEND_SEND_REFUSED", "SPEND_WALLET_STUCK"])
 
 /**
  * `sendThroughWallet`'s `unsent` for a spend the wallet sealed: the failure a send refusal of the kit's test wallet (wallet-sdk 6.0.0's

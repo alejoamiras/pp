@@ -77,8 +77,7 @@ const aspWindowSec = z
 	.min(1)
 	.max(2 ** 32 - 1)
 
-/** `shield`, the canary's shield in base units, defaults to 1 and must not exceed `bridge`. */
-const amountsSchema = z.object({ debit: decimal, note: decimal, bridge: decimal, shield: decimal.optional() }).strict()
+const amountsSchema = z.object({ debit: decimal, note: decimal, bridge: decimal }).strict()
 
 const expectedSchema = z
 	.object({
@@ -96,7 +95,6 @@ const expectedSchema = z
 		/** The owner's hand-test accounts, which no canary step signs with. */
 		demoOwner: evmAddress.optional(),
 		demoSender: evmAddress.optional(),
-		/** Zero keeps shields paused. */
 		birthIntake: aztecAddress,
 		/**
 		 * The ASP key, by address, and the window the generation's registry is deployed with. Both are set under the

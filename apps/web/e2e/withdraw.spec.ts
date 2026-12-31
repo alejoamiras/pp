@@ -28,7 +28,7 @@ import {
 test.use({ family: "withdraw", cells: 1, spares: 0 })
 test.skip(({ run }) => run.mode !== "stack", "the sandbox build withdraws in the fixture world, which the unit suite covers")
 
-/** The bridge's, the claim's and the collect's waits are the ragequit spec's; the label's check is the unshield spec's. */
+/** The bridge's, the claim's and the collect's waits are the ragequit spec's. */
 const WAIT = { claimable: 60_000, claimed: 90_000, active: 30_000, sent: 60_000, read: 30_000, ready: 180_000, settled: 30_000 }
 const step = stepLog("withdraw-spec")
 

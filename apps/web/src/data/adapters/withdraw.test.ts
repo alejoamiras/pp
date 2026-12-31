@@ -61,9 +61,9 @@ type Exit = {
 const changed = (c: FunctionCall, patch: Partial<FunctionCall>): FunctionCall =>
 	Object.assign(Object.create(Object.getPrototypeOf(c)), c, patch)
 
-/** The output seeds bridge-core adds to `fn` on `token`'s behalf, or as `w` gets them wrong. */
-function exitSeeds(fn: "exit_public" | "exit_private", token: AztecAddress, w: Exit) {
-	if (fn === "exit_public" || w.seed === "none") return []
+/** The output seeds bridge-core adds to `exit_private` on `token`'s behalf, or as `w` gets them wrong. */
+function exitSeeds(token: AztecAddress, w: Exit) {
+	if (w.seed === "none") return []
 	const seed = () => outputSeedCapsule(sdk(w.seed === "hub" ? HUB : token))
 	const made = (slot: Fr, data: Fr[], scope?: SdkAddress) => [new Capsule(sdk(token), slot, data, scope)]
 	if (w.seed === "slot") return made(OUTPUT_SEED_SLOT.add(Fr.ONE), [Fr.random()])
@@ -73,10 +73,9 @@ function exitSeeds(fn: "exit_public" | "exit_private", token: AztecAddress, w: E
 	return w.seed === "twice" ? [seed(), seed()] : [seed()]
 }
 
-/** The hub's exit `fn` as bridge-core builds it, its seed included, with any field a test wants wrong. */
+/** The hub's `exit_private` as bridge-core builds it, its seed included, with any field a test wants wrong. */
 async function hubExit(
 	wallet: Wallet,
-	fn: "exit_public" | "exit_private",
 	a: { payee: Address; amount: bigint; label?: bigint; path?: LabelPath },
 	w: Exit,
 ): Promise<ExecutionPayload> {
@@ -84,9 +83,8 @@ async function hubExit(
 	const fee = { paymentMethod: new SponsoredFeePaymentMethod(sdk(w.fpc ?? FPC)) }
 	const args: unknown[] = [sdk(w.token ?? TOKEN), EthAddress.fromString(w.payee ?? a.payee), w.amount ?? a.amount]
 	const path = w.path ?? a.path
-	if (fn === "exit_private" && path)
-		args.push(new Fr(w.label ?? a.label ?? 0n), { index: path.index, depth: path.depth, siblings: [...path.siblings] })
-	const p = await hub.methods[fn](...args).request({ fee, capsules: exitSeeds(fn, w.token ?? TOKEN, w) })
+	if (path) args.push(new Fr(w.label ?? a.label ?? 0n), { index: path.index, depth: path.depth, siblings: [...path.siblings] })
+	const p = await hub.methods.exit_private(...args).request({ fee, capsules: exitSeeds(w.token ?? TOKEN, w) })
 	const [sponsor, exit] = p.calls as [FunctionCall, FunctionCall]
 	const calls = [changed(sponsor, w.sponsor ?? {}), changed(exit, w.exit ?? {}), ...(w.extra ? [exit] : [])]
 	const one = (add: boolean | undefined, xs: unknown[]) => [...xs, ...(add ? [{}] : [])] as never[]
@@ -135,15 +133,13 @@ function rig(check: LabelCheck = ACTIVE, wrong?: Exit) {
 	}
 	const listed = caughtUp(allowList)
 	const client = {
-		exitPublicPayload: vi.fn((a: { payee: Address; amount: bigint }) => hubExit(live.wallet, "exit_public", a, wrong ?? {})),
 		exitPrivatePayload: vi.fn((a: { payee: Address; amount: bigint; label: bigint; path: LabelPath }) =>
-			hubExit(live.wallet, "exit_private", a, wrong ?? {}),
+			hubExit(live.wallet, a, wrong ?? {}),
 		),
 	}
 	const notes = vi.fn(async (_owner: AztecAddress, _label: bigint) => [5n])
-	const publicBalance = vi.fn(async (_owner: AztecAddress) => 5n)
-	const port = stackWithdraw({ aztec, allowList: listed, sponsoredFpc: FPC, client, notes, publicBalance })
-	return { wallet, allowList, client, notes, publicBalance, port }
+	const port = stackWithdraw({ aztec, allowList: listed, sponsoredFpc: FPC, client, notes })
+	return { wallet, allowList, client, notes, port }
 }
 
 const on = (handoff = vi.fn()): IntentHooks & { handoff: ReturnType<typeof vi.fn> } => ({ epoch: 3, handoff, live: () => true })
@@ -171,9 +167,6 @@ describe("withdrawals to Ethereum", () => {
 			["a witness no call takes", { witness: true }],
 			["a capsule no call takes", { capsule: true }],
 			["hashed arguments no call takes", { hashedArgs: true }],
-		]
-		// Only the private exit carries a label, a path and an output seed.
-		const labelled: [string, Exit][] = [
 			["another label", { label: 78n }],
 			["a path with another sibling", { path: { ...ACTIVE.path, siblings: [8n, ...ACTIVE.path.siblings.slice(1)] } }],
 			["the output seed made for the hub", { seed: "hub" }],
@@ -187,15 +180,14 @@ describe("withdrawals to Ethereum", () => {
 		// The batch at its widest, every part wrong: an extra input is refused though the batch would drop it, and an extra
 		// call before the batch would pass the entrypoint's limit.
 		const four = [77n, 78n, 79n, 80n].map((label) => ({ label, amount: 5n }))
-		for (const [what, wrong] of [...wrongs, ...labelled])
-			for (const send of ["exitPublic", "exitPrivate", "exitPrivateBatch"] as const) {
-				if (labelled.some(([, w]) => w === wrong) && send === "exitPublic") continue
+		for (const [what, wrong] of wrongs)
+			for (const send of ["exitPrivate", "exitPrivateBatch"] as const) {
 				const r = rig(ACTIVE, wrong)
 				const hooks = on()
 				const sent =
 					send === "exitPrivateBatch"
 						? r.port.exitPrivateBatch(ME, { payee: PAYEE, sends: four }, hooks)
-						: r.port[send](ME, confirmed, hooks)
+						: r.port.exitPrivate(ME, confirmed, hooks)
 				await expect(sent, `${send}: ${what}`).rejects.toMatchObject({ code: "SPEND_MISMATCH" })
 				expect(hooks.handoff, `${send}: ${what}`).not.toHaveBeenCalled()
 				expect(r.wallet.sendTx, `${send}: ${what}`).not.toHaveBeenCalled()
@@ -345,20 +337,5 @@ describe("withdrawals to Ethereum", () => {
 		const sends = labels.map((label) => ({ label, amount: 1n }))
 		await expect(r.port.exitPrivateBatch(ME, { payee: PAYEE, sends }, on())).rejects.toBeInstanceOf(RangeError)
 		expect([r.allowList.current, r.notes, r.client.exitPrivatePayload].map((f) => f.mock.calls.length)).toEqual([0, 0, 0])
-	})
-
-	test("the public row's withdraw is exit_public alone, paid by the SponsoredFPC, and refuses a public balance spent since the form", async () => {
-		const r = rig()
-		await r.port.exitPublic(ME, { payee: PAYEE, amount: 5n }, on())
-		expect(sentPayload(r).calls.map((c) => c.name)).toEqual(["sponsor_unconditionally", "exit_public"])
-		expect(sentPayload(r).capsules, "a public exit writes no protected output").toEqual([])
-		expect(r.allowList.check).not.toHaveBeenCalled()
-		const spent = rig()
-		spent.publicBalance.mockResolvedValue(4n)
-		const hooks = on()
-		await expect(spent.port.exitPublic(ME, { payee: PAYEE, amount: 5n }, hooks)).rejects.toMatchObject({ code: "OVER_PUBLIC_BALANCE" })
-		expect(spent.publicBalance).toHaveBeenCalledWith(ME)
-		expect(hooks.handoff).not.toHaveBeenCalled()
-		expect(spent.wallet.sendTx).not.toHaveBeenCalled()
 	})
 })

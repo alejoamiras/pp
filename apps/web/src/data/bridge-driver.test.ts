@@ -558,9 +558,9 @@ describe("each refusal sends nothing", () => {
 	test("a claim the page's other Aztec sends hold is refused with their reason and sends nothing", async () => {
 		const h = harness()
 		h.atClaimable()
-		h.claimWaits("WAIT_FINALITY")
+		h.claimWaits("TX_DROPPED")
 		await h.claim()
-		expect(h.events.at(-1)).toEqual({ type: "refused", code: "WAIT_FINALITY" })
+		expect(h.events.at(-1)).toEqual({ type: "refused", code: "TX_DROPPED" })
 		expect(h.session.claim).not.toHaveBeenCalled()
 		expect(h.lock.holder()).toBeNull()
 	})

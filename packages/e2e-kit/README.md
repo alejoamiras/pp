@@ -111,16 +111,13 @@ On a generation whose manifest names a policy signer (`policy`), every `sendTx` 
 only as the payload a kept `sealSpendRequest` entry was built as, with the S1 signed for it, and only when
 its proof spends that request's notes and enqueues exactly its kind's hub and token calls (a ragequit its
 ticket, an exit its ticket and the token's checked burn, a transfer none); the entry must still be live and
-sealed to the latest enclave key when the transaction goes to the node. `exit_public` is refused, and so is
-every other token call that spends a private note: the token's top-level calls are an explicit list
-(`test-wallet/hub-calls.ts`), and an unshield's public step is refused in the proof. Not covered: a hub or
-token call made from another contract's code. For it the check reads only the proven transaction: the
-public calls it enqueues to the hub and the token, and its private logs under the token's tag. It is
-refused for such a public call it cannot decode, the public exit, an unshield's public step, or a
+sealed to the latest enclave key when the transaction goes to the node. Every other token call at the
+payload's top level is refused but `emit_validity`: the token's top-level calls are an explicit list
+(`test-wallet/hub-calls.ts`). Not covered: a hub or token call made from another contract's code. For it
+the check reads only the proven transaction: the public calls it enqueues to the hub and the token, and
+its private logs under the token's tag. It is refused for such a public call it cannot decode, or a
 ragequit's or an exit's public call or logs that may publish a spend's S1, unless they are the send's own.
-A call made from another contract's public code shows in neither: such code can burn a public balance the
-contract holds through `exit_public`, with no S1, including one the holder moved to it with `transfer_public`.
-A private transfer made from another contract's private code is sent when no such log is published
+A call made from another contract's public code shows in neither. A private transfer made from another contract's private code is sent when no such log is published
 alongside. A refused send fails with one of `SPEND_SEND_MESSAGES` (`@pp/bridge-core/wallet-schema`) and
 nothing else.
 
@@ -171,20 +168,16 @@ own windows. `real-wallet/run.ts` gives the run a fresh state directory (a `mkdt
 `PP_E2E_STATE_DIR`, else of `.e2e-state/`), runs `agent.sh` on the local stack (`PP_E2E_MODE=stack`,
 so `bun run demo:prepare` first) with `PP_E2E_WALLET=real`, then fails if a listener, a port row, a
 browser process or the `real-wallet/` directory of the run survives. Playwright's output ends with
-`real-wallet: 8/8 passed as expected`, or `real-wallet: N passed, expected 8` when the count differs,
-which `bun run nightly real-wallet` (the suite in `scripts/nightly.ts`) requires at 8/8: boot, connects,
-claims, ragequits, withdraws, pays the other
-account, shields into a public note that no Send takes and unshields it back, and a bridge of four
-notes claimed with one approval. The Aztec side is the
+`real-wallet: 7/7 passed as expected`, or `real-wallet: N passed, expected 7` when the count differs,
+which `bun run nightly real-wallet` (the suite in `scripts/nightly.ts`) requires at 7/7: boot, connects,
+claims, ragequits, withdraws, pays the other account, and a bridge of four notes claimed with one
+approval. The Aztec side is the
 wallet, approved in its own windows; the Ethereum side is the kit's injected wallet, signing as the
 stack's seeded accounts.
 
 - **Local wallet build.** `PP_REAL_WALLET_EXTENSION_DIR=<dir>` runs the unpacked wallet build in
   `<dir>` (its `manifest.json` at the root) in place of the pinned release. For local runs only: the
-  build is neither hashed nor attested, and a run with `CI` set refuses the variable. The `requests`
-  test needs a wallet that answers `getPrivateEvents` with decoded events, which the pinned 1.3.0 does
-  not, so it runs only with this variable set and is skipped otherwise; a skip never counts toward
-  the total.
+  build is neither hashed nor attested, and a run with `CI` set refuses the variable.
 - **Pins.** `real-wallet/wallet-pin.json` (zip URL, size, sha256, provenance) and
   `real-wallet/crs-pin.json` (the proving points' compressed ranges and the decompressed G1). Bump
   the wallet with `bun real-wallet/pin-wallet.ts <tag>`, which needs `gh`, refuses a prerelease or a
