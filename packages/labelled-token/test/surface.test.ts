@@ -127,6 +127,8 @@ describe("contract surface", () => {
 	test("depends on no local crate but these", () => {
 		const toml = readFileSync(join(AZTEC, "labelled_token/Nargo.toml"), "utf8")
 		// One dependency table, every entry on one line; anything else fails here before it can hide a crate.
+		// A `[dependencies.<name>]` subtable or a `dependencies.<name>` key names a crate the lines below never read.
+		expect(toml.match(/^\s*(?:\[+\s*)?dependencies\s*\./gm) ?? []).toEqual([])
 		const [, table = "", ...more] = toml.split(/^\[dependencies\]$/m)
 		expect(more).toEqual([])
 		const [body = ""] = table.split(/^\[/m)
