@@ -67,7 +67,7 @@ whatever its code. Reads, and the code at the manifest's addresses, are trusted 
 
 Fees: every L2 transaction the client builds pays through the SponsoredFPC: the claim, and with it
 the recipient's account deployment, which the wallet sends in the same transaction (`preflight`
-only simulates the sponsored path), each ragequit burn and each public or private exit. No option takes a fee
+only simulates the sponsored path), each ragequit burn and each private exit. No option takes a fee
 or a payment method, so the holder's own Fee Juice never pays: the fee payer is public, and paying
 from the account would link it to its bridge or to its exit ticket. This holds only where a
 sponsored FPC exists, which today means the local network and the testnet. The node admits a

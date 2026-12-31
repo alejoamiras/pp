@@ -214,7 +214,7 @@ so another tab can collect it at the same time. An Aztec send whose outcome the 
 one the node dropped, holds its account's sends until a Refresh reads that transaction included,
 reverted, or unknown to the node past its own deadline (see When a send is done); one whose wallet call
 failed after it was handed over holds until the page reloads. A send with no public step (a private
-send, opening a request) cannot revert, so a reverted answer for one holds the same way and only a read
+send) cannot revert, so a reverted answer for one holds the same way and only a read
 of it included, or unknown past its deadline, releases it. Such a send holds no other account: a second
 payment may be meant. Every dialog that pays someone says another account has one, by its name while
 the connection shares it, and the held texts say that switching accounts does not show that it failed.
@@ -258,7 +258,7 @@ still reads the transaction reverted or unknown, and the node answers the next s
 after that one returned, the same way. When the node cannot answer that request, the page reads the
 transaction alone once the node's finalized block reaches the block it reverted in. A ragequit is
 never held, and its dialog says meanwhile that the withdrawal may still land and that leaving to the
-same address could pay it twice. Exits, sends and claims stay open. The page reads the transaction again before it
+same address could pay it twice. Sends and claims stay open. The page reads the transaction again before it
 ends any hold. If it reads included, the page shows it as done by the same rule, in the dialog that sent it
 too, and ends the hold. A transaction the node still lists as pending keeps the hold, past the
 deadline too. Without the transaction's own deadline (below) and without the reverted block's
