@@ -108,8 +108,8 @@ that block reorged out. The root then passes the same leaf and posting checks as
 block's canonicality is never checked again: the record keeps the root, naming a block that may no
 longer be canonical, until a later post replaces it. If the reorg drops the operator's update for
 good, the labels it added stay usable as under any posted root: private sends anchored to that record
-land until their expiry, 600 s after their anchor, and an unshield or a screened exit lands while the
-root it proved against is still live. After a
+land until their expiry, 600 s after their anchor, and a screened exit lands while the root it proved
+against is still live. After a
 reorg at or below the record's block, `post_root` takes only a block that is not below the record's
 and not before its time, and at the record's own height only one at the same time; the bot checks
 the same rule before every post.
