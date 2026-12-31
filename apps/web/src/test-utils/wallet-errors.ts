@@ -10,16 +10,10 @@ export const NOT_MEMBER_MESSAGE = [
 
 /**
  * The PXE's messages for the token's refusals when the wallet holds it without its source-line data, as the
- * page registers it with an extension wallet, captured on a local network: the bare assertion, or the
- * simulator's own words, never a source line.
+ * page registers it with an extension wallet, captured on a local network: the bare assertion, never a source line.
  */
 export const LEAN_TOKEN_MESSAGES = {
 	notMember: "Assertion failed: NotMember",
-	siblingOutOfRange: "Assertion failed: SiblingOutOfRange",
-	unknownNullifier:
-		"Nullifier read request at index 2 is reading an unknown nullifier: 0x259df18c704f5bf7db17e4a975d42d6fc699def24b9b37a81e3cc3fa1d2c3e54",
-	duplicateNullifier: (siloed: string) =>
-		`AVM simulation failed: [R_NULLIFIER_INSERTION] UNRECOVERABLE ERROR! Nullifier collision: Attempted to emit duplicate siloed nullifier ${siloed}.`,
 } as const
 
 /** A wallet's message as wallet-sdk's transports throw it to the page: the kit's test wallet's, or an extension's. */
