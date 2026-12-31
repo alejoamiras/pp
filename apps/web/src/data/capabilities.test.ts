@@ -1,6 +1,14 @@
 import { describe, expect, test } from "vitest"
 import type { AztecAddress } from "./stack-types"
-import { offersCollect, offersPrivateExits, offersRagequit, pageOffers, requiredScopes, stageManifest } from "./capabilities"
+import {
+	type CheckedHubPolicy,
+	offersCollect,
+	offersPrivateExits,
+	offersRagequit,
+	pageOffers,
+	requiredScopes,
+	stageManifest,
+} from "./capabilities"
 import { CHECKED_HUB } from "./adapters/checked-hub"
 import type { Stage } from "./ports"
 
@@ -10,14 +18,14 @@ const fn = (contract: AztecAddress, f: string) => ({ contract, function: f })
 const sponsor = fn(T.sponsoredFpc, "sponsor_unconditionally")
 const views = [fn(T.token, "private_balances_by_label"), fn(T.token, "private_notes_by_label")]
 
-/** The request of a build that sends `sends`, each dry-run and sent with the sponsor. */
+/** The request of a build that sends `sends`, each with the sponsor, whose call alone it simulates: the claim's preflight. */
 const manifest = (sends: object[]) => ({
 	version: "1.0",
 	metadata: { name: "pp", version: "0.1.0" },
 	capabilities: [
 		{ type: "accounts", canGet: true, canCreateAuthWit: false },
 		{ type: "contracts", contracts: [T.hub, T.token], canRegister: true, canGetMetadata: true },
-		{ type: "simulation", transactions: { scope: [...sends, sponsor] }, utilities: { scope: views } },
+		{ type: "simulation", transactions: { scope: [sponsor] }, utilities: { scope: views } },
 		{ type: "transaction", scope: [...sends, sponsor] },
 	],
 })
@@ -74,31 +82,53 @@ describe("the stage manifests", () => {
 	})
 })
 
+describe("what the page simulates", () => {
+	// Fails if the page asks to simulate any send, which would let a wallet hand it what a spend's calls ask of the
+	// account's keys, or drops the sponsor's call the claim's preflight simulates.
+	test("asks to simulate no send, only the sponsor's call the claim's preflight runs alone", () => {
+		const m = stageManifest("2e", { ...T, claimS1: true })
+		const sim = m.capabilities.find((c) => c.type === "simulation")
+		expect(sim?.type === "simulation" && sim.transactions?.scope).toEqual([sponsor])
+		expect(requiredScopes("claim", T)).toContain(`simulation.transactions|${T.sponsoredFpc}|sponsor_unconditionally`)
+		for (const action of ["ragequit", "transferPrivate", "exitPrivate"] as const)
+			expect(
+				requiredScopes(action, T).filter((k) => k.startsWith("simulation.")),
+				action,
+			).toEqual([])
+	})
+
+	// Fails if a build that asks for sends but not the claim still asks to simulate the sponsor's call, which only the
+	// claim's preflight runs.
+	test("asks to simulate nothing where it asks for no claim, and still sends the sponsor's call", () => {
+		const refusesClaim: CheckedHubPolicy = { marker: "test", refused: { transferPair: "UNSIGNED_OUTPUTS", claim: "READ_ONLY" } }
+		const noClaim = { ...T, claimS1: true, checkedHub: refusesClaim }
+		const m = stageManifest("2e", noClaim)
+		const sim = m.capabilities.find((c) => c.type === "simulation")
+		expect(sim?.type === "simulation" ? sim.transactions : "no simulation").toBeUndefined()
+		const sent = m.capabilities.find((c) => c.type === "transaction")
+		expect(sent?.type === "transaction" ? sent.scope : []).toContainEqual(sponsor)
+		expect(requiredScopes("ragequit", noClaim).filter((k) => k.startsWith("simulation."))).toEqual([])
+	})
+})
+
 describe("claims that publish an S1", () => {
 	// Fails if a build whose claims publish an S1 connects without the token's `emit_validity`, which its claim, its
-	// ragequit and its sealed sends and exits call and the wallet would refuse, asks for it twice, or if a build without
-	// one asks for it.
-	test("ask for the token's emit_validity once in both send buckets, which the claim, the ragequit, the sends and the exits need", () => {
+	// ragequit and its sealed sends and exits call and the wallet would refuse, asks for it twice, asks to simulate it,
+	// or if a build without one asks for it.
+	test("ask for the token's emit_validity once, to send, which the claim, the ragequit, the sends and the exits need", () => {
 		for (const action of ["claim", "ragequit", "transferPrivate", "transferLabels", "exitPrivate", "exitPrivatePair"] as const) {
 			const added = requiredScopes(action, { ...T, claimS1: true }).filter((k) => !requiredScopes(action, T).includes(k))
-			expect(added, action).toEqual([`simulation.transactions|${T.token}|emit_validity`, `transaction|${T.token}|emit_validity`])
+			expect(added, action).toEqual([`transaction|${T.token}|emit_validity`])
 		}
 		const emit = fn(T.token, "emit_validity")
 		const s1 = { ...T, claimS1: true }
 		for (const stage of ["2a", "2e"] as const) {
 			const plain = stageManifest(stage, T)
 			const sealing = stageManifest(stage, s1)
-			const [, , sim, sent] = plain.capabilities
-			const dryRun = sim?.type === "simulation" ? sim.transactions?.scope : undefined
-			if (dryRun === undefined || sent?.type !== "transaction") throw new Error("a sending build's request lists both")
+			const [, , , sent] = plain.capabilities
+			if (sent?.type !== "transaction") throw new Error("a sending build's request lists its sends")
 			expect(sealing.capabilities).toEqual(
-				plain.capabilities.map((c) =>
-					c === sim
-						? { ...sim, transactions: { scope: [...A.slice(0, 1), emit, ...dryRun.slice(1)] } }
-						: c === sent
-							? { ...sent, scope: [...A.slice(0, 1), emit, ...sent.scope.slice(1)] }
-							: c,
-				),
+				plain.capabilities.map((c) => (c === sent ? { ...sent, scope: [...A.slice(0, 1), emit, ...sent.scope.slice(1)] } : c)),
 			)
 			expect(JSON.stringify(plain)).not.toContain("emit_validity")
 		}

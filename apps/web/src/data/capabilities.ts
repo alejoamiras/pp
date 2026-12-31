@@ -3,9 +3,9 @@
  * scopes each app action needs. Exact addresses and function names only: the app never asks for `"*"`.
  *
  * Placement follows the wallet's routing: `#[external("utility")]` reads under `simulation.utilities`;
- * every send's dry run under `simulation.transactions`; sends, and the fee
- * contract's `sponsor_unconditionally` that rides in each of them, under `transaction`. The fee
- * contract is called, never registered, so it stays out of `contracts`.
+ * the claim's preflight of the fee contract's `sponsor_unconditionally` alone under `simulation.transactions`, where
+ * the page asks for no send, since it simulates none; sends, and that call, which rides in each of them, under
+ * `transaction`. The fee contract is called, never registered, so it stays out of `contracts`.
  */
 import type { BuildCode, PageOffers } from "./errors"
 import type { LabelSpends } from "./labels"
@@ -234,37 +234,43 @@ function actionsOf(stage: Stage): AztecAction[] {
 	return (Object.keys(ACTIONS) as AztecAction[]).filter((a) => inStage(a, stage))
 }
 
-/** The function scopes one action needs, each as `scopeKey`; a send also needs the sponsor in both buckets. */
+/**
+ * The function scopes one action needs, each as `scopeKey`; a send also needs the sponsor's call, and the claim also
+ * its simulation alone, which its preflight runs (`preflightPayload`).
+ */
 export function requiredScopes(action: AztecAction, t: CapabilityTargets): string[] {
 	const { contract, fn, kind } = ACTIONS[action]
 	const at = t[contract]
 	if (kind === "utility") return [scopeKey("simulation.utilities", at, fn)]
-	const both = (c: AztecAddress, f: string): string[] => [scopeKey("simulation.transactions", c, f), scopeKey("transaction", c, f)]
-	return [...both(at, fn), ...ridersOf(action, t).flatMap((r) => both(r.contract, r.function)), ...both(t.sponsoredFpc, SPONSOR)]
+	const sent = (c: AztecAddress, f: string): string => scopeKey("transaction", c, f)
+	const preflight = action === "claim" ? [scopeKey("simulation.transactions", t.sponsoredFpc, SPONSOR)] : []
+	return [sent(at, fn), ...ridersOf(action, t).map((r) => sent(r.contract, r.function)), sent(t.sponsoredFpc, SPONSOR), ...preflight]
 }
 
 /** The contracts `action`'s call registers: its send registers exactly these, and the granted `contracts` must list every one. */
 export const registeredBy = (action: AztecAction): readonly AppContract[] => ACTIONS[action].registers
 
 const inBucket = (bucket: ScopeBucket, kind: ActionSpec["kind"]): boolean =>
-	bucket === "simulation.utilities" ? kind === "utility" : kind === "send"
+	bucket === "simulation.utilities" ? kind === "utility" : bucket === "transaction" && kind === "send"
 
 function scopesIn(bucket: ScopeBucket, stage: Stage, t: CapabilityTargets): FunctionScope[] {
 	const out: FunctionScope[] = []
-	let sends = false
 	// The build refuses some actions outright, so it never asks for them.
-	for (const a of actionsOf(stage).filter((a) => buildRefusal(a, t) === undefined)) {
+	const asked = actionsOf(stage).filter((a) => buildRefusal(a, t) === undefined)
+	for (const a of asked) {
 		const { contract, fn, kind } = ACTIONS[a]
 		if (!inBucket(bucket, kind)) continue
 		out.push({ contract: t[contract], function: fn })
 		// A rider two sends share is asked for once.
-		if (kind === "send") {
-			sends = true
+		if (kind === "send")
 			out.push(...ridersOf(a, t).filter((r) => !out.some((s) => s.contract === r.contract && s.function === r.function)))
-		}
 	}
-	// The sponsor rides in each send, so a build that asks for none asks for it neither.
-	if (bucket !== "simulation.utilities" && sends) out.push({ contract: t.sponsoredFpc, function: SPONSOR })
+	// The sponsor rides in each send, and only the claim's preflight simulates its call, alone.
+	const sponsors =
+		bucket === "transaction"
+			? asked.some((a) => ACTIONS[a].kind === "send")
+			: bucket === "simulation.transactions" && asked.includes("claim")
+	if (sponsors) out.push({ contract: t.sponsoredFpc, function: SPONSOR })
 	return out
 }
 

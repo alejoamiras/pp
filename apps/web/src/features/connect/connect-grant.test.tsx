@@ -18,11 +18,17 @@ const READS: Record<string, string> = {
 	private_notes_by_label: "read your private balances and notes at the token",
 }
 
-/** A call's phrase: the fee sponsor's own, or the calls to the bridge and token. */
+/** A call's phrase, simulated or sent: the fee sponsor's own, or the calls to the bridge and token. */
 const callOf =
-	(t: CapabilityTargets) =>
+	(t: CapabilityTargets, simulated: boolean) =>
 	(s: FunctionScope): string =>
-		s.contract === t.sponsoredFpc ? "have the deployment pay their fees" : "simulate and send transactions to them"
+		s.contract === t.sponsoredFpc
+			? simulated
+				? "simulate that payment alone"
+				: "have the deployment pay their fees"
+			: simulated
+				? "simulate transactions to them"
+				: "send transactions to them"
 
 const readOf = (s: FunctionScope): string => READS[s.function] ?? `an unnamed read: ${s.function}`
 
@@ -36,9 +42,9 @@ function phrasesOf(t: CapabilityTargets): Set<string> {
 			case "contracts":
 				return ["register the bridge and token contracts"]
 			case "simulation":
-				return [...(c.transactions?.scope ?? []).map(callOf(t)), ...c.utilities.scope.map(readOf)]
+				return [...(c.transactions?.scope ?? []).map(callOf(t, true)), ...c.utilities.scope.map(readOf)]
 			case "transaction":
-				return c.scope.map(callOf(t))
+				return c.scope.map(callOf(t, false))
 		}
 	}
 	return new Set(capabilities.flatMap(of))
@@ -60,6 +66,8 @@ describe("the connect step's text", () => {
 		const asked = phrasesOf(t)
 		expect([...asked].filter((p) => !text.includes(p))).toEqual([])
 		expect([...ANY].filter((p) => !asked.has(p) && text.includes(p))).toEqual([])
+		// Each "simulate" the text says belongs to a simulation the request asks for.
+		expect(text.match(/simulat/g)?.length ?? 0).toBe([...asked].filter((p) => p.startsWith("simulate")).length)
 	})
 
 	test("shows a checked hub's build its text in the dialog", async () => {

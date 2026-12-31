@@ -2,7 +2,8 @@
  * `sealSpendRequest`, wallet side. The page sends an intent, a ragequit or a screened spend (a transfer from one label
  * or several, or an exit), and the enclave's L1 address; the wallet builds the hub's sponsored `ragequit` or the
  * screened spend's call (`screenedSpendCalls`) itself, simulates it, finds the notes it spends among its own, builds
- * the validity request and seals it to the enclave's registered key.
+ * the validity request and seals it to the enclave's registered key. It keeps the key that opens the enclave's answer,
+ * and gives the page a handle to the spend instead (`sendSealedSpend`, `spend-sends.ts`).
  * It never takes the payload, the link, the notes or `nhkM` from the page. A screened spend's ASP record it does take,
  * and checks under the trust its own link derives: before consent at the tip, and again at the simulation's anchor.
  * Its checks run in the closed list's order but for the record's, which follow the pin's read; none before consent
@@ -67,6 +68,8 @@ export type SpendSimulation = {
 export type SpendSetup = {
 	pin: Omit<TeePinInput, "endpoints">
 	bridge: { hub: Hex; token: Hex; portal: Address }
+	/** The SponsoredFPC every spend's payload names as fee payer. */
+	feePayer: Hex
 	/** The link of every validity request on the deployment (`validityLinkOf`). */
 	link(rollupVersion: bigint): Promise<ValidityLink>
 	/** A spent note's creation hints at `anchor` (`creationOf`). */
@@ -93,6 +96,8 @@ export interface SealSpendDeps {
 	seal(recipient: P256Point, plaintext: Uint8Array): Promise<SealedRequest>
 	/** Milliseconds, as `Date.now`. */
 	now(): number
+	/** 16 random bytes, a new spend's handle. */
+	handle(): Uint8Array
 }
 
 type SealedSpend = Extract<SealSpendResult, { ok: true }>
@@ -110,6 +115,10 @@ export const sameRecipient = (a: Pick<Recipient, "tee" | "encKey">, b: Pick<Reci
 export type KeptSpend = {
 	/** What the intent asks, its seed included (`slotOf`): at most one entry each. */
 	slot: string
+	/** The answer's handle, which names this entry to `sendSealedSpend`. */
+	handle: Hex
+	/** The key that alone opens the enclave's answer to this request; it never leaves the wallet. */
+	responseKey: Uint8Array
 	account: string
 	intent: SpendIntentV1
 	tee: Address
@@ -122,16 +131,20 @@ export type KeptSpend = {
 	/** `validityDigestV1` of the body the policy signs for `request`, which the S1 answering it signs. */
 	digest: Hex
 	answer: SealedSpend
-	/** When the entry dies, as `SealSpendDeps.now` counts. */
+	/**
+	 * When the entry dies, as `SealSpendDeps.now` counts: `KEPT_SPEND_MS` after the earliest approval among the calls it
+	 * answered (`sharedWith`).
+	 */
 	expires: number
 }
 
 const KEPT_SPENDS = 16
+/** How long after the user's approval the wallet may still send the spend. */
 export const KEPT_SPEND_MS = 10 * 60_000
 
 /**
- * The kept spends, oldest first, keyed by their body's digest: a send finds its entry from the S1 it carries, and takes
- * it only if the map still holds that same object. A ragequit that leaves no change writes no output, so its body does
+ * The kept spends, oldest first, keyed by their body's digest: a send finds its entry by its handle, and takes it only
+ * if the map still holds that same object. A ragequit that leaves no change writes no output, so its body does
  * not depend on its seed and two seeds can share a digest; the newer entry replaces the older.
  */
 export class KeptSpends {
@@ -144,10 +157,11 @@ export class KeptSpends {
 		return undefined
 	}
 
-	/** The live entry whose body has `digest`. */
-	byDigest(digest: Hex, now: number): KeptSpend | undefined {
+	/** The live entry whose answer carries `handle`. */
+	byHandle(handle: string, now: number): KeptSpend | undefined {
 		this.#expire(now)
-		return this.#byDigest.get(digest)
+		for (const e of this.#byDigest.values()) if (e.handle === handle) return e
+		return undefined
 	}
 
 	/** Removes `e` if the map still holds that same object under its digest; whether it did. */
@@ -311,7 +325,16 @@ const replayKey = (slot: string, r: Recipient): string => `${slot}:${r.tee}:${r.
 
 type PinRead = { key: TeeKey; recipient: Recipient; endpoints: RollupEndpoints }
 /** What a build takes from the checks before it. */
-type Build = (Ragequit | ListedScreened) & { slot: string; enclave: Address; nhkM: GrumpkinScalar; setup: SpendSetup }
+type Build = (Ragequit | ListedScreened) & {
+	slot: string
+	enclave: Address
+	nhkM: GrumpkinScalar
+	setup: SpendSetup
+	/** When the user approved this spend, as `SealSpendDeps.now` counts. */
+	approvedAt: number
+	/** The handle of the kept spend a replay's consent showed the time left of; only that spend may answer it. */
+	replays?: string
+}
 
 /**
  * Takes `r` as the latest recipient when it was read at the latest one's block or later, and deletes every kept entry
@@ -350,26 +373,43 @@ async function checked(json: string, tee: string, d: SealSpendDeps, s: SpendSeal
 	const enclave = getAddress(tee)
 	const read = await pinRead(d, setup.pin, enclave, s)
 	const spend = asked.kind === "ragequit" ? asked : { ...asked, paths: await listedPaths(asked, setup, read, d) }
-	if (!(await step("CONSENT_DENIED", () => d.consent(consentOf(spend, enclave, setup.bridge.token))))) refusal("CONSENT_DENIED")
+	const slot = slotOf(spend, setup.bridge.token)
+	// A replay sends the spend already kept, whose time runs from its first approval.
+	const shown = s.kept.find(slot, read.recipient, d.now())
+	const asks = consentOf(spend, enclave, setup, read.endpoints.rollupVersion, shown?.expires)
+	if (!(await step("CONSENT_DENIED", () => d.consent(asks)))) refusal("CONSENT_DENIED")
+	const approvedAt = d.now()
 	const { from } = spend.intent
 	if (!(await d.held()).includes(from)) refusal("ACCOUNT_NOT_HELD")
 	const nhkM = d.nhkOf(from) ?? refusal("ACCOUNT_NOT_DEDICATED")
-	return { build: { ...spend, slot: slotOf(spend, setup.bridge.token), enclave, nhkM, setup }, read }
+	return { build: { ...spend, slot, enclave, nhkM, setup, approvedAt, replays: shown?.handle }, read }
 }
 
-/** What the user is asked to allow: the exit, or the screened spend with its token and every part. */
-function consentOf(a: Ragequit | Screened, tee: Address, token: Hex): ConsentRequest {
+/**
+ * What the user is asked to allow: the exit, or the screened spend with every part, sent once from the account on this
+ * network, its fee paid by the sponsor, within `KEPT_SPEND_MS` of the approval, or by `until` for a spend already kept.
+ */
+function consentOf(a: Ragequit | Screened, tee: Address, setup: SpendSetup, rollupVersion: bigint, until?: number): ConsentRequest {
 	const accounts = [a.intent.from]
-	const on = { accounts, tee, operation: "sealSpend" } as const
+	const { token } = setup.bridge
+	const on = {
+		accounts,
+		tee,
+		operation: "sealAndSend",
+		network: { l1ChainId: setup.pin.deployment.chainId, rollupVersion: rollupVersion.toString() },
+		token,
+		feePayer: setup.feePayer,
+		sends: until === undefined ? ({ once: true, withinMs: KEPT_SPEND_MS } as const) : ({ once: true, until } as const),
+	} as const
 	if (a.kind === "ragequit") {
 		const [{ payee, amount, label }] = a.intent.exits
 		return { ...on, exit: { payee, amount: amount.toString(), label } }
 	}
 	const i = a.intent
-	if (i.kind === "screened") return { ...on, transfer: { to: i.to, amount: i.amount.toString(), token, label: i.label } }
+	if (i.kind === "screened") return { ...on, transfer: { to: i.to, amount: i.amount.toString(), label: i.label } }
 	const parts = i.parts.map((p) => ({ label: p.label, amount: p.amount.toString() }))
-	if (i.kind === "screened-labels") return { ...on, transferLabels: { to: i.to, token, parts } }
-	return { ...on, exitLabels: { payee: i.payee, token, parts } }
+	if (i.kind === "screened-labels") return { ...on, transferLabels: { to: i.to, parts } }
+	return { ...on, exitLabels: { payee: i.payee, parts } }
 }
 
 /**
@@ -419,16 +459,19 @@ function recordRefusal(e: unknown, early: boolean): SpendWalletRefusal {
  * Seals the ragequit or screened spend `intent` asks for, built by the wallet, to the key `tee` registered under the
  * wallet's pin, with the payload and the anchor it was built at; or refuses with the code of the first check that fails.
  * An intent a kept entry answers gets that entry's answer again; an identical one already building shares that build.
+ * Either way the entry ends no later than this call's consent showed (`sharedWith`).
  * @returns never a rejection for a failure inside: a dependency's throw is a refusal, its text dropped
  */
 export async function sealSpend(intent: string, tee: string, d: SealSpendDeps, s: SpendSeals): Promise<SealSpendResult> {
 	try {
 		const { build, read } = await checked(intent, tee, d, s)
 		const kept = s.kept.find(build.slot, read.recipient, d.now())
-		if (kept) return kept.answer
+		// A consent that showed a kept spend's time left never leads to another spend: that one answers, or none does.
+		if (build.replays !== undefined) return kept?.handle === build.replays ? kept.answer : refuse("SPEND_ENDED")
+		if (kept) return sharedWith(kept.answer, build.approvedAt, d, s)
 		const key = replayKey(build.slot, read.recipient)
 		const shared = s.building.get(key)
-		if (shared) return await shared
+		if (shared) return sharedWith(await shared, build.approvedAt, d, s)
 		const admitted = s.admission.admit((waited) => turn(build, waited ? undefined : read, d, s))
 		if (!admitted) return refuse("SPEND_BUSY")
 		s.building.set(key, admitted)
@@ -442,13 +485,24 @@ export async function sealSpend(intent: string, tee: string, d: SealSpendDeps, s
 	}
 }
 
+/**
+ * `r`, the answer of an entry another call kept, for a call the user approved at `approvedAt`: the entry's expiry drops
+ * to that approval's window where it ends sooner, and never rises, so the spend never outlives what either consent
+ * showed. Nothing else about the entry changes.
+ */
+function sharedWith(r: SealSpendResult, approvedAt: number, d: Pick<SealSpendDeps, "now">, s: SpendSeals): SealSpendResult {
+	const e = r.ok ? s.kept.byHandle(r.handle, d.now()) : undefined
+	if (e) e.expires = Math.min(e.expires, approvedAt + KEPT_SPEND_MS)
+	return r
+}
+
 /** One admitted build. A build that waited reads the pin again, and is answered by an entry kept under that read. */
 async function turn(b: Build, first: PinRead | undefined, d: SealSpendDeps, s: SpendSeals): Promise<SealSpendResult> {
 	try {
 		const read = first ?? (await pinRead(d, b.setup.pin, b.enclave, s))
 		if (!first) {
 			const kept = s.kept.find(b.slot, read.recipient, d.now())
-			if (kept) return kept.answer
+			if (kept) return sharedWith(kept.answer, b.approvedAt, d, s)
 		}
 		return await built(b, read, d, s)
 	} catch (e) {
@@ -502,21 +556,30 @@ async function built(b: Build, read: PinRead, d: SealSpendDeps, s: SpendSeals): 
 	})
 	if (!s.recipient || !sameRecipient(s.recipient, read.recipient)) return refuse("SPEND_NOT_BUILT")
 	const { payload, responseKey } = sealed
+	const handle = bytesToHex(d.handle())
 	// The SDK's result schema types `feePayer` as a key always present, which `ExecutionPayload` declares optional.
-	const answer: SealedSpend = {
-		ok: true,
-		payload: bytesToHex(payload),
-		responseKey: bytesToHex(responseKey),
-		anchor,
-		tx: { ...tx, feePayer: tx.feePayer },
-	}
+	const answer: SealedSpend = { ok: true, payload: bytesToHex(payload), handle, anchor, tx: { ...tx, feePayer: tx.feePayer } }
 	const { tee, encKey } = read.recipient
 	const { intent, slot } = b
-	const expires = d.now() + KEPT_SPEND_MS
-	s.kept.keep(
-		{ slot, account: intent.from, intent, tee, encKey, tx, anchorHeader: simulation.anchor, request, link, digest, answer, expires },
-		d.now(),
-	)
+	const expires = b.approvedAt + KEPT_SPEND_MS
+	const anchorHeader = simulation.anchor
+	const kept = {
+		slot,
+		handle,
+		responseKey,
+		account: intent.from,
+		intent,
+		tee,
+		encKey,
+		tx,
+		anchorHeader,
+		request,
+		link,
+		digest,
+		answer,
+		expires,
+	}
+	s.kept.keep(kept, d.now())
 	return answer
 }
 

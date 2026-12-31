@@ -109,42 +109,6 @@ export async function publishedS1(leaf: SignerLeaf, signed: SignedValidityV1, re
 	return withLeaf(s1, signer, at)
 }
 
-/** What the page asked the enclave to sign for a spend whose request only the wallet holds. */
-export type SpendS1Expectation = {
-	kind: "ragequit" | "screened"
-	/** The enclave's L1 address the request was sealed to. */
-	tee: Address
-	linkHash: Hex
-	/** The hash of the block the wallet built the spend at. */
-	anchorHash: Hex
-	/** The exits' L2→L1 message hashes, in the order of the spend's exits; none for a screened transfer. */
-	exitMessageHashes: readonly Hex[]
-}
-
-/** `s1`, signed by `signer`, is the enclave's answer to what `expect` names. */
-function answers(s1: ValidityV1, signer: Address, expect: SpendS1Expectation): boolean {
-	if (typeof expect.tee !== "string" || signer !== expect.tee.toLowerCase() || s1.kind !== expect.kind) return false
-	return (
-		same(s1.linkHash, expect.linkHash) &&
-		same(s1.anchorBlockHash, expect.anchorHash) &&
-		sameList(s1.exitMessageHashes, expect.exitMessageHashes)
-	)
-}
-
-/**
- * `signed` as the transaction publishes it, for a page that holds no request: the wallet built and sealed it
- * (`sealSpendRequest`). Its signature must recover to the signer it names, which must be `expect.tee` and the enclave
- * `leaf` was read for, and its kind, link, anchor and exit message hashes must be `expect`'s; the lists of spent and
- * created notes are the wallet's to check at the send. It is published at `leaf`'s index (`signerInAnchor`).
- * @throws ValidityRequestError `S1_INVALID` for another shape, a body or signature out of the wire format's ranges,
- *   another signer, or another kind, link, anchor or exit
- */
-export async function publishedSpendS1(leaf: SignerLeaf, signed: SignedValidityV1, expect: SpendS1Expectation): Promise<ValidityV1> {
-	const { s1, signer } = publishable(signed) ?? fail("S1_INVALID")
-	if (!answers(s1, signer, expect)) return fail("S1_INVALID")
-	return withLeaf(s1, signer, leafOf(leaf) ?? fail("S1_INVALID"))
-}
-
 /** A copy of `s1` in the wire format's one spelling; `undefined` for a record the payload encoding refuses. */
 function canonical(s1: ValidityV1): ValidityV1 | undefined {
 	try {

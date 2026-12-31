@@ -12,11 +12,9 @@ import { withOneOutputSeed } from "@pp/bridge-core"
 import { type AspRecordTrust, aspTrustOf } from "@pp/bridge-core/asp-record"
 import { PolicySignerRefused } from "@pp/bridge-core/policy-signer"
 import { type ScreenedIntent, screenedSpendCalls } from "@pp/bridge-core/transfer-payload"
-import type { SpendS1Expectation, ValidityLink } from "@pp/bridge-core/validity-request"
 import { SpendIntentV1Schema } from "@pp/bridge-core/wallet-schema"
-import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
 import { provesAgainst } from "@pp/label-paths"
-import type { Address, Hex, PublicClient } from "viem"
+import type { PublicClient } from "viem"
 import { type AztecAction, type CapabilityTargets, registeredBy, requiredScopes } from "../capabilities"
 import { BridgeFailure, codeOf } from "../errors"
 import type { AllowListPort, AllowListView, AztecPort, CheckedRecord, Deployment, IntentHooks, Sent } from "../ports"
@@ -201,8 +199,6 @@ export type ScreenedAsk = {
 	spendable(attempt: SpendAttempt): Promise<void>
 	/** The intent `SpendIntentV1Schema` reads, with the kept seed and the record as served. */
 	intent(seed: Fr, record: string): string
-	/** The exit messages its S1 must name, under `link`. */
-	exits(link: ValidityLink): Hex[]
 	/** What the enclave's limit for these notes reads as. */
 	cap: CapCode
 }
@@ -210,7 +206,7 @@ export type ScreenedAsk = {
 /**
  * A screened spend through the wallet's seal and the enclave signer, while `attempt` is live: admission, the record for
  * every label, the registrations, the notes, the wallet's seal of the intent, its payload held to that intent, the
- * anchor, then `sendSealed` with the S1 held to the enclave, the link, the anchor and the spend's exit messages.
+ * anchor, then `sendSealed`, which relays the sealed request and hands the enclave's answer to the wallet.
  * @throws before the handoff, as `admitted`, `recordFor`, `registered`, `ask.spendable`, the wallet's seal (through
  *   `walletRefusal`), `intended` and `anchorHeader`, and the enclave's refusals (through `enclaveRefusal`), its limit for
  *   these notes as `ask.cap`, any as `asSealFailure`; past it, as `sendSealed`
@@ -227,8 +223,7 @@ export async function sealedScreened(
 	const { ready, refused } = await prepared(d, enclave, from, ask, on.epoch, attempt).catch((err: unknown) =>
 		Promise.reject(asSealFailure(err)),
 	)
-	const token = SdkAddress.fromStringUnsafe(d.targets.token)
-	const to = { epoch: on.epoch, from, contracts: registeredBy(ask.action), token, on, refused }
+	const to = { epoch: on.epoch, from, contracts: registeredBy(ask.action), on, refused }
 	return sendSealed(d, enclave, ready, to, attempt, o)
 }
 
@@ -266,18 +261,8 @@ async function prepared(
 		if (err instanceof AnchorStale) attempt.drop()
 		throw err
 	})
-	const expect = expectation(link, tee, sealed.anchor.hash, ask.exits(link))
-	const ready: SealedReady = { sealed, built, header, link, expect }
+	const ready: SealedReady = { sealed, built, header, link, tee, kind: "screened" }
 	const anchorSec = header.globalVariables.timestamp
 	const refused = (err: unknown) => asSealFailure(cappedAs(enclaveRefusal(err, checked, trust, anchorSec), ask.cap))
 	return { ready, refused }
 }
-
-/** What the page asks of a screened S1: the enclave it sealed to, the link, the wallet's anchor and the exit messages. */
-const expectation = (link: ValidityLink, tee: Address, anchorHash: Hex, exitMessageHashes: Hex[]): SpendS1Expectation => ({
-	kind: "screened",
-	tee,
-	linkHash: linkHashV1(link.core),
-	anchorHash,
-	exitMessageHashes,
-})

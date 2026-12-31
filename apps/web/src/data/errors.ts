@@ -92,6 +92,7 @@ export type SpendCode =
 	| "EXIT_CAP_REACHED"
 	| "SPEND_SEND_REFUSED"
 	| "SPEND_WALLET_STUCK"
+	| "SPEND_UNKNOWN"
 
 /**
  * Why a collect co-signed by the enclave signer's policy sent nothing, beside the signer's own answers (`ClaimS1Code`):
@@ -219,6 +220,8 @@ export const SPEND_REFUSAL_MESSAGES: Record<SpendWalletRefusal, string> = {
 	SPEND_NOT_BUILT: "Your wallet could not build the enclave's request, so nothing was sent. Refresh your balances, then try again.",
 	SIMULATION_FAILED: "Your wallet found that this transaction would fail, so nothing was sent. Refresh your balances, then try again.",
 	SPEND_BUSY: "Your wallet is still building other requests for the enclave, so nothing was sent. Try again in a moment.",
+	SPEND_ENDED:
+		"While you were approving this again, your wallet's earlier approval of it ended: it was sent or is being sent, it was refused or replaced, or its time ran out. This approval sent nothing. Check your Aztec wallet's activity before you try again.",
 	ASP_RECORD_STALE: ASP_RECORD_SENTENCES.ASP_RECORD_STALE({}),
 	ASP_RECORD_UNFIT: ASP_RECORD_SENTENCES.ASP_RECORD_UNFIT({}),
 	ASP_RECORD_UNTRUSTED: ASP_RECORD_SENTENCES.ASP_RECORD_UNTRUSTED({}),
@@ -319,6 +322,8 @@ const MESSAGES: Record<UiCode, string> = {
 		"Your wallet refused this transaction before sending it, so nothing was sent. Try again; a new attempt may use one of the enclave's limited signatures for these notes.",
 	SPEND_WALLET_STUCK:
 		"Your wallet is still held by an earlier send that never finished, so this one was not sent. Reload the wallet, then try again. The earlier send may still have reached the network.",
+	SPEND_UNKNOWN:
+		"Your wallet no longer holds this request: it sends a spend only for a few minutes after you approve it, so nothing was sent. Try again; your wallet will ask you to approve it again.",
 	COLLECT_REFUSED:
 		"The bridge's enclave signer refused to co-sign this exit, or this page could not build what the signer checks for it, so nothing was sent. Try again in a few minutes; if it fails again, this page can't collect this exit.",
 	COLLECT_UNSIGNED_EXIT:

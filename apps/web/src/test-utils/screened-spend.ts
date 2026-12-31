@@ -1,7 +1,8 @@
 /**
  * The fixtures of a screened spend the wallet seals, whatever its kind: the sealing manifest, its link and enclave, a
  * grant, the ASP records the bot serves, an honest wallet that builds what the intent asks, and a rig of fakes that log
- * each step, for the private send's and the private withdrawal's tests.
+ * each step, for the private send's and the private withdrawal's tests; the front, the wallet's answers and the send
+ * seam every sealed spend's tests share.
  */
 import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import { Fr } from "@aztec-labs/aztec.js/fields"
@@ -13,7 +14,12 @@ import { signerAddress } from "@pp/bridge-core/policy-signer"
 import type { TeePinResult } from "@pp/bridge-core/tee-pin"
 import { type LabelPaths, labelPathsIn, labelsOf, type ScreenedIntent, screenedSpendCalls } from "@pp/bridge-core/transfer-payload"
 import type { ValidityLink } from "@pp/bridge-core/validity-request"
-import { SealSpendResultSchema, SpendIntentV1Schema } from "@pp/bridge-core/wallet-schema"
+import {
+	type SealedSendRefusal,
+	SealSpendResultSchema,
+	SendSealedSpendResultSchema,
+	SpendIntentV1Schema,
+} from "@pp/bridge-core/wallet-schema"
 import { aspLeaf, buildLeanImt, combineRoots } from "@pp/bridge-spec"
 import { NO_HUB_TEE } from "@pp/bridge-spec/aztec/hub-address"
 import type { LabelState } from "@pp/label-paths"
@@ -21,13 +27,14 @@ import type { Hex, PublicClient } from "viem"
 import { expect, vi } from "vitest"
 import { A20, A32, MANIFEST } from "../build/fixtures/stack-manifest"
 import { type CapabilityTargets, stageManifest } from "../data/capabilities"
+import { boundTo } from "../data/adapters/aztec"
 import { claimSealer } from "../data/adapters/claim-s1"
 import { checkRecord } from "../data/adapters/record-check"
 import { recordFeed } from "../data/adapters/record-feed"
 import { AspRecordRefused } from "../data/adapters/screened-record"
 import type { ScreenedDeps } from "../data/adapters/screened-steps"
 import type { EnclaveSealer } from "../data/adapters/claim-s1"
-import type { SendSeams } from "../data/adapters/spend-s1"
+import { relaySealed, type SendSeams } from "../data/adapters/spend-s1"
 import { AllowListError, codeOf, NothingSent } from "../data/errors"
 import type { AllowListView, IntentHooks, Stage } from "../data/ports"
 import type { AztecAddress } from "../data/stack-types"
@@ -89,7 +96,14 @@ export const KEY: TeePinResult = {
 export const FROM = A32("1c") as AztecAddress
 export const word = (x: bigint) => `0x${x.toString(16).padStart(64, "0")}` as AztecAddress
 export const ANCHOR = { number: 5, hash: A32("0e") as Hex }
-export const S1 = { kind: "screened" } as never
+/** The handle of every spend `honest` seals. */
+export const HANDLE = `0x${"cd".repeat(16)}` as Hex
+/** The enclave's answer as its front writes it, sealed to the wallet's request: the page carries it unopened. */
+export const CIPHERTEXT = "c2VhbGVkIHRvIHRoZSB3YWxsZXQ="
+/** The front's answer to a relayed request when the enclave answered. */
+export const SEALED = JSON.stringify({ ok: true, ciphertext: CIPHERTEXT })
+/** The hash of a send the wallet makes. */
+export const TX = A32("0d") as Hex
 /** What a label holds unless a rig says otherwise. */
 const NOTES = [50n]
 
@@ -123,8 +137,53 @@ export async function honest(intent: string, tamper: Tamper = (i, paths) => [i, 
 	if (found === undefined) return { ok: false, refusal: "ASP_LABEL_UNLISTED" }
 	const calls = await screenedSpendCalls(TARGETS, ...tamper(i, found))
 	const tx = withOneOutputSeed(calls, SdkAddress.fromStringUnsafe(TARGETS.token), Fr.fromHexString(i.outputSeed))
-	return { ok: true, payload: `0x${"ab".repeat(80)}`, responseKey: `0x${"cd".repeat(16)}`, anchor: ANCHOR, tx: { ...tx } }
+	return { ok: true, payload: `0x${"ab".repeat(80)}`, handle: HANDLE, anchor: ANCHOR, tx: { ...tx } }
 }
+
+/** The enclave signer's front: the attestation to every plain request, and `answer` to a relayed (`encrypted`) one. */
+export const fronting =
+	(answer: () => Promise<string> = async () => SEALED) =>
+	async (payload: string): Promise<string> =>
+		(JSON.parse(payload) as { method?: unknown }).method === "encrypted" ? answer() : ATTESTED
+
+/** The front's answer to a relayed request that it refuses in the clear with `code`. */
+export const clear = (code: string): string => JSON.stringify({ ok: false, error: code })
+
+/** The front's refusal `code` in the clear, before the handoff: the wallet gets nothing to open. */
+export const inClear = (code: string): { sealedAnswer: () => Promise<string> } => ({ sealedAnswer: async () => clear(code) })
+
+/** A wallet's `sendSealedSpend` as the SDK's proxy hands the page its result: `answer`'s, read by the method's schema. */
+export const walletSend =
+	(answer: (handle: string, sealed: string) => Promise<unknown> = async () => ({ ok: true, txHash: TX })) =>
+	async (handle: string, sealed: string) =>
+		SendSealedSpendResultSchema.parseAsync(await answer(handle, sealed))
+
+/** The wallet's `sendSealedSpend` refusing `refusal` past the handoff, an enclave's code it opened among them. */
+export const walletRefusing = (refusal: SealedSendRefusal): { sendSealedSpend: () => Promise<unknown> } => ({
+	sendSealedSpend: async () => ({ ok: false, refusal }),
+})
+
+/**
+ * A send seam as `sendThroughWallet` runs a sealed spend: bound to the connection, the hand-off right before the wallet
+ * is asked, then `submit`; past the hand-off a `NothingSent` and what `unsent` names sent nothing, and any other failure
+ * is unconfirmed. `events` logs `send` at the hand-off.
+ */
+export const throughWallet =
+	(events: string[]): NonNullable<SendSeams["send"]> =>
+	async (d, s) => {
+		const held = boundTo(d, s.epoch)
+		if (s.submit === undefined) throw new Error("a sealed spend goes out through its submit")
+		s.handoff()
+		events.push("send")
+		try {
+			return { txHash: (await s.submit(held.wallet)).toString() as Hex, status: "success" }
+		} catch (err) {
+			if (err instanceof NothingSent) throw err
+			const unsent = await s.unsent?.(err, held.kind).catch(() => undefined)
+			if (unsent !== undefined) throw new NothingSent(unsent)
+			return { status: "unconfirmed" }
+		}
+	}
 
 /** A record whose pool list holds exactly `labels`, served as signed, and its root for the posted list. */
 export function listing(labels: readonly bigint[]): { text: string; root: bigint } {
@@ -136,8 +195,12 @@ export function listing(labels: readonly bigint[]): { text: string; root: bigint
 
 export type RigOptions = {
 	live?: () => boolean
-	/** The enclave signer's front, which the check's key read and each signing request reach; it answers the attestation. */
+	/** The enclave signer's front, which the check's key read and each relayed request reach; `fronting` by default. */
 	front?: (payload: string) => Promise<string>
+	/** The default front's answer to the relayed request; `SEALED` by default. */
+	sealedAnswer?: () => Promise<string>
+	/** What the wallet answers `sendSealedSpend`, before the SDK's schema reads it; a send of `TX` by default. */
+	sendSealedSpend?: (handle: string, answer: string) => Promise<unknown>
 	notes?: bigint[]
 	/** Each label's notes, in place of `notes`. */
 	notesOf?: (label: bigint) => bigint[]
@@ -175,7 +238,8 @@ export type RigOptions = {
 /**
  * A screened spend's dependencies over fakes that log each step: each read of the live connection (`epoch`), the signer
  * check (`signer`), the link, the registration, the fee payer (`sponsor`), the tip's read, the posted list's answer, the
- * wallet's notes, its seal, the anchor's read, the signing request, the S1's check and the send. `after` runs a spend
+ * wallet's notes, its seal, the anchor's read, the relay, the hand-off (`send`) and the wallet's send (`wallet-send`),
+ * which runs as `sendThroughWallet` hands it the wallet (`throughWallet`). `after` runs a spend
  * once the record's background read (`record`) has, its events cleared, or during it with `readUnderWay`.
  */
 export function spendRig(o: RigOptions = {}) {
@@ -196,7 +260,7 @@ export function spendRig(o: RigOptions = {}) {
 	}
 	const sealer = claimSealer(SEALING, {} as never, {
 		node: { getNodeInfo: async () => NODE_INFO, getBlockData: log("anchor", async () => ({ header })) } as never,
-		signer: o.front ?? (async () => ATTESTED),
+		signer: o.front ?? fronting(o.sealedAnswer),
 		readPin: log("signer", async () => o.pin ?? KEY),
 		link: log("link", async () => link),
 	})
@@ -208,6 +272,7 @@ export function spendRig(o: RigOptions = {}) {
 				SealSpendResultSchema.parseAsync(JSON.parse(jsonStringify(await (o.seal ?? honest)(intent)))),
 			),
 		),
+		sendSealedSpend: vi.fn(log("wallet-send", walletSend(o.sendSealedSpend))),
 	}
 	const held = (): HeldWallet => ({ epoch: 3, wallet: wallet as unknown as Wallet, grant: o.grant ?? grantOf(TARGETS), kind: "web" })
 	const node = { getContract: async (a: unknown) => ({ address: a }), getPublicStorageAt: log("sponsor", async () => new Fr(10n ** 18n)) }
@@ -231,17 +296,8 @@ export function spendRig(o: RigOptions = {}) {
 	})
 	const feed = recordFeed({ link: async () => link, botUrl: "http://bot", fetch: bot as unknown as typeof fetch, timer: virtualTimer() })
 	const seams: SendSeams = {
-		sign: log("sign", o.sign ?? ((t) => answered(t, { ok: true as const, result: {} as never }))),
-		publish: log("check", o.publish ?? (async () => S1)),
-		withS1: async (p) => p,
-		// As `sendThroughWallet`: the hand-off runs right before the wallet is asked, and what it throws sends nothing.
-		send: o.send
-			? log("send", o.send)
-			: async (_d, s) => {
-					s.handoff()
-					events.push("send")
-					return { txHash: A32("dd") as Hex, status: "success" as const }
-				},
+		relay: log("relay", o.relay ?? relaySealed),
+		send: o.send ? log("send", o.send) : throughWallet(events),
 	}
 	const deps: ScreenedDeps & { sealer: Pick<EnclaveSealer, "enclave"> } = {
 		sealer,
@@ -285,18 +341,6 @@ export function spendRig(o: RigOptions = {}) {
 	return { deps, sealer, seams, events, wallet, intents, bot, on, after }
 }
 
-/** The signing request through the front `t`, answered `answer`. */
-export async function answered<T>(t: (payload: string) => Promise<string>, answer: T): Promise<T> {
-	await t("{}")
-	return answer
-}
-
-/** The enclave's refusal `error`. */
-export const refusing =
-	(error: string): NonNullable<SendSeams["sign"]> =>
-	(t) =>
-		answered(t, { ok: false as const, error })
-
 /** "sent", or the failure's code, `nothing sent: <code>` for one the wallet proved sent nothing. */
 export const outcome = (p: Promise<unknown>) =>
 	p.then(
@@ -304,9 +348,11 @@ export const outcome = (p: Promise<unknown>) =>
 		(e: unknown) => (e instanceof NothingSent ? `nothing sent: ${codeOf(e.failure)}` : codeOf(e)),
 	)
 
-/** The refusal's code and the facts its sentence says. */
-export const refusal = (p: Promise<unknown>) =>
-	p.then(
+/** The refusal's code and the facts its sentence says; under `nothingSent` for one the wallet proved sent nothing. */
+export const refusal = (p: Promise<unknown>) => {
+	const said = (e: unknown) => (e instanceof AspRecordRefused ? { code: codeOf(e), ...e.facts } : codeOf(e))
+	return p.then(
 		() => "sent",
-		(e: unknown) => (e instanceof AspRecordRefused ? { code: codeOf(e), ...e.facts } : codeOf(e)),
+		(e: unknown) => (e instanceof NothingSent ? { nothingSent: said(e.failure) } : said(e)),
 	)
+}

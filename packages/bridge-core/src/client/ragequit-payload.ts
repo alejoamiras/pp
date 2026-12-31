@@ -1,6 +1,7 @@
 /**
- * The hub's `ragequit` call and the payee check every exit shares, with no error translation: a wallet builds the call
- * from this entry without bundling the client's error boundary and the pool client behind it.
+ * The hub's `ragequit` call, the payee check every exit shares and the preflight's payload (`preflightPayload`), with no
+ * error translation: a wallet builds each from this entry without bundling the client's error boundary and the pool
+ * client behind it.
  */
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
@@ -13,6 +14,8 @@ import { outputSeedCapsule } from "../output-seed"
 import type { ClientDeployment } from "./deployment"
 import { BridgeClientError } from "./errors"
 import { callPayload, sponsored } from "./payload"
+
+export { preflightPayload } from "./payload"
 
 /**
  * Refuses an exit payee before anything is built: a mixed-case address whose checksum fails, by

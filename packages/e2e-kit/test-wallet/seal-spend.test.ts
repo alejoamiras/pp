@@ -20,8 +20,9 @@ import type { SpentNote } from "@pp/tee-policy/policy-signer"
 import { ValidityRequestV1Schema } from "@pp/tee-policy/requests"
 import { checkValidity } from "@pp/tee-policy/validity"
 import { VALIDITY_REQUEST_BUCKETS } from "@pp/tee-seal"
-import { getAddress, type Hex } from "viem"
+import { bytesToHex, getAddress, type Hex } from "viem"
 import { beforeAll, describe, expect, it, vi } from "vitest"
+import type { ConsentRequest } from "./consent"
 import { KEPT_SPEND_MS, type KeptSpend, KeptSpends, MAX_INTENT_CHARS, type SealSpendDeps, sealSpend } from "./seal-spend"
 import {
 	changeUnder,
@@ -47,6 +48,16 @@ const ENCLAVE = getAddress(TEE)
 const refused = (refusal: SpendWalletRefusal): SealSpendResult => ({ ok: false, refusal })
 const harness = () => worldHarness(TEE)
 
+/** What every consent names beside the account and the spend's parts, for the fixture's deployment of `core`. */
+const sealAndSend = (core: { token: Hex; rollupVersion: bigint }): Omit<ConsentRequest, "accounts"> => ({
+	tee: ENCLAVE,
+	operation: "sealAndSend",
+	network: { l1ChainId: 31337, rollupVersion: core.rollupVersion.toString() },
+	token: core.token,
+	feePayer: word("fe"),
+	sends: { once: true, withinMs: KEPT_SPEND_MS },
+})
+
 let w: RagequitWorld
 let spend: SpentNote
 let t: TransferWorld
@@ -68,7 +79,14 @@ describe("sealSpend", () => {
 		const built = ["simulate", "notes", "creation", "seal"]
 		expect(h.calls).toEqual(["endpoints", `readPin ${ENCLAVE}`, "consent", "held", "nhkOf", ...built])
 		const exit = { payee: w.request.exits[0]!.payee, amount: "25", label: new Fr(LABEL).toString() }
-		expect(h.consents).toEqual([{ accounts: [w.owner.address.toString()], tee: ENCLAVE, operation: "sealSpend", exit }])
+		expect(h.consents).toEqual([{ accounts: [w.owner.address.toString()], ...sealAndSend(w.core), exit }])
+		// The key that opens the enclave's answer stays with the kept spend; the page gets a handle that opens nothing.
+		const kept = h.seals.kept.byHandle(result.handle, h.clock.now)!
+		expect([result.handle, Object.keys(result).sort()]).toEqual([
+			bytesToHex(new Uint8Array(16).fill(1)),
+			["anchor", "handle", "ok", "payload", "tx"],
+		])
+		expect(JSON.stringify(result)).not.toContain(bytesToHex(kept.responseKey).slice(2))
 		const [{ x, y, plaintext }] = h.sealed as [(typeof h.sealed)[number]]
 		expect([x, y]).toEqual([word("11"), word("22")])
 		// Padded with spaces to the smallest bucket, so the sealed length shows the host only the bucket.
@@ -191,7 +209,13 @@ describe("sealSpend", () => {
 		expect([h.count("simulate"), h.count("seal")]).toEqual([1, 1])
 
 		const open = h.holdSimulation()
-		const pair = [h.ask(intent("06")), h.ask(intent("06"))]
+		const firstAt = h.clock.now
+		const earlier = h.ask(intent("06"))
+		// The second asks a second later, while the first builds past its approval.
+		await until(() => h.count("nhkOf") === 3)
+		h.clock.now += 1_000
+		const laterAt = h.clock.now
+		const pair = [earlier, h.ask(intent("06"))]
 		await until(() => h.count("nhkOf") === 4)
 		open()
 		const [a, b] = await Promise.all(pair)
@@ -199,15 +223,116 @@ describe("sealSpend", () => {
 		expect(b).toEqual(a)
 		// The second never waited its turn, which would have read the pin again.
 		expect([h.count("readPin"), h.count("simulate"), h.count("seal")]).toEqual([4, 2, 2])
+		// Both consents showed the full time, and the build they share runs from the first approval: the later approval's
+		// spend ends sooner than its consent said, never later.
+		expect(h.consents.slice(-2).map((c) => c.sends)).toEqual([
+			{ once: true, withinMs: KEPT_SPEND_MS },
+			{ once: true, withinMs: KEPT_SPEND_MS },
+		])
+		const expires = h.seals.kept.byHandle(a?.ok ? a.handle : "", h.clock.now)?.expires
+		expect(expires).toBe(firstAt + KEPT_SPEND_MS)
+		expect(expires).toBeLessThan(laterAt + KEPT_SPEND_MS)
 
 		h.pins.push(keyAt(11n, "44"))
 		expect((await h.ask()).ok).toBe(true)
 		expect(h.sealed.map((s) => s.x)).toEqual([word("11"), word("11"), word("44")])
 
-		h.clock.now = KEPT_SPEND_MS
+		h.clock.now += KEPT_SPEND_MS
 		h.pins.push(keyAt(11n, "44"))
 		await h.ask()
 		expect(h.count("seal")).toBe(4)
+	})
+
+	// Fails if a call that approved first, then waited on its account read while an identical call approved, built and
+	// kept the spend, gets that spend for longer than its own consent showed.
+	it.each([
+		["kept by the later call", false],
+		["still building for the later call", true],
+	] as const)("ends a spend two approvals share at the earlier one's window: the spend %s", async (_, building) => {
+		const h = await harness()
+		const { held } = h.deps
+		let go = () => {}
+		let waiting = false
+		h.deps.held = async () => {
+			if (h.consents.length === 1) {
+				waiting = true
+				await new Promise<void>((r) => {
+					go = r
+				})
+			}
+			return held()
+		}
+		const earlierAt = h.clock.now
+		const earlier = h.ask(intent("06"))
+		await until(() => waiting)
+		h.clock.now += 1_000
+		const open = building ? h.holdSimulation() : () => {}
+		const later = h.ask(intent("06"))
+		if (building) await until(() => h.count("simulate") === 1)
+		else await later
+		go()
+		if (building) {
+			await until(() => h.count("nhkOf") === 2)
+			open()
+		}
+		const [a, b] = await Promise.all([earlier, later])
+		expect(a).toEqual(b)
+		expect([h.count("simulate"), h.count("seal")]).toEqual([1, 1])
+		expect(h.seals.kept.byHandle(a?.ok ? a.handle : "", h.clock.now)?.expires).toBe(earlierAt + KEPT_SPEND_MS)
+	})
+
+	it("keeps a spend for its window from the user's approval, not the build's end, and a replay neither extends it nor asks for more than what is left of it", async () => {
+		const h = await harness()
+		const { consent, simulate } = h.deps
+		h.clock.now = 1_000
+		h.deps.consent = async (c) => {
+			const yes = await consent(c)
+			// The user answers the first prompt a second after it opened.
+			if (h.consents.length === 1) h.clock.now += 1_000
+			return yes
+		}
+		h.deps.simulate = async (...a) => {
+			h.clock.now += 4_000
+			return simulate(...a)
+		}
+		const first = await h.ask()
+		if (!first.ok) throw new Error(`refused ${first.refusal}`)
+		const expires = 2_000 + KEPT_SPEND_MS
+		expect(h.seals.kept.byHandle(first.handle, h.clock.now)?.expires).toBe(expires)
+		h.clock.now = expires - 1
+		expect(await h.ask()).toEqual(first)
+		expect(h.consents[1]).toEqual({ ...h.consents[0], sends: { once: true, until: expires } })
+		expect([h.count("seal"), h.seals.kept.byHandle(first.handle, h.clock.now)?.expires]).toEqual([1, expires])
+		expect(h.seals.kept.byHandle(first.handle, expires)).toBeUndefined()
+	})
+
+	/**
+	 * A replay of the kept spend's intent whose consent, showing that spend's time left, is open while `lapse` ends it:
+	 * the replay is refused as ended, and no other spend is built in its place.
+	 */
+	async function replayEndedDuringConsent(lapse: (h: Awaited<ReturnType<typeof harness>>, kept: KeptSpend) => void) {
+		const h = await harness()
+		const first = await h.ask()
+		if (!first.ok) throw new Error(`refused ${first.refusal}`)
+		const kept = h.seals.kept.byHandle(first.handle, h.clock.now)!
+		const { consent } = h.deps
+		h.deps.consent = async (c) => {
+			const yes = await consent(c)
+			lapse(h, kept)
+			return yes
+		}
+		expect(await h.ask()).toEqual(refused("SPEND_ENDED"))
+		expect([h.consents[1]?.sends, h.count("simulate"), h.count("seal")]).toEqual([{ once: true, until: kept.expires }, 1, 1])
+	}
+
+	it("refuses as ended, building nothing, a replay whose kept spend expires while its consent is open", () =>
+		replayEndedDuringConsent((h, kept) => {
+			h.clock.now = kept.expires
+		}))
+
+	it("refuses as ended, building nothing, a replay whose kept spend is sent while its consent is open, or replaced by another of the same intent", async () => {
+		await replayEndedDuringConsent((h, kept) => h.seals.kept.take(kept))
+		await replayEndedDuringConsent((h, kept) => h.seals.kept.keep({ ...kept, handle: `0x${"77".repeat(16)}` }, h.clock.now))
 	})
 
 	it("never rolls the recipient back for an earlier block's read, nor deletes an entry for it, and refuses it when it names another key", async () => {
@@ -371,8 +496,9 @@ describe("sealSpend, a screened transfer", () => {
 		const built = ["simulate", "rootRecord", "notes", "creation", "seal"]
 		expect(h.calls).toEqual([...SEEN, "consent", "held", "nhkOf", ...built])
 		const { to, amount, label } = transferIntent(t)
-		const transfer = { to, amount, token: t.w.core.token, label }
-		expect(h.consents).toEqual([{ accounts: [t.w.owner.address.toString()], tee: ENCLAVE, operation: "sealSpend", transfer }])
+		expect(h.consents).toEqual([
+			{ accounts: [t.w.owner.address.toString()], ...sealAndSend(t.w.core), transfer: { to, amount, label } },
+		])
 		const request = await ValidityRequestV1Schema.parseAsync(JSON.parse(h.sealed[0]!.plaintext).params)
 		const outputs = await outputsUnder(Fr.fromHexString(word("05")), t.w)
 		const siloedNoteHashes = outputs.map((o) => new Fr(o.siloed).toString())
@@ -548,10 +674,10 @@ describe("sealSpend, a screened send from several labels and a screened exit", (
 			const parts = asked.parts.map((p) => ({ label: p.label, amount: p.amount.toString() }))
 			const what =
 				asked.kind === "screened-labels"
-					? { transferLabels: { to: asked.to, token, parts } }
-					: { exitLabels: { payee: asked.payee, token, parts } }
+					? { transferLabels: { to: asked.to, parts } }
+					: { exitLabels: { payee: asked.payee, parts } }
 			const owner = world.w.owner.address.toString()
-			expect(h.consents, kind).toEqual([{ accounts: [owner], tee: ENCLAVE, operation: "sealSpend", ...what }])
+			expect(h.consents, kind).toEqual([{ accounts: [owner], ...sealAndSend(world.w.core), ...what }])
 			const request = await ValidityRequestV1Schema.parseAsync(JSON.parse(h.sealed[0]!.plaintext).params)
 			const outputs = await outputsUnder(Fr.fromHexString(word("05")), world.w)
 			const siloedNoteHashes = outputs.map((o) => new Fr(o.siloed).toString())

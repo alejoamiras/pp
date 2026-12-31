@@ -1,8 +1,9 @@
 import { AztecAddress as SdkAddress } from "@aztec-labs/aztec.js/addresses"
 import type { ExecutionPayload } from "@aztec-labs/aztec.js/tx"
+import { jsonStringify } from "@aztec-labs/foundation/json-rpc"
 import { parseSignedAspLists, verifiedAspRecord } from "@pp/bridge-core/asp-record"
 import { screenedTransferCalls } from "@pp/bridge-core/transfer-payload"
-import { linkHashV1 } from "@pp/bridge-spec/aztec/link"
+import { SealSpendResultSchema } from "@pp/bridge-core/wallet-schema"
 import { type LabelState, pathFor, SPEND_WINDOW } from "@pp/label-paths"
 import type { Hex, PublicClient } from "viem"
 import { describe, expect, test, vi } from "vitest"
@@ -11,24 +12,26 @@ import { MARGIN, OTHER_KEY, RECORD, SIGNED_AT, served, signedBeforeTip, TIP, TRU
 import { REGISTRATION_LEAF, registryReads } from "../../test-utils/enclave-registration"
 import { signerGoneElsewhere } from "../../test-utils/signer"
 import {
-	ANCHOR,
-	ATTESTED,
+	CIPHERTEXT,
+	clear,
 	FROM,
+	fronting,
 	grantOf,
 	grantWithout,
+	HANDLE,
 	honest,
-	LINK,
+	inClear,
 	listing,
 	outcome,
 	PIN,
 	type RigOptions,
 	refusal,
-	refusing,
-	S1,
+	SEALED,
 	spendRig,
 	TARGETS,
 	TEE,
 	type Tamper,
+	walletRefusing,
 	word,
 } from "../../test-utils/screened-spend"
 import { messageOf } from "../errors"
@@ -62,11 +65,11 @@ const STEPS = [
 	"epoch",
 	"seal",
 	"anchor",
-	"sign",
-	"check",
+	"relay",
 	"epoch",
 	"page-handoff",
 	"send",
+	"wallet-send",
 ]
 
 describe("the page's private send through the wallet's seal", () => {
@@ -112,22 +115,12 @@ describe("the page's private send through the wallet's seal", () => {
 	// it, or if the page's own build of the payload differs from the wallet's on the record's path: then every honest send
 	// would read as `SPEND_MISMATCH`, or a wallet's other transfer would pass.
 	test("asks the wallet for the transfer under the record as served, and checks its payload on the record's path", async () => {
-		const publish = vi.fn(async () => S1)
-		const r = rig({ publish })
+		const r = rig()
 		expect(await outcome(r.run())).toBe("sent")
 		const [intent] = r.intents()
 		expect(intent).toMatchObject({ v: 1, kind: "screened", from: FROM, to: TO, amount: "50", record: served() })
 		expect(BigInt(intent?.label ?? 0)).toBe(SEND.label)
 		expect(r.wallet.sealSpendRequest.mock.calls[0]?.[1]).toBe(TEE)
-		const [leaf, , asked] = publish.mock.calls[0] as unknown as [unknown, unknown, Record<string, unknown>]
-		expect(leaf).toEqual({ tee: TEE, index: REGISTRATION_LEAF })
-		expect(asked).toEqual({
-			kind: "screened",
-			tee: TEE,
-			linkHash: linkHashV1(LINK.core),
-			anchorHash: ANCHOR.hash,
-			exitMessageHashes: [],
-		})
 		const another = async (i: string) => {
 			const answer = (await honest(i)) as { tx: ExecutionPayload }
 			const { snapshot } = verifiedAspRecord(parseSignedAspLists(JSON.parse(served())), TRUST, TIP)
@@ -137,6 +130,28 @@ describe("the page's private send through the wallet's seal", () => {
 			return { ...answer, tx: { ...answer.tx, calls } }
 		}
 		expect(await outcome(rig({ seal: another }).run())).toBe("SPEND_MISMATCH")
+	})
+
+	// Fails if the page asks the front for anything but the wallet's sealed request, hands the wallet anything but the
+	// front's answer as written under the seal's handle, or reads a reply key: the answer is the wallet's alone to open.
+	test("relays the wallet's sealed request, and hands the wallet the front's answer unopened under the seal's handle", async () => {
+		const relayed: string[] = []
+		let keyReads = 0
+		const r = rig({
+			front: async (payload) => {
+				if (payload.includes('"encrypted"')) relayed.push(payload)
+				return fronting()(payload)
+			},
+		})
+		r.wallet.sealSpendRequest.mockImplementation(async (intent: string) => {
+			const sealed = await SealSpendResultSchema.parseAsync(JSON.parse(jsonStringify(await honest(intent))))
+			return Object.defineProperty(sealed, "responseKey", { enumerable: true, get: () => ++keyReads })
+		})
+		expect(await outcome(r.run())).toBe("sent")
+		const payload = Buffer.from("ab".repeat(80), "hex").toString("base64")
+		expect(relayed.map((p) => JSON.parse(p))).toEqual([{ method: "encrypted", payload }])
+		expect(r.wallet.sendSealedSpend.mock.calls).toEqual([[HANDLE, CIPHERTEXT]])
+		expect(keyReads).toBe(0)
 	})
 
 	// Fails if a label the record leaves out reads as one sentence whatever the posted list says and whichever record is
@@ -158,7 +173,7 @@ describe("the page's private send through the wallet's seal", () => {
 
 	// Fails if a refusal of the record by the wallet or by the enclave loses what the page's sentence says: the record's
 	// age where it was checked and the oldest one taken, or the enclave's limit for these notes; the enclave's other
-	// refusals of a record read as the record's.
+	// refusals of a record read as the record's. The enclave's reach the page in the wallet's answer, as nothing sent.
 	test.each([
 		[
 			"the wallet's too old, its age read at the tip then",
@@ -177,13 +192,13 @@ describe("the page's private send through the wallet's seal", () => {
 		],
 		[
 			"the enclave's too old, its age read at the anchor",
-			{ anchorSec: SIGNED_AT + 1260n, sign: refusing("S1_ASP_STALE") },
-			{ code: "ASP_RECORD_STALE", ageMin: 21, limitMin: 15 },
+			{ anchorSec: SIGNED_AT + 1260n, ...walletRefusing("S1_ASP_STALE") },
+			{ nothingSent: { code: "ASP_RECORD_STALE", ageMin: 21, limitMin: 15 } },
 		],
-		["the enclave's bad signature", { sign: refusing("S1_ASP_SIGNATURE") }, { code: "ASP_RECORD_UNTRUSTED" }],
-		["the enclave's malformed record", { sign: refusing("S1_ASP_RECORD") }, { code: "ASP_RECORD_UNTRUSTED" }],
-		["the enclave's limit for these notes", { sign: refusing("CAP_REACHED") }, "SEND_CAP_REACHED"],
-		["another of the enclave's refusals", { sign: refusing("S1_UNBALANCED") }, "SIGNER_REFUSED"],
+		["the enclave's bad signature", walletRefusing("S1_ASP_SIGNATURE"), { nothingSent: { code: "ASP_RECORD_UNTRUSTED" } }],
+		["the enclave's malformed record", walletRefusing("S1_ASP_RECORD"), { nothingSent: { code: "ASP_RECORD_UNTRUSTED" } }],
+		["the enclave's limit for these notes", walletRefusing("CAP_REACHED"), { nothingSent: "SEND_CAP_REACHED" }],
+		["another of the enclave's refusals", walletRefusing("S1_UNBALANCED"), { nothingSent: "SIGNER_REFUSED" }],
 	] as [string, RigOptions, unknown][])("%s", async (_, o, said) => {
 		expect(await refusal(rig(o).run())).toEqual(said)
 	})
@@ -203,22 +218,22 @@ describe("the page's private send through the wallet's seal", () => {
 
 	// Fails if the enclave's refusal of a label the page's own check found on this record is said through the posted list,
 	// as a label left out: the request's members and spends differ, or its path proves neither root, which is the signer's.
-	test.each(["S1_ASP_NOT_MEMBER", "S1_ASP_LABELS"])(
+	test.each(["S1_ASP_NOT_MEMBER", "S1_ASP_LABELS"] as const)(
 		"the enclave's %s reads as the signer's refusal, with no posted-list read",
 		async (code) => {
-			const r = rig({ posted: async () => "ACTIVE", postedL1Block: RECORD.l1Block - 1n, sign: refusing(code) })
-			expect(await refusal(r.run())).toBe("SIGNER_REFUSED")
+			const r = rig({ posted: async () => "ACTIVE", postedL1Block: RECORD.l1Block - 1n, ...walletRefusing(code) })
+			expect(await outcome(r.run())).toBe("nothing sent: SIGNER_REFUSED")
 			expect(r.events).not.toContain("posted")
 			expect(r.events.filter((e) => e === "tip")).toHaveLength(1)
 		},
 	)
 
-	// Fails if a drop of the intent while the send waits for the record's read lets the attempt ask the wallet to seal, or one after the
-	// signing request lets it be handed to the wallet or reach the page's own hand-off hook: the page would send an intent
-	// it dropped, or hold the account for a send that never left.
+	// Fails if a drop of the intent while the send waits for the record's read lets the attempt ask the wallet to seal, or one during
+	// the relay lets it be handed to the wallet or reach the page's own hand-off hook: the page would send an intent it
+	// dropped, or hold the account for a send that never left.
 	test.each([
 		["while the send waits for the record's read", "record", STEPS.slice(0, 4)],
-		["after the signing request", "check", STEPS.slice(0, 15)],
+		["during the relay", "relay", STEPS.slice(0, 14)],
 	])("an attempt a drop overtook %s sends nothing", async (_, at, steps) => {
 		let forget = () => {}
 		const dropAt = (step: string) => {
@@ -230,15 +245,16 @@ describe("the page's private send through the wallet's seal", () => {
 				dropAt("record")
 				return new Response(served())
 			},
-			publish: async () => {
-				dropAt("check")
-				return S1
+			sealedAnswer: async () => {
+				dropAt("relay")
+				return SEALED
 			},
 		})
 		forget = r.forget
 		expect(await outcome(r.run())).toBe("CONTEXT_CHANGED")
 		expect(r.events.filter((e) => e !== "record")).toEqual(steps)
 		expect(r.wallet.sealSpendRequest).toHaveBeenCalledTimes(at === "record" ? 0 : 1)
+		expect(r.wallet.sendSealedSpend).not.toHaveBeenCalled()
 	})
 
 	// Fails if a record the page refuses outranks a drop made while the send waited for its read, or the page checks it at all: the page
@@ -300,12 +316,12 @@ describe("the page's private send through the wallet's seal", () => {
 			}),
 		],
 		[
-			"a forget during the enclave's request, then its refusal",
-			"sign",
+			"a forget during the enclave's request, then the front's refusal in the clear",
+			"relay",
 			(drop: () => void): RigOptions => ({
-				sign: async (...request) => {
+				sealedAnswer: async () => {
 					drop()
-					return refusing("S1_ASP_NOT_MEMBER")(...request)
+					return clear("UNAVAILABLE")
 				},
 			}),
 		],
@@ -353,15 +369,15 @@ describe("the page's private send through the wallet's seal", () => {
 					return settle(answer)
 				}) as never,
 			}
-			const sign = vi.fn(refusing("BUSY"))
-			const r = rig({ reads: held, sign })
+			const sealedAnswer = vi.fn(async () => clear("BUSY"))
+			const r = rig({ reads: held, sealedAnswer })
 			const dropped = outcome(r.run())
 			await reached
 			r.forget()
 			expect(await outcome(r.run())).toBe("SIGNER_BUSY")
 			release()
 			expect(await dropped).toBe("CONTEXT_CHANGED")
-			expect(sign).toHaveBeenCalledTimes(1)
+			expect(sealedAnswer).toHaveBeenCalledTimes(1)
 			await outcome(r.run())
 			const [, newer, next] = r.intents().map((i) => i.outputSeed)
 			expect(next).toBe(newer)
@@ -446,16 +462,16 @@ describe("the page's private send through the wallet's seal", () => {
 		expect(next).not.toBe(first)
 	})
 
-	// Fails if a verdict on the signer that another step wrote after this send's own check lets the send's signing request
+	// Fails if a verdict on the signer that another step wrote after this send's own check lets the send's relayed request
 	// reach the enclave, or the send reach the wallet, while the page says it sends nothing more through the signer; or if
 	// that refusal drops the seed, which the page's other refusals before the handoff keep.
-	test("a verdict written while the wallet seals stops the send's signing request, and keeps its seed", async () => {
+	test("a verdict written while the wallet seals stops the send's relay, and keeps its seed", async () => {
 		let elsewhere = async () => {}
 		const requests: string[] = []
 		const r = rig({
 			front: async (payload) => {
 				requests.push(payload)
-				return ATTESTED
+				return fronting()(payload)
 			},
 			seal: async (intent) => {
 				await elsewhere()
@@ -467,6 +483,7 @@ describe("the page's private send through the wallet's seal", () => {
 		expect(r.events).toEqual(STEPS.slice(0, 13))
 		// The other step's own request alone: the send's left nothing.
 		expect(requests.filter((p) => p === "{}")).toHaveLength(1)
+		expect(requests.filter((p) => p.includes('"encrypted"'))).toEqual([])
 		elsewhere = async () => {}
 		await r.sealer.watch.check()
 		expect(await outcome(r.run())).toBe("sent")
@@ -487,7 +504,7 @@ describe("the page's private send through the wallet's seal", () => {
 	// Fails if a repeat of the same transfer draws a new seed, so the wallet builds and seals again, or if the page's drop
 	// leaves the next attempt on the old one.
 	test("keeps one seed per transfer until the page drops it", async () => {
-		const r = rig({ sign: refusing("BUSY") })
+		const r = rig(inClear("BUSY"))
 		expect(await outcome(r.run())).toBe("SIGNER_BUSY")
 		await outcome(r.run())
 		r.forget()
@@ -519,7 +536,12 @@ describe("the page's send of several labels in one sealed transaction", () => {
 		expect(intent).toMatchObject({ kind: "screened-labels", from: FROM, to: TO, record: listing(EIGHT_LABELS).text })
 		expect(partsAt(intent)).toEqual([...labels].sort((a, b) => (a < b ? -1 : 1)).map((label) => [label, amountOf(label)]))
 		expect(r.events.filter((e) => e === "notes")).toHaveLength(labels.length)
-		expect(r.events.filter((e) => ["seal", "sign", "send"].includes(e))).toEqual(["seal", "sign", "send"])
+		expect(r.events.filter((e) => ["seal", "relay", "send", "wallet-send"].includes(e))).toEqual([
+			"seal",
+			"relay",
+			"send",
+			"wallet-send",
+		])
 	})
 
 	// Fails if the page takes a payload of the same labels with an amount or a path in another label's slot: the token
@@ -543,7 +565,7 @@ describe("the page's send of several labels in one sealed transaction", () => {
 			},
 		],
 		["two labels' paths swapped", (i, paths) => [i, new Map([...paths].map(([label], k, all) => [label, all[1 - k]![1]]))]],
-	])("refuses %s as SPEND_MISMATCH, before the signing request", async (_, tamper) => {
+	])("refuses %s as SPEND_MISMATCH, before the relay", async (_, tamper) => {
 		const r = rig({ seal: (intent) => honest(intent, tamper) })
 		expect(
 			await outcome(
@@ -553,7 +575,7 @@ describe("the page's send of several labels in one sealed transaction", () => {
 				]),
 			),
 		).toBe("SPEND_MISMATCH")
-		expect(r.events).not.toContain("sign")
+		expect(r.events).not.toContain("relay")
 	})
 
 	// Fails if notes spent since the plan (in another tab) reach the wallet's seal: it would build a transaction the

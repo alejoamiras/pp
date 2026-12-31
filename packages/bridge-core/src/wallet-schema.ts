@@ -1,16 +1,20 @@
 /**
- * The wallet method this repository adds to the Aztec wallet SDK's `WalletSchema`, `sealSpendRequest`. The wallet frame
- * and the page both register it, so each side validates the other's half; it answers with its result or one refusal
- * from a closed list. The page sends a spend intent (a ragequit, or a screened transfer or exit under the ASP's signed
- * record) and an enclave address; the wallet builds the payload and its validity request itself, and gets back the
- * sealed request, the anchor it was built at and the payload. A wallet never seals a request the page drafted, so no
- * page can have the account's keys sealed into a request that spends nothing.
+ * The wallet methods this repository adds to the Aztec wallet SDK's `WalletSchema`: `sealSpendRequest` and
+ * `sendSealedSpend`. The wallet frame and the page both register them, so each side validates the other's half; each
+ * answers with its result or one refusal from a closed list. The page sends a spend intent (a ragequit, or a screened
+ * transfer or exit under the ASP's signed record) and an enclave address; the wallet builds the payload and its
+ * validity request itself, and gets back the sealed request, a handle to it, the anchor it was built at and the
+ * payload. The page relays the sealed request to the enclave and hands its sealed answer back with the handle; the
+ * wallet opens it, checks the S1 against its own request and sends the spend. A wallet never seals a request the page
+ * drafted, and the page holds no key that opens the enclave's answer. `packages/bridge-core/WALLET.md` states what a
+ * wallet must do around these methods.
  *
  * A wallet pads each request with `padValidityRequest` (`@pp/tee-seal`) before it seals it, as the page does, so the
  * host in front of the enclave sees only the request's bucket.
  */
 import { ExecutionPayloadSchema } from "@aztec-labs/aztec.js/wallet"
 import { BN254_P, exitContentV1, MAX_SUBTREE_DEPTH, ragequitContentV1, U128_MAX } from "@pp/bridge-spec"
+import { VALIDITY_REFUSALS } from "@pp/tee-policy/refusals"
 import type { Address, Hex } from "viem"
 import { z } from "zod"
 import { TEE_PIN_REFUSALS } from "./client/tee-pin"
@@ -49,6 +53,11 @@ export const SPEND_WALLET_REFUSALS = [
 	"SIMULATION_FAILED",
 	/** One build is running and two are waiting. */
 	"SPEND_BUSY",
+	/**
+	 * A replay's kept spend ended while its consent was open: it was sent or is being sent, it was refused or replaced, or
+	 * it ran past the time that consent showed. This call built and sent nothing.
+	 */
+	"SPEND_ENDED",
 	// A screened transfer's record: checked before consent, at the tip, and again at the simulation's anchor.
 	/** Too old: less than the wallet's margin of the window is left. */
 	"ASP_RECORD_STALE",
@@ -66,24 +75,86 @@ export const SPEND_WALLET_REFUSALS = [
 export type SpendWalletRefusal = (typeof SPEND_WALLET_REFUSALS)[number]
 
 /**
- * The only messages a wallet's `sendTx` fails with when it refuses a send on a policy generation, or a protected send
- * fails: no other text of such a send crosses. Every one but `SPEND_SEND_UNCERTAIN` means nothing was sent.
+ * How a send fails on a policy generation: `sendSealedSpend`'s last codes, and the messages a wallet's `sendTx` refuses
+ * a send with, all but `SPEND_SEND_UNCERTAIN`, which only a sealed send answers. Every one but `SPEND_SEND_UNCERTAIN`
+ * means nothing was sent. An ordinary send that `sendTx` does not refuse fails with its own error.
  */
 export const SPEND_SEND_MESSAGES = [
 	/** The wallet refused the send. */
 	"SPEND_SEND_REFUSED",
 	/** A protected send failed once the node was called, or while its receipt was awaited: it may have been sent. */
 	"SPEND_SEND_UNCERTAIN",
-	/** An earlier send still holds the wallet past its deadline; the wallet must be reloaded. */
+	/** An earlier send still holds the wallet past its deadline, until it settles or the wallet reloads. */
 	"SPEND_WALLET_STUCK",
 ] as const
 
 export type SpendSendMessage = (typeof SPEND_SEND_MESSAGES)[number]
 
 export const SPEND_SEAL_REQUEST = "sealSpendRequest"
+export const SPEND_SEND_SEALED = "sendSealedSpend"
+
+/**
+ * What the enclave's sealed answer names when it signed nothing: its policy's refusals (`@pp/tee-policy`), then its own
+ * `RPC_ERRORS`, copied because the enclave's package is not importable here. A code it adds later reads as
+ * `ENCLAVE_REFUSED`.
+ */
+export const ENCLAVE_SEALED_REFUSALS = [
+	...VALIDITY_REFUSALS,
+	"REQUEST_MALFORMED",
+	"METHOD_REFUSED",
+	"BUSY",
+	"UNAVAILABLE",
+	"CAP_REACHED",
+] as const
+
+/**
+ * Why `sendSealedSpend` sent nothing, or may have: the enclave's codes, then the wallet's check of its answer, then the
+ * send's. Every code but `SPEND_SEND_UNCERTAIN` means nothing was sent.
+ */
+export const SEALED_SEND_REFUSALS = [
+	...ENCLAVE_SEALED_REFUSALS,
+	/** The enclave's answer names a code that is none of the enclave's above. */
+	"ENCLAVE_REFUSED",
+	/** The answer is longer than `MAX_SEALED_ANSWER_CHARS`, is not base64, does not open under the request's key, or is no answer. */
+	"RESPONSE_MALFORMED",
+	/** The S1 is not one the enclave signed for the wallet's own request, at its registration leaf. */
+	"S1_INVALID",
+	/** The enclave's registry holds no registration of its key for the request's link. */
+	"SIGNER_UNREGISTERED",
+	/** The L1→L2 tree at the request's anchor does not hold that registration. */
+	"SIGNER_NOT_IN_ANCHOR",
+	/** The node's answers about that registration contradict each other. */
+	"NODE_INCONSISTENT",
+	/** A read of the registry failed. */
+	"L1_UNAVAILABLE",
+	/**
+	 * The wallet holds no live spend and no outcome for the handle: never sealed, expired, sealed to an enclave key since
+	 * replaced, or ended by a refusal it no longer remembers. This call sent nothing; after a wallet reload, an earlier
+	 * call with the same handle may have.
+	 */
+	"SPEND_UNKNOWN",
+	...SPEND_SEND_MESSAGES,
+] as const
+
+export type SealedSendRefusal = (typeof SEALED_SEND_REFUSALS)[number]
+
+/**
+ * The refusals after which the same handle may be sent again, with a new answer to the same sealed request: the
+ * enclave was full or failed, or the wallet could not read L1. Every other refusal ends the spend: the wallet drops its
+ * entry and answers that handle with the same refusal from then on, and a new attempt is a new seal, which costs one of
+ * the notes' four digests. That includes `RESPONSE_MALFORMED`: the front's transport already protects the answer, so a
+ * garbled ciphertext inside a well-formed answer is too rare to keep the spend for.
+ */
+export const TRANSIENT_SEALED_SEND_REFUSALS = ["UNAVAILABLE", "BUSY", "L1_UNAVAILABLE"] as const satisfies readonly SealedSendRefusal[]
+
+/**
+ * The longest sealed answer a wallet decodes. The enclave pads a sealed answer's JSON to 24 KiB before it seals it
+ * (`SEALED_RESPONSE_FLOOR_BYTES`), so its base64 is under 33 KiB; twice that leaves room for a longer one.
+ */
+export const MAX_SEALED_ANSWER_CHARS = 64 * 1024
 
 const hexBytes = z.string().regex(/^0x(?:[0-9a-f]{2})+$/, "lower-case hex bytes")
-const responseKey = hexBytes.refine((h) => h.length === 2 + 32, "a 16-byte response key")
+const handle = hexBytes.refine((h) => h.length === 2 + 32, "a 16-byte handle")
 /**
  * A field element of at least `min` as one 32-byte lower-case word: one spelling per value, so equal values are equal
  * strings on both sides. One predicate per rule, since zod runs a schema's later checks on a value an earlier one refused.
@@ -227,8 +298,11 @@ export const SealSpendResultSchema = z.discriminatedUnion("ok", [
 			ok: z.literal(true),
 			/** The sealed validity request: `enc (65 bytes) ‖ ciphertext+tag`, as `@pp/tee-seal`'s `sealRequest` writes it. */
 			payload: hexBytes,
-			/** The 16-byte key that alone opens this request's response; it belongs to this one request. */
-			responseKey,
+			/**
+			 * 16 random bytes that name the wallet's kept spend for `sendSealedSpend`, and open nothing. A replay of the same
+			 * intent gets the same handle while the spend is kept.
+			 */
+			handle,
 			/** The block the wallet simulated at, which the request and its S1 are anchored to. */
 			anchor: z.object({ number: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER), hash: field }).strict(),
 			/** The payload the wallet built and simulated, in the SDK's own `sendTx` schema. */
@@ -249,14 +323,38 @@ export const SealSpendRequestSchema = z.function({
 	output: SealSpendResultSchema,
 })
 
+/** `sendSealedSpend`'s result: the hash of the transaction the wallet sent, or one refusal. `strict` on both arms. */
+export const SendSealedSpendResultSchema = z.discriminatedUnion("ok", [
+	z.object({ ok: z.literal(true), txHash: field }).strict(),
+	z.object({ ok: z.literal(false), refusal: z.enum(SEALED_SEND_REFUSALS) }).strict(),
+])
+
+export type SendSealedSpendResult = z.output<typeof SendSealedSpendResultSchema>
+
 /**
- * Adds `sealSpendRequest` to `schema` (the SDK's `WalletSchema`), after any other patch; it touches no other entry and
- * writes nothing when the entry is already its own.
- * @throws Error when `schema` already holds another definition under that name
+ * `(handle, answer) => result`. `handle` is a sealed spend's (`SealSpendResultSchema`); `answer` is the `ciphertext`
+ * the enclave's front returned for that spend's `payload`, as the front wrote it. The wallet checks both itself, so a
+ * malformed one is a refusal rather than a transport error. The same handle again answers the same transaction hash,
+ * `SPEND_SEND_UNCERTAIN`, or the same refusal, for as long as the wallet runs.
+ */
+export const SendSealedSpendSchema = z.function({
+	input: z.tuple([z.string(), z.string()]),
+	output: SendSealedSpendResultSchema,
+})
+
+const METHODS: ReadonlyArray<readonly [string, unknown]> = [
+	[SPEND_SEAL_REQUEST, SealSpendRequestSchema],
+	[SPEND_SEND_SEALED, SendSealedSpendSchema],
+]
+
+/**
+ * Adds `sealSpendRequest` and `sendSealedSpend` to `schema` (the SDK's `WalletSchema`), after any other patch; it
+ * touches no other entry and writes nothing for an entry already its own.
+ * @throws Error when `schema` already holds another definition under either name, before it writes anything
  */
 export function registerWalletSchema(schema: object): void {
 	const target = schema as Record<string, unknown>
-	if (!(SPEND_SEAL_REQUEST in target)) target[SPEND_SEAL_REQUEST] = SealSpendRequestSchema
-	else if (target[SPEND_SEAL_REQUEST] !== SealSpendRequestSchema)
-		throw new Error(`WalletSchema.${SPEND_SEAL_REQUEST} is already defined by another patch`)
+	for (const [name, own] of METHODS)
+		if (name in target && target[name] !== own) throw new Error(`WalletSchema.${name} is already defined by another patch`)
+	for (const [name, own] of METHODS) if (!(name in target)) target[name] = own
 }
