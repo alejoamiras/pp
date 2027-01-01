@@ -224,7 +224,8 @@ export class Poster {
 		}
 		this.ctx.step = "aspRootAt"
 		const root = await p.aspRootAt(selected)
-		if (root === null) return this.halt("empty_set", { l1Block: selected.number })
+		// Ethereum's registry refuses a zero root, so a zero answer names no set either: no list is built or held over it.
+		if (root === null || root === 0n) return this.halt("empty_set", { l1Block: selected.number })
 		const matched = this.pool?.root === root
 		this.ctx.step = "aspApi"
 		const at = this.listAt(await this.poolFor(root, tip.time), selected, record)

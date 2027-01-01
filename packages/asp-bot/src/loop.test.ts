@@ -536,6 +536,25 @@ describe("a tick, edges", () => {
 		expect(await poster({ ...ports, aspRootAt: async () => null }).tick()).toEqual({ post: false, reason: "empty_set" })
 	})
 
+	// Fails if a zero root from Ethereum is taken as an empty list: held over the cleared record, it fails every later
+	// tick, a post included, until a restart.
+	it("reads a zero root from Ethereum as no set, holds nothing over it, and posts once Ethereum names a list", async () => {
+		const { s, ports, reset } = chain()
+		const book = new SnapshotBook()
+		const bot = poster(ports, book)
+		expect((await bot.tick()).post).toBe(true)
+		reset()
+		s.chainRoot = 0n
+		s.aspLeaves = []
+		const reasons = []
+		for (let i = 0; i < 2; i++) reasons.push((await bot.tick()).reason)
+		expect([reasons, book.body("latest")]).toEqual([["empty_set", "empty_set"], undefined])
+		s.chainRoot = root(set1)
+		s.aspLeaves = set1
+		expect((await bot.tick()).post).toBe(true)
+		expect(s.record).toMatchObject({ sequence: 3n, poolRoot: root(set1) })
+	})
+
 	it("logs a tick that fails after the stop as abandoned, by its step and fixed words, and one that failed before it as failed", async () => {
 		const { ports } = chain()
 		const lines: Record<string, unknown>[] = []
