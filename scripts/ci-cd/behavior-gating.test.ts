@@ -1411,6 +1411,7 @@ describe("CI behavior-gating guard", () => {
 			"packages/testnet/runtime-pins.json",
 			"packages/testnet/src/**",
 			"packages/testnet/deployments/**",
+			"packages/testnet/fixtures/**",
 			"packages/sepolia-fork/src/**",
 			"packages/sepolia-fork/package.json",
 			"packages/asp-bot/src/**",

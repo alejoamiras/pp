@@ -60,7 +60,11 @@ describe("the ASP record a private send checks first", () => {
 		["a record another key signed", () => served({ key: OTHER_KEY }), { code: "ASP_RECORD_UNTRUSTED" }],
 		["another bridge's record", () => served({ binding: { registry: `0x${"0b".repeat(32)}` } }), { code: "ASP_RECORD_UNTRUSTED" }],
 		["lists that are not the record's", () => served({ pool: [1n, 2n].map(aspLeaf) }), { code: "ASP_RECORD_UNTRUSTED" }],
-		["a record whose root is not its two roots'", () => served({ record: { root: 5n } }), { code: "ASP_RECORD_UNTRUSTED" }],
+		[
+			"a record whose root is not its pool root's registry root",
+			() => served({ record: { root: 5n } }),
+			{ code: "ASP_RECORD_UNTRUSTED" },
+		],
 		// Rounded apart: a second past the limit reads as a minute past it, never as the limit itself.
 		["one past the page's margin", () => signedBeforeTip(901n), { code: "ASP_RECORD_STALE", ageMin: 16, limitMin: 15 }],
 		["one past the window", () => signedBeforeTip(1500n), { code: "ASP_RECORD_STALE", ageMin: 25, limitMin: 15 }],
