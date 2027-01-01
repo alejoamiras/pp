@@ -546,9 +546,8 @@ describe("a tick, edges", () => {
 		reset()
 		s.chainRoot = 0n
 		s.aspLeaves = []
-		const reasons = []
-		for (let i = 0; i < 2; i++) reasons.push((await bot.tick()).reason)
-		expect([reasons, book.body("latest")]).toEqual([["empty_set", "empty_set"], undefined])
+		const ticks = [await bot.tick(), await bot.tick()]
+		expect([ticks, book.body("latest")]).toEqual([Array(2).fill({ post: false, reason: "empty_set" }), undefined])
 		s.chainRoot = root(set1)
 		s.aspLeaves = set1
 		expect((await bot.tick()).post).toBe(true)
