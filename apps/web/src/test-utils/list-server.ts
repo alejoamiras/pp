@@ -35,8 +35,8 @@ const heldUntilAbort = (signal?: AbortSignal | null) =>
 	new Promise<Response>((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason)))
 
 /**
- * A node that answers `latest` with `tip`, block data by hash or height, the registry's class as `classId`, storage by
- * hash, and a bot that serves `snapshots`; every request is logged.
+ * A node that answers `latest` with `tip`, block data by hash or height, the registry's class as `classId` (no
+ * contract for `null`), storage by hash, and a bot that serves `snapshots`; every request is logged.
  */
 export function chain(now: () => number = () => 0) {
 	const blocks = new Map<string, { number?: number; timestamp: number; record: RootRecord }>()
@@ -47,7 +47,7 @@ export function chain(now: () => number = () => 0) {
 		snapshots,
 		holdBot: false,
 		holdNode: false,
-		classId: REGISTRY_CLASS_ID as string,
+		classId: REGISTRY_CLASS_ID as string | null,
 		rpc: [] as { method: string; params: unknown[] }[],
 		/** Each node request's signal, in order. */
 		signals: [] as (AbortSignal | null | undefined)[],
@@ -93,7 +93,8 @@ export function chain(now: () => number = () => 0) {
 			next?.()
 			return answer
 		}
-		if (method === "node_getContract") return Response.json({ result: { currentContractClassId: s.classId } })
+		if (method === "node_getContract")
+			return Response.json({ result: s.classId === null ? null : { currentContractClassId: s.classId } })
 		const r = blocks.get(at(params[0]))?.record as RootRecord
 		const read = RECORD_LAYOUT.find((e) => e.slot === BigInt(params[2] as string))
 		return Response.json({ result: field(r[read?.field as keyof RootRecord]) })

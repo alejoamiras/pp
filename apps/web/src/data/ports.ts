@@ -582,7 +582,8 @@ export interface ListLoad {
 export interface AllowListPort {
 	/**
 	 * The record and its time, both read at one block.
-	 * @throws AllowListError `LIST_WRONG_REGISTRY` for a registry of another class than the one the page reads, or none
+	 * @throws AllowListError `LIST_WRONG_REGISTRY` for a registry of another class than the one the page reads;
+	 *   `LIST_UNAVAILABLE` for a registry address that holds no contract yet
 	 */
 	current(): Promise<AllowListView>
 	/**

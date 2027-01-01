@@ -250,7 +250,8 @@ class StackAllowList implements AllowListPort {
 
 	/**
 	 * The record and its time, both read at one block; `signal` ends both reads, so a stopped one asks nothing more.
-	 * @throws AllowListError `LIST_WRONG_REGISTRY` for a registry `readRootRecord` refuses by its class
+	 * @throws AllowListError `LIST_WRONG_REGISTRY` for a registry `readRootRecord` refuses by its class;
+	 *   `LIST_UNAVAILABLE` for an address that holds no contract at that block, which the next read asks again
 	 */
 	private async viewAt(signal?: AbortSignal): Promise<AllowListView> {
 		if (this.wrongClass) throw new AllowListError("LIST_WRONG_REGISTRY")
@@ -259,7 +260,9 @@ class StackAllowList implements AllowListPort {
 		const at = { aztecNode: this.d.nodeUrl, registry: this.d.registry, at: block.hash }
 		const record = await readRootRecord(signal ? { ...at, signal } : at).catch((err: unknown) => {
 			if (!(err instanceof RegistryClassError)) throw err
-			if (err.found !== null) this.wrongClass = true
+			// No contract yet, as at a node behind the registry's deployment, can change; a class cannot.
+			if (err.found === null) throw new AllowListError("LIST_UNAVAILABLE")
+			this.wrongClass = true
 			throw new AllowListError("LIST_WRONG_REGISTRY")
 		})
 		return { record, nowSec: block.timestamp }

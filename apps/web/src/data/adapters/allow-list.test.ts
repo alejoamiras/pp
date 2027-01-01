@@ -1,5 +1,5 @@
 import { aspLeaf, buildLeanImt, registryRoot } from "@pp/bridge-spec"
-import { type RootRecord, serializeAspSnapshot } from "@pp/label-paths"
+import { REGISTRY_CLASS_ID, type RootRecord, serializeAspSnapshot } from "@pp/label-paths"
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { served, TIP, TRUST } from "../../test-utils/asp-record"
 import { virtualTimer } from "../../test-utils/timer"
@@ -167,6 +167,17 @@ describe("the stack's allow list", () => {
 		await expect(r.port.checkRecord({ text: served(), trust: TRUST, labels: [2n] })).rejects.toMatchObject(refused)
 		expect(r.s.rpc.map((q) => q.method)).toEqual(["node_getBlockData", "node_getBlockData", "node_getContract"])
 		expect([r.s.bot, r.w.made]).toEqual([[], []])
+	})
+
+	// Fails if a registry address that holds no contract yet, as at a node behind its deployment, reads as one the page
+	// can never read, or stops the next read from asking again.
+	test("reads a registry address with no contract as unavailable, and reads the record once the contract is there", async () => {
+		const r = rig()
+		r.post(40, 1_100, recordOf(7n))
+		r.s.classId = null
+		await expect(r.port.current()).rejects.toMatchObject({ code: "LIST_UNAVAILABLE" })
+		r.s.classId = REGISTRY_CLASS_ID
+		await expect(r.port.current()).resolves.toMatchObject({ record: { sequence: 7n } })
 	})
 
 	test("the same roots under a new sequence cost no download, no load and no progress", async () => {
