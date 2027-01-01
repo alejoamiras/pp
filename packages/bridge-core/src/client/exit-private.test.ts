@@ -1,6 +1,7 @@
 import { Fr } from "@aztec-labs/foundation/curves/bn254"
 import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
 import { BN254_P, type LabelPath } from "@pp/bridge-spec"
+import { REGISTRY_CLASS_ID } from "@pp/label-paths"
 import vectors from "@pp/bridge-spec/vectors/v1.json" with { type: "json" }
 import { type Address, getAddress, toHex } from "viem"
 import { beforeAll, describe, expect, it } from "vitest"
@@ -26,12 +27,12 @@ beforeAll(async () => {
 })
 
 /** A node serving the hub, the token and the registry at the given classes; absent means no instance. */
-function node(o: { hub?: string | null; token?: string | null; registry?: bigint; registryDeployed?: boolean } = {}): ExitPrivateNode {
+function node(o: { hub?: string | null; token?: string | null; registry?: bigint; registryClass?: string | null } = {}): ExitPrivateNode {
 	const registry = o.registry ?? REGISTRY
 	const served = new Map<bigint, string | null>([
 		[BigInt(HUB), o.hub === undefined ? classes.hub : o.hub],
 		[BigInt(TOKEN), o.token === undefined ? classes.token : o.token],
-		[registry, o.registryDeployed === false ? null : "0x01"],
+		[registry, o.registryClass === undefined ? REGISTRY_CLASS_ID : o.registryClass],
 	])
 	return {
 		getContract: async (address) => {
@@ -89,7 +90,7 @@ describe("exitPrivatePayload", () => {
 		["a label of p", { label: BN254_P }, "LabelOutOfRange"] as const,
 		["a path deeper than 19", { path: deep }, "DepthOutOfRange"] as const,
 		[
-			"a depth-0 path, which joins no subtree",
+			"a depth-0 path, which proves a leaf equal to the root",
 			{ path: { index: 0, depth: 0, siblings: Array<bigint>(19).fill(0n) } },
 			"DepthOutOfRange",
 		] as const,
@@ -123,7 +124,13 @@ describe("exitPrivatePayload", () => {
 		["a hub of another class (an older generation)", { hub: "0x2a" }, "HubClass"],
 		["a token of another class", { token: "0x2b" }, "TokenClass"],
 		["a hub without a registry", { registry: 0n }, "NoRegistry"],
-		["a registry address with no contract", { registryDeployed: false }, "NoRegistry"],
+		["a registry address with no contract", { registryClass: null }, "NoRegistry"],
+		// Its record has another layout, which the token's check cannot read.
+		[
+			"a registry of the earlier class",
+			{ registryClass: "0x0199a182f6f4e5d6ecd0392232d73d762397114eb0f1771cdb434ece06f10c8b" },
+			"RegistryClass",
+		],
 	] as const)("answers STAGE_UNSUPPORTED for %s", async (_, o, source) => {
 		await expect(exitPrivatePayload({ deployment: D, node: node(o) }, request())).rejects.toMatchObject({
 			code: "STAGE_UNSUPPORTED",

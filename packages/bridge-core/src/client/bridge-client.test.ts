@@ -4,6 +4,7 @@ import { getContractClassFromArtifact } from "@aztec-labs/stdlib/contract"
 import { GasFees } from "@aztec-labs/stdlib/gas"
 import { deriveStorageSlotInMap } from "@aztec-labs/stdlib/hash"
 import type { LabelPath } from "@pp/bridge-spec"
+import { REGISTRY_CLASS_ID } from "@pp/label-paths"
 import { BOUNDED_HTTP_KEY } from "@pp/l1-http"
 import { type Address, type Hex, type PublicClient, toHex } from "viem"
 import { describe, expect, expectTypeOf, it, vi } from "vitest"
@@ -58,11 +59,16 @@ const OTHER: Address = "0x00000000000000000000000000000000000000b5"
 const ROLLUP: Address = "0x00000000000000000000000000000000000000b2"
 const TEE_REGISTRY: Address = "0x00000000000000000000000000000000000000b7"
 const PORTAL_SLOT = await deriveStorageSlotInMap(tokenBridgeHubArtifact.storageLayout.portal_of!.slot, new Fr(7n))
+const REGISTRY_SLOT = tokenBridgeHubArtifact.storageLayout.registry!.slot
+const ASP_REGISTRY = 0x9e9n
 
-/** The hub's storage binds the asset to token 7 and records `portal` for it; the SponsoredFPC's balance is the other read. */
+/**
+ * The hub's storage binds the asset to token 7, records `portal` for it and names the ASP registry; the SponsoredFPC's
+ * balance is the other read.
+ */
 const storageWith = (portal: bigint) => async (_block: unknown, contract: { toString(): string }, at?: Fr) => {
 	if (BigInt(contract.toString()) !== BigInt(HUB)) return new Fr(10n ** 18n)
-	return new Fr(at?.equals(PORTAL_SLOT) ? portal : 7n)
+	return new Fr(at?.equals(PORTAL_SLOT) ? portal : at?.equals(REGISTRY_SLOT) ? ASP_REGISTRY : 7n)
 }
 
 /** The reads `assertGenerationBindings` makes, answering as a generation bound to `manifest()` would. */
@@ -140,8 +146,9 @@ function setup(o: Setup = {}) {
 			l1ContractAddresses: { rollupAddress: ROLLUP, inboxAddress: INBOX, outboxAddress: OUTBOX },
 		})),
 		getPublicStorageAt: vi.fn(storageWith(BigInt(PORTAL))),
-		// This commit's hub at HUB, its token everywhere else (the registry included, which need only exist).
+		// This commit's hub at HUB, its registry at ASP_REGISTRY and its token everywhere else.
 		getContract: vi.fn(async (address: { toString(): string }) => {
+			if (BigInt(address.toString()) === ASP_REGISTRY) return { address, currentContractClassId: Fr.fromHexString(REGISTRY_CLASS_ID) }
 			const artifact = BigInt(address.toString()) === BigInt(HUB) ? tokenBridgeHubArtifact : labelledTokenArtifact
 			return { address, currentContractClassId: (await getContractClassFromArtifact(artifact)).id }
 		}),
