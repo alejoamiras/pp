@@ -201,13 +201,15 @@ describe("parseSignedAspLists: the version-2 wire form", () => {
 		)
 	})
 
-	it("keeps an upper bound on a record's text within the text a screened intent may carry", () => {
+	it("keeps an upper bound on a record's text within the text a screened intent may carry, with no room for a second list", () => {
 		// No record can exist with these values (u64 fields at p - 1, one leaf repeated): each field and leaf is at its widest.
 		const most = BN254_P - 1n
 		const full = Array<bigint>(MAX_LEAVES).fill(most)
 		const record = Object.fromEntries(Object.keys(RECORD).map((k) => [k, most])) as AspRecordV2
 		const bound = { signed: { record, signedAt: most, signature: `0x${"ff".repeat(65)}` as Hex }, lists: { pool: full } }
-		expect(serializeSignedAspLists(bound).length).toBeLessThanOrEqual(MAX_ASP_RECORD_BYTES)
+		const text = serializeSignedAspLists(bound).length
+		expect(text).toBeLessThanOrEqual(MAX_ASP_RECORD_BYTES)
+		expect(MAX_ASP_RECORD_BYTES - text).toBeLessThan(4096)
 	})
 
 	it("reads back the committed record vectors and the claims-world fixture's record, and the vectors' signatures pass", async () => {

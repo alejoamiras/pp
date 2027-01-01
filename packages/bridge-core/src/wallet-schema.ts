@@ -170,11 +170,11 @@ const amount = z
 	.transform((s) => BigInt(s))
 
 /**
- * The longest record text a screened intent carries: both lists full (`MAX_LEAVES` each, the registry's bound), every
- * leaf a 77-digit decimal in quotes with its comma, and 4 KiB for the signed record around them. The schema refuses
+ * The longest record text a screened intent carries: the pool list full (`MAX_LEAVES`, the registry's bound), every
+ * leaf a 77-digit decimal in quotes with its comma, and 4 KiB for the signed record around it. The schema refuses
  * a longer one; a wallet bounds the intent's whole text from it before parsing.
  */
-export const MAX_ASP_RECORD_BYTES = 2 * 2 ** MAX_SUBTREE_DEPTH * 80 + 4096
+export const MAX_ASP_RECORD_BYTES = 2 ** MAX_SUBTREE_DEPTH * 80 + 4096
 
 /** 20 bytes, any case; the wallet checks a mixed-case checksum and the portal (`assertExitPayee`) itself. */
 const payee = z.custom<Address>((v) => typeof v === "string" && /^0x[0-9a-fA-F]{40}$/.test(v), "a 20-byte address")
