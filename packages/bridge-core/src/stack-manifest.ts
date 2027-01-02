@@ -43,15 +43,14 @@ const word = z
 	.regex(/^0x[0-9a-fA-F]{64}$/, "expected a 32-byte 0x hex word")
 	.transform((w) => w as Hex)
 /**
- * The ASP registry's constructor arguments as deployed, which its address commits to; its poster and intake rotate
- * later, these never do. The ASP key and window come together, and a record written before the registry took them
+ * The ASP registry's constructor arguments as deployed, which its address commits to; its poster rotates later, these
+ * never do. The ASP key and window come together, and a record written before the registry took them
  * has neither; its constructor refuses a zero key and a zero window.
  */
 const registryArgsSchema = z
 	.object({
 		admin: aztecAddress,
 		poster: aztecAddress,
-		birthIntake: aztecAddress,
 		aspSigner: evmAddress.refine((a) => BigInt(a) !== 0n, "expected a non-zero address").optional(),
 		aspWindowSec: z
 			.number()
@@ -150,10 +149,9 @@ const botSchema = z
 	.object({
 		url: httpUrl,
 		poster: aztecAddress,
-		birthIntake: aztecAddress,
 		/**
-		 * The file, beside the manifest, holding the latest record the bot's ASP key signed with its lists, in the
-		 * version-1 wire form (`parseSignedAspLists`). A bare name, so a manifest can point a reader at no other file.
+		 * The file, beside the manifest, holding the latest record the bot's ASP key signed with its list, in the
+		 * version-2 wire form (`parseSignedAspLists`). A bare name, so a manifest can point a reader at no other file.
 		 */
 		aspRecordFile: z
 			.string()

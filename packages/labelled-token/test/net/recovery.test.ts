@@ -10,7 +10,6 @@ import { attach, balance, type Deployed, type Device, deployStage, seeded, sendO
 
 const L = 0x1abe1n
 const POOL = tree([L])
-const BIRTH = tree([0xb4abe1n])
 const nodeUrl = inject("nodeUrl")
 
 let deployed: Deployed
@@ -69,13 +68,13 @@ describe("leaving from a restored device", () => {
 		// The mint reaches the holder under its own secret; the exact send to itself leaves no change, so its one
 		// note goes out under the pair's interactive handshake.
 		await seed(mine.stub.methods.mint(deployed.token.address, holder.from, 40n, L)).send(sendOpts(holder) as never)
-		await registry.post(POOL.root, BIRTH.root)
+		await registry.post(POOL.root)
 		await settled(
 			() => balance(mine.token, holder.from),
 			(v) => v === 40n,
 			"the minted balance",
 		)
-		await seed(mine.token.methods.transfer_private(holder.from, 40n, L, POOL.path(L, BIRTH.root))).send(sendOpts(holder) as never)
+		await seed(mine.token.methods.transfer_private(holder.from, 40n, L, POOL.path(L))).send(sendOpts(holder) as never)
 
 		const restored = await restoredDevice()
 		await stays(() => balance(restored.token, restored.device.from), 0n)

@@ -15,7 +15,7 @@ import type { FeePaymentMethod } from "@aztec-labs/aztec.js/fee"
 import { TxExecutionResult } from "@aztec-labs/aztec.js/tx"
 import { type AbiType, decodeFunctionSignature, encodeArguments, EventSelector, type FunctionAbi } from "@aztec-labs/stdlib/abi"
 import { computeL2ToL1MessageHash } from "@aztec-labs/stdlib/hash"
-import { aspLeaf, buildLeanImt, combinedPath, combineRoots, exitContentV1, POOL_SIDE, ragequitContentV1 } from "@pp/bridge-spec"
+import { aspLeaf, buildLeanImt, exitContentV1, type LeanImt, ragequitContentV1, registryPath, registryRoot } from "@pp/bridge-spec"
 import type { Address } from "viem"
 import { beforeAll, describe, expect, inject, it } from "vitest"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../../../src/artifacts"
@@ -109,9 +109,12 @@ describe("the hub on a local network", () => {
 	let world: World
 	let holder: Holder
 	let d: Deposit
-	let roots: { pool: ReturnType<typeof buildLeanImt>; birth: bigint }
-	/** The deposit's label path to the registry root over `roots`. */
-	const labelPath = () => combinedPath(roots.pool.path(0), POOL_SIDE, roots.birth)
+	let pool: LeanImt
+	/** A pool list the deposit's label leads, at index 0, with a fresh leaf behind it: another root on every call. */
+	const relisted = () => buildLeanImt([aspLeaf(d.label), aspLeaf(randomField())])
+	/** The deposit's label path to the registry root over `list`. */
+	const under = (list: LeanImt) => registryPath(list.path(0))
+	const labelPath = () => under(pool)
 
 	beforeAll(async () => {
 		world = await bootWorld(inject("hubNetwork"))
@@ -195,8 +198,8 @@ describe("the hub on a local network", () => {
 	})
 
 	it("N4: the private exit burns exactly, sends the v1 content, publishes its ticket, and the portal consumes it from the real Outbox", async () => {
-		roots = { pool: buildLeanImt([aspLeaf(d.label)]), birth: buildLeanImt([aspLeaf(randomField())]).root }
-		await postRoots(world, { sequence: 1n, l1Block: 1n }, roots.pool.root, roots.birth)
+		pool = buildLeanImt([aspLeaf(d.label)])
+		await postRoots(world, { sequence: 1n, l1Block: 1n }, pool.root)
 		const before = await labelBalance(holder, d.label)
 		const started = Date.now()
 		const sent = (await exitPrivate(holder, world, EthAddress.fromString(PAYEE), EXITED_PRIVATELY, d.label, labelPath()).send(
@@ -236,8 +239,8 @@ describe("the hub on a local network", () => {
 	it("N6: a private exit proven under one record carries no holder in its public calls, and reverts whole once a post retires its root before inclusion", async () => {
 		const before = await labelBalance(holder, d.label)
 		expect(before).toBeGreaterThan(EXITED_PRIVATELY)
-		// N4 left sequence 1. The same roots again, seen at a later L1 block, give the anchor a known root time.
-		const t = await postRoots(world, { sequence: 2n, l1Block: 2n }, roots.pool.root, roots.birth)
+		// N4 left sequence 1. The same root again, seen at a later L1 block, gives the anchor a known root time.
+		const t = await postRoots(world, { sequence: 2n, l1Block: 2n }, pool.root)
 		const started = Date.now()
 		const proven = await prove(
 			proverOf(holder),
@@ -251,7 +254,7 @@ describe("the hub on a local network", () => {
 			{
 				to: world.token.toString(),
 				from: world.token.toString(),
-				calldata: [await selectorOf(labelledTokenArtifact, "finish_checked_burn"), combineRoots(roots.pool.root, roots.birth)],
+				calldata: [await selectorOf(labelledTokenArtifact, "finish_checked_burn"), registryRoot(pool.root)],
 			},
 			{
 				to: world.hub.toString(),
@@ -270,7 +273,8 @@ describe("the hub on a local network", () => {
 		// The node reports an assertion without its message: the same bytes passing before the post and
 		// failing after it tie the revert to the retired root.
 		expect((await world.base.node.simulatePublicCalls(proven.tx, false)).revertReason).toBeUndefined()
-		await postRoots(world, { sequence: 3n, l1Block: 3n }, roots.pool.root, buildLeanImt([aspLeaf(randomField())]).root)
+		// Another list that still holds the label, posted keeping no prior.
+		await postRoots(world, { sequence: 3n, l1Block: 3n }, relisted().root)
 		expect((await world.base.node.simulatePublicCalls(proven.tx, false)).revertReason?.message).toMatch(/^Assertion failed/)
 		const receipt = await land(world.base.node, proven)
 		expect(receipt.executionResult).toBe(TxExecutionResult.REVERTED)
@@ -294,15 +298,13 @@ describe("the hub on a local network", () => {
 		const { leaf, index } = await sendDeposit(world, holder.address, extra)
 		await untilConsumable(world, leaf)
 		const before = await labelBalance(holder, d.label)
-		const birthSide = () => buildLeanImt([aspLeaf(randomField())]).root
-		const under = (birth: bigint) => combinedPath(roots.pool.path(0), POOL_SIDE, birth)
 		const payee = EthAddress.fromString(PAYEE)
-		// An exit proven under one record, then a post that retires its root, changing only the birth side: it reverts.
-		const was = birthSide()
-		await postRoots(world, { sequence: 4n, l1Block: 4n }, roots.pool.root, was)
+		// An exit proven under one record, then a post of another list that still holds the label, keeping no prior: it reverts.
+		const was = relisted()
+		await postRoots(world, { sequence: 4n, l1Block: 4n }, was.root)
 		const exit = await prove(proverOf(holder), exitPrivate(holder, world, payee, EXITED_PRIVATELY, d.label, under(was)))
-		const now = birthSide()
-		await postRoots(world, { sequence: 5n, l1Block: 5n }, roots.pool.root, now)
+		const now = relisted()
+		await postRoots(world, { sequence: 5n, l1Block: 5n }, now.root)
 		const receipt = await land(world.base.node, exit)
 		expect(receipt.executionResult).toBe(TxExecutionResult.REVERTED)
 		const reverted = Number(receipt.blockNumber)

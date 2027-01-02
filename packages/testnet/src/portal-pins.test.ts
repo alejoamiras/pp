@@ -1,36 +1,31 @@
-import { readdirSync, readFileSync } from "node:fs"
-import { join, resolve } from "node:path"
 import { describe, expect, test } from "vitest"
 import { portalPinsProblem } from "./portal-pins"
-import { parseDeployment, requireSections } from "./schema"
+import { requireSections } from "./schema"
+import { committedDeployments } from "./test-support"
 
-const DIR = resolve(import.meta.dirname, "../deployments")
-const FILES = readdirSync(DIR)
-	.filter((f) => f.endsWith(".json"))
-	.sort()
-const parse = (name: string) => parseDeployment(JSON.parse(readFileSync(join(DIR, name), "utf8")))
-const read = (name: string) => requireSections(parse(name), ["pool", "bridge"])
+const FILES = committedDeployments()
+const read = (name: string) => requireSections(FILES.get(name), ["pool", "bridge"])
 // A file without a bridge awaits its deploy; class-pins.test.ts pins its token class.
-const DEPLOYED = FILES.filter((f) => parse(f).bridge !== undefined)
+const DEPLOYED = [...FILES].filter(([, d]) => d.bridge !== undefined).map(([f]) => f)
 
 describe("portal pins", () => {
 	test("every deployed file is checked", () => {
 		expect(DEPLOYED).toEqual([
-			"testnet-own-g2.json",
-			"testnet-own-g3.json",
-			"testnet-own-g4.json",
-			"testnet-own-g5.json",
-			"testnet-own-g6.json",
-			"testnet-own-g7.json",
-			"testnet-own-g8.json",
-			"testnet-own.json",
-			"testnet-pool1-g2.json",
-			"testnet-pool1-g3.json",
-			"testnet-pool1-g4.json",
-			"testnet-pool1-g5.json",
-			"testnet-pool1-g6.json",
-			"testnet-pool1-g7.json",
-			"testnet-pool1.json",
+			"earlier/testnet-own-g2.json",
+			"earlier/testnet-own-g3.json",
+			"earlier/testnet-own-g4.json",
+			"earlier/testnet-own-g5.json",
+			"earlier/testnet-own-g6.json",
+			"earlier/testnet-own-g7.json",
+			"earlier/testnet-own-g8.json",
+			"earlier/testnet-own.json",
+			"earlier/testnet-pool1-g2.json",
+			"earlier/testnet-pool1-g3.json",
+			"earlier/testnet-pool1-g4.json",
+			"earlier/testnet-pool1-g5.json",
+			"earlier/testnet-pool1-g6.json",
+			"earlier/testnet-pool1-g7.json",
+			"earlier/testnet-pool1.json",
 		])
 	})
 
@@ -39,8 +34,8 @@ describe("portal pins", () => {
 	})
 
 	test("a portal from another factory or for another asset is refused", () => {
-		const d = read("testnet-own.json")
-		const other = read("testnet-own-g2.json")
+		const d = read("earlier/testnet-own.json")
+		const other = read("earlier/testnet-own-g2.json")
 		expect(other.bridge.factory.toLowerCase()).not.toBe(d.bridge.factory.toLowerCase())
 		for (const edit of [
 			{ bridge: { ...d.bridge, portal: other.bridge.portal } },

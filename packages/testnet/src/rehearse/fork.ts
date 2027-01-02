@@ -27,7 +27,7 @@ import { budgetCheck, gasBySender } from "./gas"
 import { type Event, listeningPorts, runCli, startCli, untilEvent } from "./runner"
 import { assertNoKeyIn, expectedOf, filesUnder, loadScratch, must, promote, type Scratch, writeScratch } from "./scratch"
 
-const OWN = fileURLToPath(new URL("../../deployments/testnet-own.json", import.meta.url))
+const OWN = fileURLToPath(new URL("../../fixtures/testnet-own.template.json", import.meta.url))
 const MINT_ABI = parseAbi(["function mint(address to, uint256 amount)"])
 
 export type ForkResult = {
@@ -51,10 +51,10 @@ export async function scratchFile(c: Ctx, scratchHome: string, runId: string): P
 	const aspPort = await claimPort(runId, "rehearse-asp")
 	await releaseNamed([{ port: aspPort, service: "rehearse-asp", owner: runId }])
 	const own = parseDeployment(JSON.parse(readFileSync(OWN, "utf8")))
-	// The committed amounts, so the fork moves what the live run will.
-	if (!own.expected) throw new Error(`${OWN} has no expected section; commit it from \`addresses\` first`)
+	// The template's amounts, the own pool's, so the fork moves what a live run does.
+	if (!own.expected) throw new Error(`${OWN} has no expected section`)
 	writeScratch(c, {
-		// The fork deploys its own pool and bridge, whatever sections the live file already holds.
+		// The fork deploys its own pool and bridge, whatever sections the template holds.
 		...configuredTarget(own),
 		// Never the live send endpoint, which would carry a fork-signed transaction to Sepolia.
 		network: { ...own.network, l1Rpc: c.forkUrl, l1SendRpc: c.sendUrl, aspPort },

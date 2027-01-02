@@ -1,7 +1,7 @@
 import { parseSignedAspLists, verifiedAspRecord } from "@pp/bridge-core/asp-record"
 import { aspLeaf, buildLeanImt } from "@pp/bridge-spec"
-import type { AspRecordBindingV1 } from "@pp/bridge-spec/aztec/asp-record"
-import { combineRoots, parseAspSnapshot } from "@pp/label-paths"
+import type { AspRecordBindingV2 } from "@pp/bridge-spec/aztec/asp-record"
+import { parseAspSnapshot, registryRoot } from "@pp/label-paths"
 import type { Hex } from "viem"
 import { privateKeyToAddress } from "viem/accounts"
 import { describe, expect, it } from "vitest"
@@ -10,20 +10,8 @@ import { type Observation, RecordSigner, type SignedRecord } from "./record-sign
 import { LatestRecord, respond, SnapshotBook, serve } from "./server"
 
 const leaves = [1n, 2n, 3n].map(aspLeaf)
-const snapshot = (sequence: bigint) => ({
-	sequence,
-	poolRoot: buildLeanImt(leaves).root,
-	birthRoot: 0n,
-	poolLeaves: leaves,
-	birthLeaves: [],
-})
-const record = (sequence: bigint) => ({
-	sequence,
-	poolRoot: buildLeanImt(leaves).root,
-	birthRoot: 0n,
-	poolSize: 3n,
-	birthSize: 0n,
-})
+const snapshot = (sequence: bigint) => ({ sequence, poolRoot: buildLeanImt(leaves).root, poolLeaves: leaves })
+const record = (sequence: bigint) => ({ sequence, poolRoot: buildLeanImt(leaves).root, poolSize: 3n })
 
 describe("snapshot routes", () => {
 	it("serve only what this process holds, uncached, and nothing but GET", async () => {
@@ -59,7 +47,7 @@ describe("snapshot routes", () => {
 		// `set_poster` clears the record at the next sequence: a body held there is a post that lost to the
 		// reset, and the last post's body keeps serving older anchors.
 		book.hold(snapshot(5n))
-		book.setCurrent({ sequence: 5n, poolRoot: 0n, birthRoot: 0n, poolSize: 0n, birthSize: 0n })
+		book.setCurrent({ sequence: 5n, poolRoot: 0n, poolSize: 0n })
 		expect(["latest", "5", "4"].map((n) => respond("GET", `/v1/snapshots/${n}`, book).status)).toEqual([404, 404, 200])
 
 		const live = await serve(book)
@@ -71,10 +59,10 @@ describe("snapshot routes", () => {
 			await live.close()
 		}
 		await expect(live.close()).rejects.toThrow()
-		// Another post landed under 3 with other roots: the held body lost its race.
+		// Another post landed under 3 with another root: the held body lost its race.
 		book.setCurrent({ ...record(3n), poolRoot: 7n })
 		expect(respond("GET", "/v1/snapshots/3", book).status).toBe(404)
-		// So did one under 4 with the same roots and another length, as after a reorg.
+		// So did one under 4 with the same root and another length, as after a reorg.
 		book.setCurrent({ ...record(4n), poolSize: 2n })
 		expect(respond("GET", "/v1/snapshots/4", book).status).toBe(404)
 	})
@@ -88,17 +76,6 @@ describe("snapshot routes", () => {
 		expect(book.servesLatest(5n)).toBe(false)
 		book.setCurrent(record(5n))
 		expect(book.servesLatest(5n)).toBe(true)
-		// A record of the same roots whose birth list has another length is not this snapshot's.
-		const birthLeaves = [aspLeaf(9n)]
-		const births = { ...snapshot(6n), birthRoot: buildLeanImt(birthLeaves).root, birthLeaves }
-		book.hold(births)
-		book.setCurrent({ ...record(6n), birthRoot: births.birthRoot, birthSize: 2n })
-		expect(book.servesLatest(6n)).toBe(false)
-		expect(book.body(6n)).toBeUndefined()
-		// Nor is one of the same lengths under another birth root.
-		book.hold(births)
-		book.setCurrent({ ...record(6n), birthRoot: 7n, birthSize: 1n })
-		expect(book.body(6n)).toBeUndefined()
 		// A record this process holds no body for points /latest at nothing, even once a body arrives under it.
 		book.setCurrent(record(7n))
 		book.hold(snapshot(7n))
@@ -121,13 +98,11 @@ describe("snapshot routes", () => {
 			[1n, 2n, 3n, 4n, 5n],
 		].map((labels) => labels.map(aspLeaf))
 		const of = (sequence: bigint, list: bigint[]) => ({ ...snapshot(sequence), poolRoot: buildLeanImt(list).root, poolLeaves: list })
-		const rootOf = (list: bigint[]) => combineRoots(buildLeanImt(list).root, 0n)
+		const rootOf = (list: bigint[]) => registryRoot(buildLeanImt(list).root)
 		const current = (sequence: bigint, list: bigint[], priorRoot = 0n) => ({
 			sequence,
 			poolRoot: buildLeanImt(list).root,
-			birthRoot: 0n,
 			poolSize: BigInt(list.length),
-			birthSize: 0n,
 			root: rootOf(list),
 			priorRoot,
 		})
@@ -165,24 +140,20 @@ describe("snapshot routes", () => {
 describe("record route", () => {
 	// A throwaway key from a public seed, for this test only.
 	const KEY: Hex = "0x5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed5eed0002"
-	const BINDING: AspRecordBindingV1 = { chainId: 31337n, rollupVersion: 1n, registry: `0x${"0a".repeat(31)}02` }
+	const BINDING: AspRecordBindingV2 = { chainId: 31337n, rollupVersion: 1n, registry: `0x${"0a".repeat(31)}02` }
 	const WINDOW = 600n
 	const T0 = 1_800_000_000n
 
-	type Lists = { pool: bigint[]; birth: bigint[] }
-	const lists = (pool: bigint[], birth: bigint[]): Lists => ({
-		pool: pool.map(aspLeaf),
-		birth: birth.map(aspLeaf).sort((a, b) => (a < b ? -1 : 1)),
-	})
-	const rootOf = (leaves: bigint[]) => (leaves.length ? buildLeanImt(leaves).root : 0n)
+	type Lists = { pool: bigint[] }
+	const lists = (labels: bigint[]): Lists => ({ pool: labels.map(aspLeaf) })
 	const observed = (l: Lists, at: bigint): Observation => ({
 		aztecTime: at,
 		sequence: 0n,
 		e: { number: at, hash: `0x${"11".repeat(32)}`, timestamp: at - 24n },
 		pool: l.pool,
-		poolRoot: rootOf(l.pool),
-		birth: l.birth,
+		poolRoot: buildLeanImt(l.pool).root,
 	})
+	const rootOf = (l: Lists) => registryRoot(buildLeanImt(l.pool).root)
 	function signing() {
 		const latest = new LatestRecord()
 		const seen: SignedRecord[] = []
@@ -205,7 +176,7 @@ describe("record route", () => {
 		respond("GET", url, book, latest)
 
 	it("serves the last signature in the signed-lists wire form, which the client's checks accept under the binding it pins", async () => {
-		const A = lists([1n, 2n], [7n, 8n])
+		const A = lists([1n, 2n])
 		const { latest, signer } = signing()
 		await signer.observe(observed(A, T0), 0n)
 		await signer.observe(observed(A, T0 + 300n), 0n)
@@ -220,11 +191,10 @@ describe("record route", () => {
 		})
 		const body = JSON.parse(res.body)
 		expect(Object.keys(body)).toEqual(["version", "signed", "lists"])
-		expect([body.version, body.signed.signedAt, body.signed.record.sequence]).toEqual([1, (T0 + 300n).toString(), "0"])
+		expect([body.version, body.signed.signedAt, body.signed.record.sequence]).toEqual([2, (T0 + 300n).toString(), "0"])
 		const x = parseSignedAspLists(body)
 		expect(x.lists).toEqual(A)
-		const root = combineRoots(rootOf(A.pool), rootOf(A.birth))
-		expect(verifiedAspRecord(x, trust, T0 + 300n).liveness.record.root).toBe(root)
+		expect(verifiedAspRecord(x, trust, T0 + 300n).liveness.record.root).toBe(rootOf(A))
 		expect(() => verifiedAspRecord(x, { ...trust, binding: { ...BINDING, chainId: 1n } }, T0 + 300n)).toThrow()
 
 		const live = await serve(new SnapshotBook(), 0, latest)
@@ -239,29 +209,28 @@ describe("record route", () => {
 	it("answers 404 with no signer and before the first signature", async () => {
 		const { latest, signer } = signing()
 		expect([get(undefined).status, get(latest).status]).toEqual([404, 404])
-		await signer.observe(observed(lists([1n], []), T0), 0n)
+		await signer.observe(observed(lists([1n]), T0), 0n)
 		expect([get(undefined).status, get(latest).status]).toEqual([404, 200])
 	})
 
-	it("serves each new signature in place of the last, a change of births alone included", async () => {
-		const [A, B] = [lists([1n, 2n], [7n]), lists([1n, 2n], [7n, 9n])]
+	it("serves each new signature in place of the last", async () => {
+		const [A, B] = [lists([1n, 2n]), lists([1n, 2n, 9n])]
 		const { latest, signer } = signing()
 		await signer.observe(observed(A, T0), 0n)
 		expect(parseSignedAspLists(JSON.parse(get(latest).body)).lists).toEqual(A)
 		await signer.observe(observed(B, T0 + 10n), 0n)
 		const x = parseSignedAspLists(JSON.parse(get(latest).body))
 		expect([x.lists, x.signed.signedAt]).toEqual([B, T0 + 10n])
-		expect(verifiedAspRecord(x, trust, T0 + 10n).liveness.record.root).toBe(combineRoots(rootOf(B.pool), rootOf(B.birth)))
+		expect(verifiedAspRecord(x, trust, T0 + 10n).liveness.record.root).toBe(rootOf(B))
 	})
 
 	it("serves the record as signed, whatever another sink does with the object afterwards", async () => {
 		const { latest, seen, signer } = signing()
-		await signer.observe(observed(lists([1n, 2n], [7n]), T0), 0n)
+		await signer.observe(observed(lists([1n, 2n]), T0), 0n)
 		const before = get(latest)
 		expect(before.status).toBe(200)
 		const r = seen[0] as SignedRecord
 		;(r.lists.pool as bigint[]).push(aspLeaf(3n))
-		;(r.lists.birth as bigint[]).length = 0
 		Object.assign(r.signed, { signedAt: T0 + 1n, signature: `0x${"00".repeat(65)}` })
 		Object.assign(r.signed.record, { poolRoot: 1n })
 		expect(get(latest).body).toBe(before.body)
@@ -269,7 +238,7 @@ describe("record route", () => {
 
 	it("takes GET only, reads no query string, and answers no other path", async () => {
 		const { latest, signer } = signing()
-		await signer.observe(observed(lists([1n], []), T0), 0n)
+		await signer.observe(observed(lists([1n]), T0), 0n)
 		const ok = get(latest)
 		expect(ok.status).toBe(200)
 		expect(get(latest, "/v1/records/latest?label=1").body).toBe(ok.body)

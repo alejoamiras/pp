@@ -1,6 +1,6 @@
 import { type AspSnapshot, checkSnapshotFields, MAX_LEAVES, SnapshotError, verifySnapshot } from "./snapshot"
 
-const KEYS = ["birthLeaves", "birthRoot", "poolLeaves", "poolRoot", "sequence"]
+const KEYS = ["poolLeaves", "poolRoot", "sequence"]
 // p has 77 decimal digits; the cap keeps a hostile body from feeding BigInt a megabyte string.
 const DECIMAL = /^(0|[1-9][0-9]{0,77})$/
 
@@ -22,13 +22,11 @@ function decode(json: unknown): AspSnapshot {
 	return {
 		sequence: decimal(o.sequence, "sequence"),
 		poolRoot: decimal(o.poolRoot, "poolRoot"),
-		birthRoot: decimal(o.birthRoot, "birthRoot"),
 		poolLeaves: decimals(o.poolLeaves, "poolLeaves"),
-		birthLeaves: decimals(o.birthLeaves, "birthLeaves"),
 	}
 }
 
-/** Strict: exactly the five keys, every number a decimal string. Verifies both roots before returning. */
+/** Strict: exactly the three keys, every number a decimal string. Verifies the root before returning. */
 export function parseAspSnapshot(json: unknown): AspSnapshot {
 	const s = decode(json)
 	verifySnapshot(s)
@@ -37,8 +35,8 @@ export function parseAspSnapshot(json: unknown): AspSnapshot {
 
 /**
  * `parseAspSnapshot` without the root checks: it builds no tree, so its roots are only declared.
- * Pass the result to `LabelPathCache.verify`, or to `LabelPathCache.check`, which checks both lists
- * against their roots before `ACTIVE` or `ABSENT`.
+ * Pass the result to `LabelPathCache.verify`, or to `LabelPathCache.check`, which checks the list
+ * against its root before `ACTIVE` or `ABSENT`.
  */
 export function parseAspSnapshotUnverified(json: unknown): AspSnapshot {
 	const s = decode(json)
@@ -52,8 +50,6 @@ export function serializeAspSnapshot(s: AspSnapshot): string {
 	return JSON.stringify({
 		sequence: s.sequence.toString(),
 		poolRoot: s.poolRoot.toString(),
-		birthRoot: s.birthRoot.toString(),
 		poolLeaves: s.poolLeaves.map(String),
-		birthLeaves: s.birthLeaves.map(String),
 	})
 }

@@ -29,11 +29,8 @@ type Hex = `0x${string}`
  * to the artifact.
  */
 export const HUB_CONSTRUCTOR = FunctionSelector.fromString("0xb79b34bd")
-/**
- * `AspRootRegistry`'s `constructor(AztecAddress, AztecAddress, AztecAddress, EthAddress, u32)`; a test pins it to the
- * artifact.
- */
-export const ASP_REGISTRY_CONSTRUCTOR = FunctionSelector.fromString("0xdfc0df0d")
+/** `AspRootRegistry`'s `constructor(AztecAddress, AztecAddress, EthAddress, u32)`; a test pins it to the artifact. */
+export const ASP_REGISTRY_CONSTRUCTOR = FunctionSelector.fromString("0xf4e5ef0a")
 /** `LabelledToken`'s `constructor(str<31>, str<31>, u8, AztecAddress, AztecAddress)`; a test pins it to the artifact. */
 export const TOKEN_CONSTRUCTOR = FunctionSelector.fromString("0x4f9a579a")
 
@@ -81,7 +78,7 @@ async function addressOf(selector: FunctionSelector, d: Deploy, args: Fr[]): Pro
  * its address is the only thing that binds them: a preimage for any other address could carry any key.
  */
 async function registryOf(p: InstancePreimage, named: Fr): Promise<Pick<Link, "registry" | "aspTrust">> {
-	const [, , , signer, window] = p.constructorArgs.map((a) => a.toBigInt()) as [bigint, bigint, bigint, bigint, bigint]
+	const [, , signer, window] = p.constructorArgs.map((a) => a.toBigInt()) as [bigint, bigint, bigint, bigint]
 	if (!(signer > 0n && signer < L1_ADDRESS_LIMIT && window > 0n && window < U32_LIMIT)) refuse("S1_LINK_REGISTRY")
 	const registry = await addressOf(ASP_REGISTRY_CONSTRUCTOR, p, p.constructorArgs)
 	if (!registry.toField().equals(named)) refuse("S1_LINK_REGISTRY")

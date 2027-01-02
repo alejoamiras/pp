@@ -27,9 +27,9 @@ const flush = () => new Promise((r) => setTimeout(r, 0))
 
 describe("the snapshot download", () => {
 	test("the canonical maximal list fits the cap", () => {
-		// 2 * 2^18 leaves of 80 bytes is 41,943,040; the keys, both roots and a u64 sequence take 249 more.
-		expect(MAX_SNAPSHOT_BYTES - 41_943_040 - 249).toBeGreaterThanOrEqual(0)
-		expect(MAX_SNAPSHOT_BYTES - 41_943_040 - 249).toBeLessThan(1024)
+		// 2^18 leaves of 80 bytes is 20,971,520; the keys, the root and a u64 sequence take 141 more.
+		expect(MAX_SNAPSHOT_BYTES - 20_971_520 - 141).toBeGreaterThanOrEqual(0)
+		expect(MAX_SNAPSHOT_BYTES - 20_971_520 - 141).toBeLessThan(1024)
 	})
 
 	test("refuses a body past the cap by the bytes it reads, whatever its Content-Length says", async () => {

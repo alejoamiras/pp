@@ -36,7 +36,6 @@ const PROVING_RATIO = 1.5
 const L = 0x1abe1n
 const K = 0x2abe1n
 const POOL = tree([L, K])
-const BIRTH = tree([0xb1abe1n])
 
 interface Row {
 	gates: number
@@ -112,19 +111,18 @@ async function bench(nodeUrl: string) {
 	// One landed send per token opens the sender's handshake with its recipient, so the measured sends reuse it.
 	const known = { ours: await AztecAddress.random(), stock: await AztecAddress.random() }
 	const fresh = await Promise.all(Array.from({ length: SAMPLES + 1 }, () => AztecAddress.random()))
-	await registry.post(POOL.root, BIRTH.root)
-	await seed(ours.methods.transfer_private(known.ours, 1n, L, POOL.path(L, BIRTH.root))).send(sendOpts(sender) as never)
+	await registry.post(POOL.root)
+	await seed(ours.methods.transfer_private(known.ours, 1n, L, POOL.path(L))).send(sendOpts(sender) as never)
 	await stock.methods.transfer_private_to_private(sender.from, known.stock, 1n, 0).send(sendOpts(sender) as never)
 
-	const oursTo = (to: (i: number) => AztecAddress) => (i: number) =>
-		seed(ours.methods.transfer_private(to(i), 1n, L, POOL.path(L, BIRTH.root)))
+	const oursTo = (to: (i: number) => AztecAddress) => (i: number) => seed(ours.methods.transfer_private(to(i), 1n, L, POOL.path(L)))
 	const stockTo = (to: (i: number) => AztecAddress) => (i: number) => stock.methods.transfer_private_to_private(sender.from, to(i), 1n, 0)
 	const at = (i: number) => fresh[i] as AztecAddress
-	await registry.post(POOL.root, BIRTH.root)
+	await registry.post(POOL.root)
 	const [reused, stockReused] = await measure(sender, [oursTo(() => known.ours), stockTo(() => known.stock)])
 	const [firstContact, stockFirstContact] = await measure(sender, [oursTo(at), stockTo(at)])
 	// Eight 10-unit K notes cover 75 only together, so the spend takes all eight and returns 5.
-	const [eightNotes] = await measure(sender, [() => seed(ours.methods.transfer_private(known.ours, 75n, K, POOL.path(K, BIRTH.root)))])
+	const [eightNotes] = await measure(sender, [() => seed(ours.methods.transfer_private(known.ours, 75n, K, POOL.path(K)))])
 	return {
 		"transfer_private, reused": reused as Row,
 		"transfer_private_to_private (stock), reused": stockReused as Row,

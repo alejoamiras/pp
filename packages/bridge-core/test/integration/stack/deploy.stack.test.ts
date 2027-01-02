@@ -96,17 +96,15 @@ describe("the stack's bridge deploy", () => {
 		await expect(u?.stop()).resolves.toBeUndefined()
 	})
 
-	it("D1b a generation with registry inputs deploys a registry whose poster and intake are those inputs", async () => {
-		const [poster, birthIntake] = (await Promise.all([AztecAddress.random(), AztecAddress.random()])).map(
-			(a) => a.toString().toLowerCase() as `0x${string}`,
-		) as [`0x${string}`, `0x${string}`]
+	it("D1b a generation with registry inputs deploys a registry whose poster is that input", async () => {
+		const poster = (await AztecAddress.random()).toString().toLowerCase() as `0x${string}`
 		const dir = scratch("d1b")
 		let u: UnopenedBridge | undefined
 		try {
-			u = await deployBridgeGeneration({ ...(await generation(10, dir.path)), registry: { poster, birthIntake, ...LOCAL_ASP } })
+			u = await deployBridgeGeneration({ ...(await generation(10, dir.path)), registry: { poster, ...LOCAL_ASP } })
 			expect(u.block.registry).not.toBe(ZERO_WORD)
 			const views = await registryViews(u)
-			expect(views).toMatchObject({ poster, birthIntake })
+			expect(views).toMatchObject({ poster })
 			expect(views.admin).not.toBe(ZERO_WORD)
 		} finally {
 			try {

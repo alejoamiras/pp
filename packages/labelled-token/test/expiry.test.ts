@@ -66,7 +66,6 @@ describe("expiry", () => {
 	test("is set by every function that reads the registry at the anchor", () => {
 		// Discovery reads its minter's link at the header a sync reads, unconstrained and in no transaction: no expiry binds it.
 		expect(callers(all, "get_anchor_block_header", "public_storage_historical_read", "historical_public_storage_read")).toEqual([
-			`${LABEL_CHECK}:birth_intake_at_anchor`,
 			`${LABEL_CHECK}:expire_at_anchor`,
 			`${LABEL_CHECK}:record_at_anchor`,
 			`${DISCOVERY}:immutable_at`,
@@ -76,7 +75,5 @@ describe("expiry", () => {
 		expect(callers(all, "live_roots")).toEqual([`${LABEL_CHECK}:check_label`])
 		expect(statements(labelCheck, "check_label", "live_roots")).toBe(1)
 		expect(statements(labelCheck, "live_roots", "expire_at_anchor")).toBe(1)
-		// The intake read sets no expiry, so no deployed function may make it.
-		expect(callers(all, "birth_intake_at_anchor")).toEqual([])
 	})
 })

@@ -28,7 +28,7 @@ const A20 = (n: string) => `0x${n.repeat(20)}`
 const A32 = (n: string) => `0x${n.repeat(32)}`
 
 /** Fields the target never copies; each value appears nowhere else in the manifest. */
-const SENTINELS = { poster: A32("2e"), birthIntake: A32("2f") }
+const SENTINELS = { poster: A32("2e") }
 
 /** Loopback only, as the schema requires on 31337; nothing here names a live network. */
 const LOCAL_MANIFEST = {
@@ -77,7 +77,7 @@ const SEALING_MANIFEST = {
 		teeRegistry: A20("0d"),
 		pcr0Hash: A32("0e"),
 		teeL2Recipient: A32("1f"),
-		registryArgs: { admin: A32("1a"), poster: A32("1b"), birthIntake: A32("1c"), aspSigner: A20("1e"), aspWindowSec: 900 },
+		registryArgs: { admin: A32("1a"), poster: A32("1b"), aspSigner: A20("1e"), aspWindowSec: 900 },
 		signer: { url: "http://127.0.0.1:18900" },
 	},
 }

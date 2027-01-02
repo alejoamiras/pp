@@ -14,7 +14,7 @@ import { TxExecutionResult } from "@aztec-labs/aztec.js/tx"
 import { EthAddress } from "@aztec-labs/foundation/eth-address"
 import { type AbiType, decodeFunctionSignature, EventSelector } from "@aztec-labs/stdlib/abi"
 import { computeL2ToL1MessageHash } from "@aztec-labs/stdlib/hash"
-import { aspLeaf, buildLeanImt, combinedPath, combineRoots, exitContentV1, POOL_SIDE } from "@pp/bridge-spec"
+import { aspLeaf, buildLeanImt, exitContentV1, type LabelPath, registryPath, registryRoot } from "@pp/bridge-spec"
 import type { Address } from "viem"
 import { beforeAll, describe, expect, inject, it } from "vitest"
 import { labelledTokenArtifact, tokenBridgeHubArtifact } from "../../../src/artifacts"
@@ -52,7 +52,7 @@ const newDeposit = (amount: bigint): Deposit => ({
 })
 
 /** One part of a pair call, as its ABI takes a `LabelPart`. */
-function part(amount: bigint, label: bigint, path: ReturnType<typeof combinedPath>) {
+function part(amount: bigint, label: bigint, path: LabelPath) {
 	return { amount, label: new Fr(label), path: { index: path.index, depth: path.depth, siblings: [...path.siblings] } }
 }
 
@@ -89,10 +89,9 @@ describe("the exit pair on a local network", () => {
 	let world: World
 	let holder: Holder
 	const [a, b] = [newDeposit(HELD), newDeposit(HELD)] as [Deposit, Deposit]
-	const pool = buildLeanImt([aspLeaf(a.label), aspLeaf(b.label)])
-	let birth = buildLeanImt([aspLeaf(randomField())]).root
-	/** Each label's path to the registry root over `pool` and the current `birth`. */
-	const pathOf = (i: 0 | 1) => combinedPath(pool.path(i), POOL_SIDE, birth)
+	let pool = buildLeanImt([aspLeaf(a.label), aspLeaf(b.label)])
+	/** Each label's path to the registry root over the current `pool`. */
+	const pathOf = (i: 0 | 1) => registryPath(pool.path(i))
 	const exitPair = (amounts: [bigint, bigint]) =>
 		seeded(
 			holder.hub.methods.exit_private_pair(world.token, EthAddress.fromString(PAYEE), [
@@ -116,7 +115,7 @@ describe("the exit pair on a local network", () => {
 				"a claimed label",
 			)
 		}
-		await postRoots(world, { sequence: 1n, l1Block: 1n }, pool.root, birth)
+		await postRoots(world, { sequence: 1n, l1Block: 1n }, pool.root)
 	})
 
 	it("P1: the exit pair sends one message for the sum, consumed from the real Outbox, under one record's expiry and with no holder in its public calls", async () => {
@@ -130,7 +129,7 @@ describe("the exit pair on a local network", () => {
 			{
 				to: world.token.toString(),
 				from: world.token.toString(),
-				calldata: [await selectorOf(labelledTokenArtifact, "finish_checked_burn"), combineRoots(pool.root, birth)],
+				calldata: [await selectorOf(labelledTokenArtifact, "finish_checked_burn"), registryRoot(pool.root)],
 			},
 			{
 				to: world.hub.toString(),
@@ -181,14 +180,15 @@ describe("the exit pair on a local network", () => {
 
 	it("P3: an exit pair proven under one record reverts whole once a post retires its root before inclusion, and both labels stay", async () => {
 		const before = await balances()
-		// The same roots again, seen at a later Ethereum block, give the anchor a known root time.
-		await postRoots(world, { sequence: 2n, l1Block: 2n }, pool.root, birth)
+		// The same root again, seen at a later Ethereum block, gives the anchor a known root time.
+		await postRoots(world, { sequence: 2n, l1Block: 2n }, pool.root)
 		const proven = await prove(proverOf(holder), exitPair([5n, 5n]))
 		// The node reports an assertion without its message: the same bytes passing before the post and
 		// failing after it tie the revert to the retired root.
 		expect((await world.base.node.simulatePublicCalls(proven.tx, false)).revertReason).toBeUndefined()
-		birth = buildLeanImt([aspLeaf(randomField())]).root
-		await postRoots(world, { sequence: 3n, l1Block: 3n }, pool.root, birth)
+		// Another list that still holds both labels, posted keeping no prior.
+		pool = buildLeanImt([aspLeaf(a.label), aspLeaf(b.label), aspLeaf(randomField())])
+		await postRoots(world, { sequence: 3n, l1Block: 3n }, pool.root)
 		expect((await world.base.node.simulatePublicCalls(proven.tx, false)).revertReason?.message).toMatch(/^Assertion failed/)
 		expect((await land(world.base.node, proven)).executionResult).toBe(TxExecutionResult.REVERTED)
 		await expectRevertedWhole(world, proven)

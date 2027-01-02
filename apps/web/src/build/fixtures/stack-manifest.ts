@@ -1,8 +1,8 @@
 /** A synthetic local stack manifest for tests: loopback endpoints and made-up contracts. */
 export const A20 = (n: string) => `0x${n.repeat(20)}`
 export const A32 = (n: string) => `0x${n.repeat(32)}`
-/** The bot's accounts: manifest fields the page never needs, so the target must not carry them. */
-export const BOT_SENTINELS = { poster: A32("2e"), birthIntake: A32("2f") }
+/** The bot's account: a manifest field the page never needs, so the target must not carry it. */
+export const BOT_SENTINELS = { poster: A32("2e") }
 
 /** The shape the local stack writes. */
 export const MANIFEST = {

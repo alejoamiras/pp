@@ -9,9 +9,9 @@ import { checkCanaryFunds, checkClassIds, checkForge, checkPoolOnChain, checkTok
 import { parseDeployment } from "./schema"
 import { scratchHome } from "./test-support"
 
-const committed = (name: string) =>
-	parseDeployment(JSON.parse(readFileSync(fileURLToPath(new URL(`../deployments/${name}`, import.meta.url)), "utf8")))
-const [own, pool1] = [committed("testnet-own.json"), committed("testnet-pool1.json")]
+const template = (name: string) =>
+	parseDeployment(JSON.parse(readFileSync(fileURLToPath(new URL(`../fixtures/${name}.template.json`, import.meta.url)), "utf8")))
+const [own, pool1] = [template("testnet-own"), template("testnet-pool1")]
 
 describe("the forge binary", () => {
 	it("fails with the pin's refusal or a copy reporting another release, and passes the pinned release's copy", () => {
@@ -151,19 +151,17 @@ describe("the class ids", () => {
 	})
 
 	it("fails a file whose expected.tokenClassId is an older generation's, naming both classes, and passes this tree's", async () => {
-		const g7 = parseDeployment(
-			JSON.parse(readFileSync(fileURLToPath(new URL("../deployments/testnet-own-g7.json", import.meta.url)), "utf8")),
-		)
-		const [older, tree] = [g7.expected?.tokenClassId as `0x${string}`, (await treeTokenClassId()) as `0x${string}`]
+		// The own template keeps generation 1's token class.
+		const [older, tree] = [own.expected?.tokenClassId as `0x${string}`, (await treeTokenClassId()) as `0x${string}`]
 		expect(BigInt(older)).not.toBe(BigInt(tree))
-		const named = (tokenClassId: `0x${string}`) => ({ ...g7, expected: { ...g7.expected!, tokenClassId } })
+		const named = (tokenClassId: `0x${string}`) => ({ ...own, expected: { ...own.expected!, tokenClassId } })
 		expect(await checkTokenClass(named(older))).toEqual({
 			name: "token-class",
 			ok: false,
 			detail: `expected.tokenClassId ${older} is not this tree's LabelledToken class ${tree}, the class deploy creates`,
 		})
 		expect(await checkTokenClass(named(tree))).toEqual({ name: "token-class", ok: true, detail: tree })
-		const { expected: _none, ...bare } = g7
+		const { expected: _none, ...bare } = own
 		expect(await checkTokenClass(bare)).toEqual({ name: "token-class", ok: false, detail: "the file has no expected section" })
 	})
 })

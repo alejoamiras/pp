@@ -39,7 +39,7 @@ describe("the ASP trust", () => {
 			core: { chainId: 11155111n, rollupVersion: 7n },
 			proof: { hubPreimage: { constructorArgs: [Fr.ZERO, Fr.ZERO, registry] }, aspRegistryPreimage: { constructorArgs: args } },
 		}) as unknown as ValidityLink
-	const asp = (signer: Fr, window: Fr) => [Fr.ZERO, Fr.ZERO, Fr.ZERO, signer, window]
+	const asp = (signer: Fr, window: Fr) => [Fr.ZERO, Fr.ZERO, signer, window]
 
 	it("is the page's and the wallet's: the registry's key and window, the hub's registry, and the wallet's margin", () => {
 		const l = link(asp(new Fr(0xa5n), new Fr(900n)))
@@ -66,7 +66,7 @@ describe("the ASP trust", () => {
 
 	it("refuses as the bot guard a preimage whose key or window is missing, zero or out of bounds, or a hub naming no registry", () => {
 		const bad: [string, ValidityLink][] = [
-			["missing", link([Fr.ZERO, Fr.ZERO, Fr.ZERO])],
+			["missing", link([Fr.ZERO, Fr.ZERO])],
 			["zero key", link(asp(Fr.ZERO, new Fr(900n)))],
 			["zero window", link(asp(new Fr(0xa5n), Fr.ZERO))],
 			["window past u32", link(asp(new Fr(0xa5n), new Fr(1n << 32n)))],

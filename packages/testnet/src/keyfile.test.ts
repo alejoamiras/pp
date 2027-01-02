@@ -46,6 +46,15 @@ describe("the key file loader", () => {
 		for (const v of [guardian, other]) expect(message).not.toContain(v.slice(2))
 	})
 
+	it("neither reads nor refuses a name this tree does not hold, such as an earlier tree's intake secret", () => {
+		const keys = KEY_NAMES.map((k) => [k.name, k.kind === "l1" ? generatePrivateKey() : generateKey("l2")] as const)
+		const leftover = `0x${"5eed".repeat(16)}`
+		const path = writeKeyFile(scratchHome(), [...keys.map(([n, v]) => `${n}=${v}`), `BOT_INTAKE_SECRET=${leftover}`])
+		const read = loadKeys(KEY_NAMES, path, UID)
+		expect(read).toEqual(Object.fromEntries(keys))
+		expect(JSON.stringify(read)).not.toContain(leftover.slice(2))
+	})
+
 	it("refuses a value outside its kind's range, naming only the variable", () => {
 		const outOfRange = "0xfffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff5e7"
 		const path = writeKeyFile(scratchHome(), [`GUARDIAN_KEY=${outOfRange}`, "BOT_POSTER_SECRET=SENTINEL-NOT-A-KEY"])

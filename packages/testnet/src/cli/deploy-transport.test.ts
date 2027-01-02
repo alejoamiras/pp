@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import { parseDeployment } from "../schema"
 import { deployTransport, l1Chain } from "./wallet"
 
-const G7 = JSON.parse(readFileSync(fileURLToPath(new URL("../../deployments/testnet-own-g7.json", import.meta.url)), "utf8"))
+const OWN = JSON.parse(readFileSync(fileURLToPath(new URL("../../fixtures/testnet-own.template.json", import.meta.url)), "utf8"))
 // anvil's first well-known key: never a funded key anywhere this test reaches.
 const account = privateKeyToAccount("0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80")
 
@@ -42,9 +42,9 @@ afterAll(() => new Promise<void>((resolve) => server.close(() => resolve())))
 describe("deploy's L1 wallet transport", () => {
 	it("sends nothing when a signed send's worst case passes the run's cap", async () => {
 		const d = parseDeployment({
-			...G7,
-			network: { ...G7.network, l1Rpc: url, l1SendRpc: url },
-			expected: { ...G7.expected, l1Deployer: account.address },
+			...OWN,
+			network: { ...OWN.network, l1Rpc: url, l1SendRpc: url },
+			expected: { ...OWN.expected, l1Deployer: account.address },
 		})
 		const transport = deployTransport(d)(http(url))
 		const wallet = createWalletClient({ account, chain: l1Chain(d), transport })
@@ -85,10 +85,10 @@ describe("a command's exit on a refusal its callee wrapped", () => {
 			const { privateKeyToAccount } = await import("viem/accounts")
 			const { parseDeployment } = await import("./src/schema.ts")
 			const { deployTransport, l1Chain } = await import("./src/cli/wallet.ts")
-			const g7 = JSON.parse(readFileSync("deployments/testnet-own-g7.json", "utf8"))
+			const own = JSON.parse(readFileSync("fixtures/testnet-own.template.json", "utf8"))
 			const account = privateKeyToAccount("0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80")
 			const url = process.env.STUB_URL
-			const d = parseDeployment({ ...g7, network: { ...g7.network, l1Rpc: url, l1SendRpc: url }, expected: { ...g7.expected, l1Deployer: account.address } })
+			const d = parseDeployment({ ...own, network: { ...own.network, l1Rpc: url, l1SendRpc: url }, expected: { ...own.expected, l1Deployer: account.address } })
 			const wallet = createWalletClient({ account, chain: l1Chain(d), transport: deployTransport(d)(http(url)) })
 			await wallet.deployContract({ abi: [], bytecode: "0x00", nonce: 0, gas: 61_000_000n, maxFeePerGas: 1_000_000_000n, maxPriorityFeePerGas: 1n })
 		`)

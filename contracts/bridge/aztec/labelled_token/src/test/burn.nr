@@ -1,7 +1,7 @@
 use crate::{
     LabelledToken,
     test::{
-        paths::{BIRTH_ROOT, POOL_LABELS, POOL_PATHS, POOL_ROOT, ROOT, SOLO_ROOT},
+        paths::{POOL_LABELS, POOL_PATHS, POOL_ROOT, ROOT, SOLO_ROOT},
         utils::{
             assert_labels, balance, exit_checked, exit_checked_pair, K, L, mint, post, post_now, ragequit, setup,
             setup_with_registry, t0, values,
@@ -17,7 +17,7 @@ use aztec::{protocol::{address::AztecAddress, traits::FromField}, test::helpers:
 unconstrained fn burn_for_exit_after_roots_cleared() {
     let s = setup();
     mint(s, s.user, 100, L);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     s.env.call_public(s.admin, AspRootRegistry::at(s.registry).set_poster(s.admin));
     ragequit(s, s.user, 100, L);
     assert_eq(balance(s, s.user), 0);
@@ -31,9 +31,9 @@ unconstrained fn burn_for_exit_nine_notes_of_revoked_label_in_two_calls() {
         mint(s, s.user, v as u128, L);
     }
     let now = t0(s);
-    post(s, now, 1, POOL_ROOT, BIRTH_ROOT);
-    // Revoked: `L` is in neither tree.
-    post(s, now + 1, 2, SOLO_ROOT, SOLO_ROOT);
+    post(s, now, 1, POOL_ROOT);
+    // Revoked: `L` is not in the pool tree.
+    post(s, now + 1, 2, SOLO_ROOT);
     s.env.mine_block_at(now + 2);
     ragequit(s, s.user, 44, L);
     ragequit(s, s.user, 1, L);
@@ -110,7 +110,7 @@ unconstrained fn burn_for_exit_failure_zero_amount() {
 unconstrained fn burn_checked_for_exit_keeps_label_on_change() {
     let s = setup();
     mint(s, s.user, 100, L);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     exit_checked(s, s.user, 30, L, POOL_PATHS[0]);
     assert_labels(s, s.user, [(L, 70)]);
 }
@@ -119,7 +119,7 @@ unconstrained fn burn_checked_for_exit_keeps_label_on_change() {
 unconstrained fn burn_checked_for_exit_failure_label_not_in_root() {
     let s = setup();
     mint(s, s.user, 100, L);
-    post_now(s, SOLO_ROOT, BIRTH_ROOT);
+    post_now(s, SOLO_ROOT);
     exit_checked(s, s.user, 30, L, POOL_PATHS[0]);
 }
 
@@ -127,7 +127,7 @@ unconstrained fn burn_checked_for_exit_failure_label_not_in_root() {
 unconstrained fn burn_checked_for_exit_failure_not_minter() {
     let s = setup();
     mint(s, s.user, 100, L);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     s.env.call_private(s.user, LabelledToken::at(s.token).burn_checked_for_exit(s.user, 30, L, POOL_PATHS[0]));
 }
 
@@ -140,7 +140,7 @@ unconstrained fn burn_checked_pair_eight_and_eight_notes_with_change_fits() {
         mint(s, s.user, 10, L);
         mint(s, s.user, 10, K);
     }
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     let part = |i: u32| LabelPart { amount: 75, label: POOL_LABELS[i], path: POOL_PATHS[i] };
     exit_checked_pair(s, s.user, [part(0), part(1)]);
     let fx = get_last_tx_effects();
@@ -151,6 +151,6 @@ unconstrained fn burn_checked_pair_eight_and_eight_notes_with_change_fits() {
 #[test(should_fail_with = "Function finish_checked_burn can only be called by the same contract")]
 unconstrained fn finish_checked_burn_failure_not_self() {
     let s = setup();
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     s.env.call_public(s.user, LabelledToken::at(s.token).finish_checked_burn(ROOT));
 }

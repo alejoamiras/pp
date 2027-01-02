@@ -137,10 +137,10 @@ async function publishClass(base: L2Base, artifact: typeof labelledTokenArtifact
 
 const deployOpts = (base: L2Base) => ({ ...base.relayerOpts, wait: { waitForStatus: TxStatus.CHECKPOINTED } })
 
-/** A registry whose admin, poster and birth intake are all the deployer. */
+/** A registry whose admin and poster are both the deployer. */
 async function deployRegistry(base: L2Base): Promise<AztecAddress> {
 	const me = base.relayer
-	const { contract } = (await Contract.deploy(base.wallet, aspRootRegistryArtifact, [me, me, me, ...localAspArgs()]).send(
+	const { contract } = (await Contract.deploy(base.wallet, aspRootRegistryArtifact, [me, me, ...localAspArgs()]).send(
 		deployOpts(base) as never,
 	)) as unknown as { contract: ContractBase }
 	return contract.address
@@ -297,20 +297,17 @@ export async function labelBalance(h: Holder, label: bigint): Promise<bigint> {
 }
 
 /**
- * Posts both roots as the registry's poster, keeping no prior, observed at the latest block, and returns that root
+ * Posts the pool root as the registry's poster, keeping no prior, observed at the latest block, and returns that root
  * time. The post lands in a later block, so its root time precedes every anchor that sees it. Each
  * post needs the next `sequence` and an `l1Block` above the last.
  */
-export async function postRoots(world: World, post: { sequence: bigint; l1Block: bigint }, pool: bigint, birth: bigint): Promise<bigint> {
+export async function postRoots(world: World, post: { sequence: bigint; l1Block: bigint }, pool: bigint): Promise<bigint> {
 	const head = await world.base.node.getBlockData("latest")
 	if (!head) throw new Error("the node has no latest block")
 	const time = head.header.globalVariables.timestamp
 	const registry = await Contract.at(world.registry, aspRootRegistryArtifact, world.base.wallet)
-	// The token reads no list length, so any length the registry accepts will do.
-	const sizes = [1, birth === 0n ? 0 : 1]
-	await registry.methods
-		.post_root(post.sequence, new Fr(pool), new Fr(birth), post.l1Block, time, ...sizes, Fr.ZERO)
-		.send(deployOpts(world.base) as never)
+	// The token reads no list length, and one length for every post never changes it under a root the registry holds.
+	await registry.methods.post_root(post.sequence, new Fr(pool), post.l1Block, time, 1, Fr.ZERO).send(deployOpts(world.base) as never)
 	return time
 }
 

@@ -18,8 +18,9 @@ import { loopback } from "./network"
 import { NODE_INFO, nodeInfo } from "./rehearse/node-stub"
 import { scratchHome } from "./test-support"
 
-const committed = (name: string) => JSON.parse(readFileSync(fileURLToPath(new URL(`../deployments/${name}`, import.meta.url)), "utf8"))
-const OWN = committed("testnet-own.json")
+const template = (name: string) =>
+	JSON.parse(readFileSync(fileURLToPath(new URL(`../fixtures/${name}.template.json`, import.meta.url)), "utf8"))
+const OWN = template("testnet-own")
 /** The LabelledToken class this tree builds, which `deploy` creates and so requires the file to name. */
 let TREE_CLASS: string
 const addr = (n: number) => `0x${n.toString(16).padStart(40, "0")}` as const
@@ -146,7 +147,7 @@ function run(cli: URL, args: string[], home: string, keys: Record<string, string
 	})
 }
 
-/** The ASP key and window these tests add to testnet-own.json, which names neither. */
+/** The ASP key and window these tests add to the own template, which names neither. */
 const ASP = { aspSigner: addr(0xa5a5), aspWindowSec: 900 }
 
 /** The own file on the stub's chain without its bridge, as a deployable one: the ASP pair and this tree's class. */
@@ -227,12 +228,12 @@ describe("deploy's registry inputs", () => {
 
 	it("refuses a file that keeps an older generation's token class before any chain read, and lets this tree's class through", async () => {
 		const home = scratchHome()
-		// Made as a new generation's file is: an earlier one's (g7's), its bridge dropped, its token class left as it was.
-		const g7 = committed("testnet-own-g7.json")
-		const { bridge: _committed, ...target } = g7
-		const { lifetimeCap: _cap, ...kept } = g7.expected
-		const network = { ...g7.network, l1ChainId: 31337, l1Rpc: rpc, l1SendRpc: undefined, aztecNode: rpc }
-		const pool = { ...g7.pool, ...POOL }
+		// Made as a new generation's file is: the own template, in today's form, its bridge dropped, its token class
+		// generation 1's.
+		const { bridge: _committed, ...target } = OWN
+		const { lifetimeCap: _cap, ...kept } = OWN.expected
+		const network = { ...OWN.network, l1ChainId: 31337, l1Rpc: rpc, l1SendRpc: undefined, aztecNode: rpc }
+		const pool = { ...OWN.pool, ...POOL }
 		const [older, tree] = [join(home, "older-class.json"), join(home, "tree-class.json")]
 		writeFileSync(older, JSON.stringify({ ...target, network, pool, expected: { ...kept, ...ASP } }))
 		writeFileSync(tree, JSON.stringify({ ...target, network, pool, expected: { ...kept, ...ASP, tokenClassId: TREE_CLASS } }))

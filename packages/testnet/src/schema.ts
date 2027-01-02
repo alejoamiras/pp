@@ -95,7 +95,6 @@ const expectedSchema = z
 		/** The owner's hand-test accounts, which no canary step signs with. */
 		demoOwner: evmAddress.optional(),
 		demoSender: evmAddress.optional(),
-		birthIntake: aztecAddress,
 		/**
 		 * The ASP key, by address, and the window the generation's registry is deployed with. Both are set under the
 		 * owner's ASP key decision, and `deploy` refuses a file without them.
@@ -196,7 +195,6 @@ const bridgeSchema = z
 			.object({
 				admin: word,
 				poster: word,
-				birthIntake: word,
 				aspSigner: evmAddress.optional(),
 				aspWindowSec: aspWindowSec.optional(),
 			})
@@ -396,11 +394,21 @@ function ownIssues(d: Draft, issue: (path: (string | number)[], message: string)
 export type TestnetDeployment = z.output<typeof deploymentSchema>
 export type Section = "expected" | "operator" | "pool" | "bridge" | "tee"
 
+/** A command's refusal of a file an earlier tree made, which `deployments/earlier/README.md` lists. */
+export const MADE_BY_AN_EARLIER_TREE =
+	"deployment file made by an earlier tree: work it from the commit that made it, which deployments/earlier/README.md names"
+
+const has = (o: unknown, key: string): boolean => typeof o === "object" && o !== null && Object.hasOwn(o, key)
+
+/** Every file an earlier tree made names a birth intake among its expected roles, which this tree has no field for. */
+const madeEarlier = (json: unknown): boolean => has(json, "expected") && has((json as { expected: unknown }).expected, "birthIntake")
+
 /**
  * Validates a decoded deployment file (the value of `JSON.parse`).
- * @throws Error naming every offending field
+ * @throws Error {@link MADE_BY_AN_EARLIER_TREE} for a file an earlier tree made, else naming every offending field
  */
 export function parseDeployment(json: unknown): TestnetDeployment {
+	if (madeEarlier(json)) throw new Error(MADE_BY_AN_EARLIER_TREE)
 	const r = deploymentSchema.safeParse(json)
 	if (!r.success) {
 		const issues = r.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ")

@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest"
 import { OTHER_KEY, RECORD, SIGNED_AT, served, signedBeforeTip, TIP, TRUST } from "../../test-utils/asp-record"
 import { virtualTimer } from "../../test-utils/timer"
 import { MAX_ASP_RECORD_BYTES } from "@pp/bridge-core/wallet-schema"
-import { AllowListError, aspRecordMessageOf, codeOf, failureMessageOf, SPEND_REFUSAL_MESSAGES } from "../errors"
+import { aspRecordMessageOf, codeOf, failureMessageOf, SPEND_REFUSAL_MESSAGES } from "../errors"
 import { beforeHandoffOutcome } from "../tx"
 import type { AspRecordTrust } from "../stack-types"
 import { checkRecord } from "./record-check"
@@ -60,7 +60,11 @@ describe("the ASP record a private send checks first", () => {
 		["a record another key signed", () => served({ key: OTHER_KEY }), { code: "ASP_RECORD_UNTRUSTED" }],
 		["another bridge's record", () => served({ binding: { registry: `0x${"0b".repeat(32)}` } }), { code: "ASP_RECORD_UNTRUSTED" }],
 		["lists that are not the record's", () => served({ pool: [1n, 2n].map(aspLeaf) }), { code: "ASP_RECORD_UNTRUSTED" }],
-		["a record whose root is not its two roots'", () => served({ record: { root: 5n } }), { code: "ASP_RECORD_UNTRUSTED" }],
+		[
+			"a record whose root is not its pool root's registry root",
+			() => served({ record: { root: 5n } }),
+			{ code: "ASP_RECORD_UNTRUSTED" },
+		],
 		// Rounded apart: a second past the limit reads as a minute past it, never as the limit itself.
 		["one past the page's margin", () => signedBeforeTip(901n), { code: "ASP_RECORD_STALE", ageMin: 16, limitMin: 15 }],
 		["one past the window", () => signedBeforeTip(1500n), { code: "ASP_RECORD_STALE", ageMin: 25, limitMin: 15 }],
@@ -71,8 +75,8 @@ describe("the ASP record a private send checks first", () => {
 	})
 
 	// Fails if a record signed after a pool removal the registry has not posted yet reads as one the posted list is ahead
-	// of ("try again" would not help), or if a record the bot signed before posting a new birth label at the same block
-	// reads as leaving the label out, which would send a listed user to leave to Ethereum.
+	// of ("try again" would not help), or if a record behind a post that lists the label, at a later block or at the
+	// same one, reads as leaving the label out, which would send a listed user to leave to Ethereum.
 	test("refuses a label the record leaves out, and the posted list and both records' Ethereum blocks say which sentence is true", () => {
 		expect(checkRecord({ text: served(), trust: TRUST, tipSec: TIP, labels: [9n] })).toEqual({
 			ok: false,

@@ -1,16 +1,17 @@
-import { type Hex, RegistryAddressError, readRootRecord, SnapshotError } from "@pp/label-paths"
+import { type Hex, RegistryAddressError, RegistryClassError, readRootRecord, SnapshotError } from "@pp/label-paths"
 import { fixed } from "./error-text"
 import type { Ports } from "./loop"
 
 /**
- * Whether `e` is in the record reader's own words, which by its contract name a method, a status or a code and
- * never a node's text: a plain `Error` or `RangeError`, or its two classes. Anything else passing through it, a
- * runtime's `TypeError` or an abort's reason, is not.
+ * Whether `e` is in the record reader's own words, which by its contract name a method, a status, a
+ * code or a well-formed class id, never a node's text: a plain `Error` or `RangeError`, or its three
+ * classes. Anything else passing through it, a runtime's `TypeError` or an abort's reason, is not.
  */
 function readersOwn(e: unknown): e is Error {
 	if (!(e instanceof Error)) return false
 	const kind = Object.getPrototypeOf(e)
-	return kind === Error.prototype || kind === RangeError.prototype || e instanceof SnapshotError || e instanceof RegistryAddressError
+	if (kind === Error.prototype || kind === RangeError.prototype) return true
+	return e instanceof SnapshotError || e instanceof RegistryAddressError || e instanceof RegistryClassError
 }
 
 /**

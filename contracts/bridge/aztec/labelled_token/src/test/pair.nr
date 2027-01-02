@@ -2,7 +2,7 @@ use crate::{
     LabelledToken,
     parts::LabelPart,
     test::{
-        paths::{BIRTH_PATHS, BIRTH_ROOT, POOL_LABELS, POOL_PATHS, POOL_ROOT},
+        paths::{POOL_LABELS, POOL_PATHS, POOL_ROOT},
         utils::{assert_labels, balance, K, L, mint, post_now, Setup, setup, transfer},
     },
 };
@@ -57,7 +57,7 @@ unconstrained fn pair_pays_each_label_under_its_own_label() {
     let s = setup();
     mint(s, s.user, 50, L);
     mint(s, s.user, 40, K);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     pair(
         s,
         s.admin,
@@ -74,7 +74,7 @@ unconstrained fn pair_effects_equal_two_slots_warm() {
     for i in 0..4 {
         notes(s, i, 2);
     }
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     warm(s, s.admin);
     slots(s, s.admin, [part(15, 0), part(20, 1)]);
     let today = counts();
@@ -92,7 +92,7 @@ unconstrained fn pair_effects_equal_two_slots_first_contact() {
     for i in 0..4 {
         notes(s, i, 1);
     }
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     warm(s, s.user);
     let a = s.env.create_light_account();
     let b = s.env.create_light_account();
@@ -108,7 +108,7 @@ unconstrained fn pair_eight_and_six_notes_fits() {
     let s = setup();
     notes(s, 0, 8);
     notes(s, 1, 6);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     warm(s, s.admin);
     pair(s, s.admin, [part(80, 0), part(60, 1)]);
     assert_eq(balance(s, s.admin), 1 + 140);
@@ -120,7 +120,7 @@ unconstrained fn pair_eight_and_six_notes_fits_first_contact() {
     let mut s = setup();
     notes(s, 0, 8);
     notes(s, 1, 6);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     let fresh = s.env.create_light_account();
     pair(s, fresh, [part(80, 0), part(60, 1)]);
     assert_eq(balance(s, fresh), 140);
@@ -133,7 +133,7 @@ unconstrained fn pair_eight_and_seven_notes_refused() {
     let s = setup();
     notes(s, 0, 8);
     notes(s, 1, 7);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     warm(s, s.admin);
     pair(s, s.admin, [part(80, 0), part(70, 1)]);
 }
@@ -143,7 +143,7 @@ unconstrained fn pair_failure_one_part_short() {
     let s = setup();
     mint(s, s.user, 50, L);
     mint(s, s.user, 40, K);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     pair(
         s,
         s.admin,
@@ -156,11 +156,11 @@ unconstrained fn pair_failure_one_part_not_member() {
     let s = setup();
     mint(s, s.user, 50, L);
     mint(s, s.user, 40, K);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     pair(
         s,
         s.admin,
-        [LabelPart { amount: 20, label: L, path: POOL_PATHS[0] }, LabelPart { amount: 40, label: K, path: BIRTH_PATHS[1] }],
+        [LabelPart { amount: 20, label: L, path: POOL_PATHS[0] }, LabelPart { amount: 40, label: K, path: POOL_PATHS[0] }],
     );
 }
 
@@ -168,7 +168,7 @@ unconstrained fn pair_failure_one_part_not_member() {
 unconstrained fn pair_failure_unused_part() {
     let s = setup();
     mint(s, s.user, 50, L);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     pair(s, s.admin, [LabelPart { amount: 20, label: L, path: POOL_PATHS[0] }, LabelPart { amount: 0, label: K, path: POOL_PATHS[1] }]);
 }
 
@@ -176,7 +176,7 @@ unconstrained fn pair_failure_unused_part() {
 unconstrained fn pair_failure_first_part_zero() {
     let s = setup();
     mint(s, s.user, 40, K);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     pair(s, s.admin, [LabelPart { amount: 0, label: L, path: POOL_PATHS[0] }, part(20, 1)]);
 }
 
@@ -186,7 +186,7 @@ unconstrained fn pair_failure_second_part_depth_zero() {
     let s = setup();
     mint(s, s.user, 50, L);
     mint(s, s.user, 40, K);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     let mut path = POOL_PATHS[1];
     path.depth = 0;
     pair(s, s.admin, [part(20, 0), LabelPart { amount: 20, label: K, path }]);
@@ -198,7 +198,7 @@ unconstrained fn pair_same_label_takes_its_own_notes() {
     let s = setup();
     mint(s, s.user, 30, L);
     mint(s, s.user, 20, L);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     pair(s, s.admin, [part(20, 0), part(15, 0)]);
     assert_eq(balance(s, s.admin), 35);
     assert_eq(balance(s, s.user), 15);
@@ -209,7 +209,7 @@ unconstrained fn pair_same_label_takes_its_own_notes() {
 unconstrained fn pair_failure_same_label_one_note() {
     let s = setup();
     mint(s, s.user, 50, L);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     pair(s, s.admin, [part(20, 0), part(15, 0)]);
 }
 
@@ -218,7 +218,7 @@ unconstrained fn pair_failure_zero_recipient() {
     let s = setup();
     mint(s, s.user, 50, L);
     mint(s, s.user, 40, K);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     pair(s, AztecAddress::zero(), [part(20, 0), part(20, 1)]);
 }
 
@@ -237,7 +237,7 @@ unconstrained fn two_notes_each<let W: u32>(s: Setup) -> [LabelPart; W] {
 unconstrained fn pair_with_change_both_cold() {
     let mut s = setup();
     let parts = two_notes_each::<2>(s);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     let fresh = s.env.create_light_account();
     pair(s, fresh, parts);
     assert_eq(balance(s, fresh), 30);
@@ -248,7 +248,7 @@ unconstrained fn pair_with_change_both_cold() {
 unconstrained fn pair_to_self_cold() {
     let s = setup();
     let parts = two_notes_each::<2>(s);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     pair(s, s.user, parts);
     assert_eq(balance(s, s.user), 40);
 }
@@ -257,7 +257,7 @@ unconstrained fn pair_to_self_cold() {
 unconstrained fn pair_to_self_warm() {
     let s = setup();
     let parts = two_notes_each::<2>(s);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     warm(s, s.user);
     pair(s, s.user, parts);
     assert_eq(balance(s, s.user), 50);
@@ -268,6 +268,6 @@ unconstrained fn burn_checked_pair_failure_not_minter() {
     let s = setup();
     mint(s, s.user, 50, L);
     mint(s, s.user, 40, K);
-    post_now(s, POOL_ROOT, BIRTH_ROOT);
+    post_now(s, POOL_ROOT);
     s.env.call_private(s.user, LabelledToken::at(s.token).burn_checked_pair(s.user, [part(20, 0), part(20, 1)]));
 }

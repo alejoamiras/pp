@@ -223,6 +223,7 @@ jobs:
               - 'packages/testnet/creation-codes.json'
               - 'packages/testnet/runtime-pins.json'
               - 'packages/testnet/deployments/**'
+              - 'packages/testnet/fixtures/**'
               - 'packages/*/tsconfig.json'
               - 'tsconfig.json'
               - 'contracts/bridge/**'

@@ -1,6 +1,6 @@
 /** The stack's allow list against an in-process node, list server and workers, for the tests that drive it. */
-import { aspLeaf, buildLeanImt, combineRoots } from "@pp/bridge-spec"
-import { RECORD_LAYOUT, type RootRecord, serializeAspSnapshot } from "@pp/label-paths"
+import { aspLeaf, buildLeanImt, registryRoot } from "@pp/bridge-spec"
+import { RECORD_LAYOUT, REGISTRY_CLASS_ID, type RootRecord, serializeAspSnapshot } from "@pp/label-paths"
 import { vi } from "vitest"
 import { type JobWorker, stackAllowList } from "../data/adapters/allow-list"
 import { snapshotJobs } from "../data/adapters/snapshot-jobs"
@@ -17,18 +17,16 @@ export const poolLeaves = [11n, 22n].map(aspLeaf)
 export const poolRoot = buildLeanImt(poolLeaves).root
 export const recordOf = (sequence: bigint, rootTime = 1_000n): RootRecord => ({
 	sequence,
-	root: combineRoots(poolRoot, 0n),
+	root: registryRoot(poolRoot),
 	priorRoot: 0n,
 	poolRoot,
-	birthRoot: 0n,
 	l1Block: 3n,
 	rootTime,
 	poolSize: 2n,
-	birthSize: 0n,
 })
 export const body = (sequence: bigint, declared = poolRoot) =>
 	JSON.stringify({
-		...JSON.parse(serializeAspSnapshot({ sequence, poolRoot, birthRoot: 0n, poolLeaves, birthLeaves: [] })),
+		...JSON.parse(serializeAspSnapshot({ sequence, poolRoot, poolLeaves })),
 		poolRoot: String(declared),
 	})
 
@@ -37,8 +35,8 @@ const heldUntilAbort = (signal?: AbortSignal | null) =>
 	new Promise<Response>((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason)))
 
 /**
- * A node that answers `latest` with `tip`, block data by hash or height, storage by hash, and a bot that serves
- * `snapshots`; every request is logged.
+ * A node that answers `latest` with `tip`, block data by hash or height, the registry's class as `classId` (no
+ * contract for `null`), storage by hash, and a bot that serves `snapshots`; every request is logged.
  */
 export function chain(now: () => number = () => 0) {
 	const blocks = new Map<string, { number?: number; timestamp: number; record: RootRecord }>()
@@ -49,6 +47,7 @@ export function chain(now: () => number = () => 0) {
 		snapshots,
 		holdBot: false,
 		holdNode: false,
+		classId: REGISTRY_CLASS_ID as string | null,
 		rpc: [] as { method: string; params: unknown[] }[],
 		/** Each node request's signal, in order. */
 		signals: [] as (AbortSignal | null | undefined)[],
@@ -61,17 +60,18 @@ export function chain(now: () => number = () => 0) {
 		afterBot: null as (() => void) | null,
 	}
 	const field = (v: bigint) => `0x${v.toString(16)}`
+	const botAnswer = (url: string): Response | Promise<Response> => {
+		s.bot.push(url.slice(BOT.length))
+		s.botAt.push(now())
+		if (s.holdBot) return new Promise<Response>(() => {})
+		const text = snapshots.get(BigInt(url.split("/").at(-1) as string))
+		const next = s.afterBot
+		s.afterBot = null
+		next?.()
+		return text === undefined ? new Response(null, { status: 404 }) : new Response(text)
+	}
 	const fetchFn = (async (url: string, init?: RequestInit) => {
-		if (url.startsWith(BOT)) {
-			s.bot.push(url.slice(BOT.length))
-			s.botAt.push(now())
-			if (s.holdBot) return new Promise<Response>(() => {})
-			const text = snapshots.get(BigInt(url.split("/").at(-1) as string))
-			const next = s.afterBot
-			s.afterBot = null
-			next?.()
-			return text === undefined ? new Response(null, { status: 404 }) : new Response(text)
-		}
+		if (url.startsWith(BOT)) return botAnswer(url)
 		const { method, params } = JSON.parse(init?.body as string) as { method: string; params: unknown[] }
 		s.rpc.push({ method, params })
 		s.signals.push(init?.signal)
@@ -93,6 +93,8 @@ export function chain(now: () => number = () => 0) {
 			next?.()
 			return answer
 		}
+		if (method === "node_getContract")
+			return Response.json({ result: s.classId === null ? null : { currentContractClassId: s.classId } })
 		const r = blocks.get(at(params[0]))?.record as RootRecord
 		const read = RECORD_LAYOUT.find((e) => e.slot === BigInt(params[2] as string))
 		return Response.json({ result: field(r[read?.field as keyof RootRecord]) })
@@ -193,7 +195,7 @@ export function listOf(
 ): RootRecord {
 	const hashed = leaves.map(aspLeaf)
 	const root = buildLeanImt(hashed).root
-	const text = serializeAspSnapshot({ sequence, poolRoot: root, birthRoot: 0n, poolLeaves: hashed, birthLeaves: [] })
+	const text = serializeAspSnapshot({ sequence, poolRoot: root, poolLeaves: hashed })
 	r.s.snapshots.set(sequence, JSON.stringify({ ...JSON.parse(text), poolRoot: String(declared ?? root) }))
-	return { ...recordOf(sequence), root: combineRoots(root, 0n), priorRoot, poolRoot: root, poolSize: BigInt(leaves.length) }
+	return { ...recordOf(sequence), root: registryRoot(root), priorRoot, poolRoot: root, poolSize: BigInt(leaves.length) }
 }

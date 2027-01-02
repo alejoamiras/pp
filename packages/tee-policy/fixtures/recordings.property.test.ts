@@ -73,7 +73,7 @@ function inAspWindow(w: Wire, value: unknown): boolean {
 	try {
 		const t = BigInt(value as string)
 		const signedAt = BigInt(asp.liveness.signedAt)
-		return signedAt <= t && t - signedAt <= BigInt(proof.aspRegistryPreimage.constructorArgs[4]!)
+		return signedAt <= t && t - signedAt <= BigInt(proof.aspRegistryPreimage.constructorArgs[3]!)
 	} catch {
 		return false
 	}

@@ -37,25 +37,14 @@ const KEYED: Record<string, Kind> = {
 	decimals: "uint8",
 	selector: "selector",
 }
-const WORDS = new Set([
-	"fpc",
-	"l2Deployer",
-	"birthIntake",
-	"tokenClassId",
-	"hub",
-	"token",
-	"registry",
-	"nameWord",
-	"symbolWord",
-	"factoryTx",
-])
+const WORDS = new Set(["fpc", "l2Deployer", "tokenClassId", "hub", "token", "registry", "nameWord", "symbolWord", "factoryTx"])
 const DECIMALS = new Set(["lifetimeCap", "debit", "note", "bridge", "minDeposit", "deployBlock"])
 
 /** The kind of the leaf at `path`; undefined for the top-level fields and `aspApiUrl`, which have their own property. */
 function kindOf(path: readonly string[]): Kind | undefined {
 	const key = path.at(-1) as string
 	if (path.length === 1 || key === "aspApiUrl") return undefined
-	if (path[0] === "expected" && (key === "botPoster" || key === "birthIntake")) return "field"
+	if (path[0] === "expected" && key === "botPoster") return "field"
 	if (KEYED[key]) return KEYED[key]
 	if (DECIMALS.has(key)) return "decimal"
 	if (WORDS.has(key) || /codeHash$/i.test(key) || key === "forkBlockHash") return "word"
@@ -116,7 +105,6 @@ const full = fc.record({
 		canarySender: address,
 		demoOwner: address,
 		demoSender: address,
-		birthIntake: field,
 		tokenClassId: word,
 		amounts: fc.record({ debit: decimal, note: decimal, bridge: decimal }),
 	}),

@@ -19,7 +19,7 @@ vi.mock("../../target", async () => {
 		teeRegistry: A20("1e"),
 		pcr0Hash: A32("3c"),
 		teeL2Recipient: A32("1d"),
-		registryArgs: { admin: A32("1a"), poster: A32("1b"), birthIntake: A32("1c"), aspSigner: A20("1f"), aspWindowSec: 900 },
+		registryArgs: { admin: A32("1a"), poster: A32("1b"), aspSigner: A20("1f"), aspWindowSec: 900 },
 		signer: { url: "http://127.0.0.1:40109" },
 	}
 	const stack = {

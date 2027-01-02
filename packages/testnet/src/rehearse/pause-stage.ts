@@ -82,7 +82,6 @@ export function fixtureFile(o: {
 		poolDeployer: deployer,
 		canaryOwner: unread(10),
 		canarySender: unread(11),
-		birthIntake: word(0),
 		aspSigner: unread(12),
 		aspWindowSec: 900,
 		// This tree's, as `deploy` requires: the stale-build case must get past the class check to its build check.
@@ -100,7 +99,6 @@ export function fixtureFile(o: {
 	const registryArgs = {
 		admin: expected.l2Deployer,
 		poster: expected.botPoster,
-		birthIntake: expected.birthIntake,
 		aspSigner: expected.aspSigner,
 		aspWindowSec: expected.aspWindowSec,
 	}

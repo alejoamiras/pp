@@ -1,4 +1,4 @@
-import { combineRoots, SPEND_WINDOW, serializeAspSnapshot } from "@pp/label-paths"
+import { registryRoot, SPEND_WINDOW, serializeAspSnapshot } from "@pp/label-paths"
 import type { Hex } from "viem"
 import { describe, expect, it, onTestFinished, vi } from "vitest"
 
@@ -7,7 +7,7 @@ type SpendFacts = Parameters<typeof assessSpend>[0]
 
 /** `aspLeaf(7n)`: a one-leaf list's root is its leaf, so the pool list holding label 7 has this root. */
 const POOL = 0xf9cebf54307bbb3646866aa15d2cd6e961caea77048b87f4261b7636240254en
-const ROOT = combineRoots(POOL, 12n)
+const ROOT = registryRoot(POOL)
 const h = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex
 const ANCHOR_TIME = 1_700_000_000n
 const ROOT_TIME = ANCHOR_TIME - 5_000n
@@ -22,16 +22,14 @@ const passing = (): SpendFacts => ({
 		sequence: 5n,
 		root: ROOT,
 		poolRoot: POOL,
-		birthRoot: 12n,
 		l1Block: 900n,
 		rootTime: ROOT_TIME,
 		priorRoot: 0n,
 		poolSize: 1n,
-		birthSize: 1n,
 	},
 	checkedAt: ANCHOR_TIME + SPEND_WINDOW - 400n,
 	expiresAt: ANCHOR_TIME + SPEND_WINDOW,
-	snapshot: { sequence: 5n, poolRoot: POOL, birthRoot: 12n, poolLeaves: [POOL], birthLeaves: [12n] },
+	snapshot: { sequence: 5n, poolRoot: POOL, poolLeaves: [POOL] },
 	l1: { l1Block: 900n, l1BlockHash: h(900), latestRoot: POOL, timestamp: ROOT_TIME },
 })
 
@@ -51,7 +49,7 @@ describe("a checked spend's checks at its anchor", () => {
 			// A removal at the anchor retired the root the path proves against.
 			[
 				"live-root",
-				(f) => ({ ...f, record: { ...f.record, poolRoot: 13n, root: combineRoots(13n, 12n) }, l1: { ...f.l1, latestRoot: 13n } }),
+				(f) => ({ ...f, record: { ...f.record, poolRoot: 13n, root: registryRoot(13n) }, l1: { ...f.l1, latestRoot: 13n } }),
 			],
 			["pool-root", (f) => ({ ...f, l1: { ...f.l1, latestRoot: 10n } })],
 			["pool-root", (f) => ({ ...f, l1: { ...f.l1, l1Block: 901n } })],
@@ -63,7 +61,7 @@ describe("a checked spend's checks at its anchor", () => {
 
 	it("takes a path whose root the anchor's record keeps as its prior, at any age", () => {
 		const f = passing()
-		const added = { ...f.record, sequence: 6n, poolRoot: 13n, root: combineRoots(13n, 12n), priorRoot: ROOT, rootTime: 0n }
+		const added = { ...f.record, sequence: 6n, poolRoot: 13n, root: registryRoot(13n), priorRoot: ROOT, rootTime: 0n }
 		expect(assessSpend({ ...f, record: added, l1: { ...f.l1, latestRoot: 13n, timestamp: 0n } }).failed).toEqual([])
 	})
 

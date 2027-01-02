@@ -1,11 +1,11 @@
 /**
- * The ASP's signed record as a client takes it, with the two leaf lists behind its roots: read from its version-1 wire
+ * The ASP's signed record as a client takes it, with the pool list behind its root: read from its version-2 wire
  * form, then checked against what the client trusts before any path is built from the lists or any screened request
  * is sent. The record checks are the enclave's own `checkAspRecord`, which its `checkAspLiveness` runs first.
  * A record that passes here is no promise that the enclave signs: it says only that the enclave's record checks pass
  * at `anchorTime`, with the caller's margin left of the window.
  */
-import type { AspRecordBindingV1, AspRecordV1, SignedAspRecordV1 } from "@pp/bridge-spec/aztec/asp-record"
+import type { AspRecordBindingV2, AspRecordV2, SignedAspRecordV2 } from "@pp/bridge-spec/aztec/asp-record"
 import { type AspSnapshot, MAX_LEAVES, parseAspSnapshotUnverified, SnapshotError, verifySnapshot } from "@pp/label-paths"
 import { checkAspRecord } from "@pp/tee-policy/asp"
 import { publicInput } from "@pp/tee-policy/constrained"
@@ -19,14 +19,14 @@ export { ValidityRequestError } from "./errors"
 
 type Hex = `0x${string}`
 
-/** A signed record and the leaves (`hash_1(label)`) of its pool and birth lists, birth leaves ascending. */
-export type SignedAspLists = { signed: SignedAspRecordV1; lists: { pool: readonly bigint[]; birth: readonly bigint[] } }
+/** A signed record and the leaves (`hash_1(label)`) of its pool list, in the ASP's order. */
+export type SignedAspLists = { signed: SignedAspRecordV2; lists: { pool: readonly bigint[] } }
 
 /**
  * What the client trusts: the ASP key's L1 address and the window, from the registry's preimage; the binding, from the
  * deployment the client pins; and `marginSec`, the part of the window the client keeps for its transaction to land.
  */
-export type AspRecordTrust = { signer: Hex; windowSec: bigint; binding: AspRecordBindingV1; marginSec: bigint }
+export type AspRecordTrust = { signer: Hex; windowSec: bigint; binding: AspRecordBindingV2; marginSec: bigint }
 
 /** The part of the record's window a client keeps, by default, for its transaction to land after the anchor. */
 export const ASP_RECORD_MARGIN_SEC = 300n
@@ -44,7 +44,7 @@ const U32_LIMIT = 1n << 32n
  */
 export function aspTrustOf(link: Pick<ValidityLink, "core" | "proof">, marginSec: bigint = ASP_RECORD_MARGIN_SEC): AspRecordTrust {
 	const registry = link.proof.hubPreimage.constructorArgs[2]
-	const [, , , signer, window] = link.proof.aspRegistryPreimage.constructorArgs.map((a) => a.toBigInt())
+	const [, , signer, window] = link.proof.aspRegistryPreimage.constructorArgs.map((a) => a.toBigInt())
 	if (registry === undefined || registry.isZero() || signer === undefined || window === undefined) return fail("MANIFEST_INCOMPLETE")
 	if (!(signer > 0n && signer < L1_ADDRESS_LIMIT && window > 0n && window < U32_LIMIT)) return fail("MANIFEST_INCOMPLETE")
 	return {
@@ -55,7 +55,7 @@ export function aspTrustOf(link: Pick<ValidityLink, "core" | "proof">, marginSec
 	}
 }
 
-const RECORD_KEYS: readonly (keyof AspRecordV1)[] = ["sequence", "poolRoot", "birthRoot", "l1Block", "rootTime", "root", "priorRoot"]
+const RECORD_KEYS: readonly (keyof AspRecordV2)[] = ["sequence", "poolRoot", "l1Block", "rootTime", "root", "priorRoot"]
 
 /** `v` when it is an object with exactly `keys`, else `ASP_RECORD_MALFORMED`. */
 function keyed(v: unknown, keys: readonly string[]): Record<string, unknown> {
@@ -65,9 +65,9 @@ function keyed(v: unknown, keys: readonly string[]): Record<string, unknown> {
 }
 
 /**
- * label-paths checks lists inside a snapshot, which names a post and so a sequence of at least 1. A record's sequence is
- * the registry's when the bot observed the lists, 0 before the first post, and only the enclave's schema bounds it, so
- * the lists are checked beside this stand-in.
+ * label-paths checks a list inside a snapshot, which names a post and so a sequence of at least 1. A record's sequence
+ * is the registry's when the bot observed the list, 0 before the first post, and only the enclave's schema bounds it,
+ * so the list is checked beside this stand-in.
  */
 const LISTS_ONLY_SEQUENCE = 1n
 
@@ -82,44 +82,38 @@ function lists<T>(f: () => T): T {
 }
 
 /**
- * Reads the version-1 wire form `serializeSignedAspLists` writes: `{ version: 1, signed, lists: { pool, birth } }`,
- * every key exact, every number a decimal string. The signed record goes through the enclave's own request schema and
- * the lists through label-paths' snapshot parser, so each word is in the range the registry stores it in (the sequence
- * 0 included), each list holds at most `MAX_LEAVES` leaves in [1, p), and birth leaves ascend. Roots and the signature
- * are not checked here; `verifiedAspRecord` checks them.
+ * Reads the version-2 wire form `serializeSignedAspLists` writes: `{ version: 2, signed, lists: { pool } }`, every
+ * key exact, every number a decimal string. The signed record goes through the enclave's own request schema and the
+ * list through label-paths' snapshot parser, so each word is in the range the registry stores it in (the sequence 0
+ * included) and the list holds at most `MAX_LEAVES` leaves in [1, p). The root and the signature are not checked here;
+ * `verifiedAspRecord` checks them.
  * @throws ValidityRequestError `ASP_RECORD_MALFORMED`
  */
 export function parseSignedAspLists(json: unknown): SignedAspLists {
 	const o = keyed(json, ["version", "signed", "lists"])
-	if (o.version !== 1) return fail("ASP_RECORD_MALFORMED")
+	if (o.version !== 2) return fail("ASP_RECORD_MALFORMED")
 	const record = keyed(keyed(o.signed, ["record", "signedAt", "signature"]).record, RECORD_KEYS)
-	const l = keyed(o.lists, ["pool", "birth"])
+	const l = keyed(o.lists, ["pool"])
 	const signed = AspLivenessSchema.safeParse(o.signed)
 	if (!signed.success) return fail("ASP_RECORD_MALFORMED")
-	const { poolLeaves, birthLeaves } = lists(() =>
-		parseAspSnapshotUnverified({
-			sequence: LISTS_ONLY_SEQUENCE.toString(),
-			poolRoot: record.poolRoot,
-			birthRoot: record.birthRoot,
-			poolLeaves: l.pool,
-			birthLeaves: l.birth,
-		}),
+	const { poolLeaves } = lists(() =>
+		parseAspSnapshotUnverified({ sequence: LISTS_ONLY_SEQUENCE.toString(), poolRoot: record.poolRoot, poolLeaves: l.pool }),
 	)
-	return { signed: signed.data, lists: { pool: poolLeaves, birth: birthLeaves } }
+	return { signed: signed.data, lists: { pool: poolLeaves } }
 }
 
-/** The version-1 wire form `parseSignedAspLists` reads back, the signature in lower case. It checks nothing. */
+/** The version-2 wire form `parseSignedAspLists` reads back, the signature in lower case. It checks nothing. */
 export function serializeSignedAspLists(x: SignedAspLists): string {
 	const record = Object.fromEntries(RECORD_KEYS.map((k) => [k, x.signed.record[k].toString()]))
 	return JSON.stringify({
-		version: 1,
+		version: 2,
 		signed: { record, signedAt: x.signed.signedAt.toString(), signature: x.signed.signature.toLowerCase() },
-		lists: { pool: x.lists.pool.map(String), birth: x.lists.birth.map(String) },
+		lists: { pool: x.lists.pool.map(String) },
 	})
 }
 
 /** The enclave's record checks on `s` at `anchorTime`, its refusal reported as `POLICY_REFUSED` with its own code. */
-function enclaveRecordCheck(s: SignedAspRecordV1, t: AspRecordTrust, anchorTime: bigint): void {
+function enclaveRecordCheck(s: SignedAspRecordV2, t: AspRecordTrust, anchorTime: bigint): void {
 	const trusted = "the client's trust, from the deployment it pins"
 	const trust = {
 		signer: publicInput(t.signer, trusted),
@@ -140,12 +134,12 @@ function enclaveRecordCheck(s: SignedAspRecordV1, t: AspRecordTrust, anchorTime:
  * - the enclave's record checks: the window, the record's words and root, the signature by `t.signer` over `t.binding`,
  *   signed within the window before the anchor, and read at most `MAX_OBSERVATION_LAG` before it was signed;
  * - at least `t.marginSec` of the window is left at the anchor;
- * - each list rebuilds its root in the record, the one costly check, so it runs last.
+ * - the list rebuilds its root in the record, the one costly check, so it runs last.
  *
- * It returns copies: the signed record's seven fields and its signature, read one by one, for the request's ASP part,
- * and the lists as a snapshot for label-paths' `pathFor`, whose paths the caller gives `screenedValidityRequest`. The
+ * It returns copies: the signed record's six fields and its signature, read one by one, for the request's ASP part,
+ * and the list as a snapshot for label-paths' `pathFor`, whose paths the caller gives `screenedValidityRequest`. The
  * snapshot carries the record's sequence, which `pathFor` does not read and which is 0 for a record signed before the
- * registry's first post. A list is copied only once its length is within `MAX_LEAVES`.
+ * registry's first post. The list is copied only once its length is within `MAX_LEAVES`.
  * @throws ValidityRequestError `POLICY_REFUSED` with the enclave's own code (`S1_ASP_WINDOW`, `S1_ASP_RECORD`,
  *   `S1_ASP_SIGNATURE`, `S1_ASP_STALE`, `S1_ASP_OBSERVATION`); `INPUT_INVALID` for a margin outside [0, window);
  *   `ASP_RECORD_MARGIN`; `ASP_RECORD_MALFORMED` for a list out of its range; `ASP_LISTS_MISMATCH`
@@ -154,25 +148,24 @@ export function verifiedAspRecord(
 	x: SignedAspLists,
 	t: AspRecordTrust,
 	anchorTime: bigint,
-): { liveness: SignedAspRecordV1; snapshot: AspSnapshot } {
+): { liveness: SignedAspRecordV2; snapshot: AspSnapshot } {
 	const r = x.signed.record
-	const record: AspRecordV1 = {
+	const record: AspRecordV2 = {
 		sequence: r.sequence,
 		poolRoot: r.poolRoot,
-		birthRoot: r.birthRoot,
 		l1Block: r.l1Block,
 		rootTime: r.rootTime,
 		root: r.root,
 		priorRoot: r.priorRoot,
 	}
-	const liveness: SignedAspRecordV1 = { record, signedAt: x.signed.signedAt, signature: x.signed.signature }
+	const liveness: SignedAspRecordV2 = { record, signedAt: x.signed.signedAt, signature: x.signed.signature }
 	enclaveRecordCheck(liveness, t, anchorTime)
 	if (t.marginSec < 0n || t.marginSec >= t.windowSec) return fail("INPUT_INVALID")
 	if (anchorTime - liveness.signedAt > t.windowSec - t.marginSec) return fail("ASP_RECORD_MARGIN")
-	const { pool, birth } = x.lists
-	if (pool.length > MAX_LEAVES || birth.length > MAX_LEAVES) return fail("ASP_RECORD_MALFORMED")
-	const { sequence, poolRoot, birthRoot } = record
-	const snapshot: AspSnapshot = { sequence, poolRoot, birthRoot, poolLeaves: [...pool], birthLeaves: [...birth] }
+	const { pool } = x.lists
+	if (pool.length > MAX_LEAVES) return fail("ASP_RECORD_MALFORMED")
+	const { sequence, poolRoot } = record
+	const snapshot: AspSnapshot = { sequence, poolRoot, poolLeaves: [...pool] }
 	lists(() => verifySnapshot({ ...snapshot, sequence: LISTS_ONLY_SEQUENCE }))
 	return { liveness, snapshot }
 }

@@ -2,10 +2,11 @@
  * The allow list for a stack build: the registry's record and its time read at one Aztec block, and each label
  * checked in the page's one allow-list worker against the bot's snapshot of the lists loaded there. Only `load`, which
  * the page runs in the background at its own pace, asks the bot for anything: a check, a send's included, reads the
- * lists loaded, so no request to the bot follows what the user does. Work is keyed by the lists, both roots and both
- * lengths, never the sequence: a re-post of the same lists under a new sequence costs no download and no tree build.
+ * lists loaded, so no request to the bot follows what the user does. Work is keyed by the list, its root and its
+ * length, never the sequence: a re-post of the same list under a new sequence costs no download and no tree build.
  * A list that failed is loaded again by a later load once its backoff has passed, one whose load was stopped only after
- * a Check again. A record with no list checks nothing and fetches nothing.
+ * a Check again. A record with no list checks nothing and fetches nothing. A registry of a class whose storage
+ * label-paths does not describe is refused before any slot is read, and from then on with no request.
  *
  * Invariant: what the page asks the bot for, and when, depends only on the records it read, the snapshots it fetched,
  * the clock and the user's own Cancel and Check again; never on what the worker holds, has finished or refused. So a
@@ -14,7 +15,7 @@
  * check's failure on lists it replaced, is its caller's alone. A refusal's wait runs from its download. The one
  * exception: a bot that serves lists not matching the record can see that a check held the worker past their wait.
  */
-import { type Hex, provesAgainst, readRootRecord } from "@pp/label-paths"
+import { type Hex, provesAgainst, RegistryClassError, readRootRecord } from "@pp/label-paths"
 import { z } from "zod"
 import { type AllowListCode, AllowListError, HELD_LIST_CODES } from "../errors"
 import { noListCode } from "../list-post"
@@ -207,20 +208,26 @@ class StackAllowList implements AllowListPort {
 	 * (`HELD_LIST_CODES`) until its wait passes or a Check again clears a stop, an unavailable one until a load answers;
 	 * and its text, loaded again with no request once the worker lost those lists to a Cancel or a crash. The text is
 	 * plain memory only, never a Blob or storage, which a browser may write to disk, and at most the download's bound,
-	 * `MAX_SNAPSHOT_BYTES` (41,944,064 bytes, 40 MiB, with both lists full). Beside it the page holds the loaded lists'
+	 * `MAX_SNAPSHOT_BYTES` (20,972,544 bytes, 20 MiB, with the list full). Beside it the page holds the loaded lists'
 	 * text while a newer one waits for the worker, and the download under way, each within that bound, and the worker
 	 * its own copy and trees.
 	 */
 	private newest: Fetch | null = null
 	private fetches = 0
-	/** `newest`, for the queued turn to take when it starts, and `intake` that turn until it starts. */
+	/** `newest`, for the queued turn to take when it starts, and `waitingTurn` that turn until it starts. */
 	private pending: Fetched | null = null
-	private intake: Promise<AllowListCode | null> | null = null
+	private waitingTurn: Promise<AllowListCode | null> | null = null
 	/** The load whose reads and download run, and their abort, which Cancel and `forget` reach. */
 	private fetching: Promise<ListLoad> | null = null
 	private reads: AbortController | null = null
 	/** Bumped by `forget`, so work it ended holds nothing afterwards. */
 	private era = 0
+	/**
+	 * Set once the registry address holds a contract of another class: its class cannot change into the one the page
+	 * reads, so no read asks again. An address with no contract is refused at each read, since a node still syncing
+	 * shows none yet.
+	 */
+	private wrongClass = false
 	/** Whether a load's download runs, so a check that ends meanwhile leaves its progress shown. */
 	private downloading = false
 	/** The running check's abort, and where the worker's next answer goes. */
@@ -241,12 +248,23 @@ class StackAllowList implements AllowListPort {
 		return this.viewAt()
 	}
 
-	/** The record and its time, both read at one block; `signal` ends both reads, so a stopped one asks nothing more. */
+	/**
+	 * The record and its time, both read at one block; `signal` ends both reads, so a stopped one asks nothing more.
+	 * @throws AllowListError `LIST_WRONG_REGISTRY` for a registry `readRootRecord` refuses by its class;
+	 *   `LIST_UNAVAILABLE` for an address that holds no contract at that block, which the next read asks again
+	 */
 	private async viewAt(signal?: AbortSignal): Promise<AllowListView> {
+		if (this.wrongClass) throw new AllowListError("LIST_WRONG_REGISTRY")
 		const block = await latestBlock(this.d.nodeUrl, this.fetchFn, signal)
 		signal?.throwIfAborted()
 		const at = { aztecNode: this.d.nodeUrl, registry: this.d.registry, at: block.hash }
-		const record = await readRootRecord(signal ? { ...at, signal } : at)
+		const record = await readRootRecord(signal ? { ...at, signal } : at).catch((err: unknown) => {
+			if (!(err instanceof RegistryClassError)) throw err
+			// No contract yet, as at a node behind the registry's deployment, can change; a class cannot.
+			if (err.found === null) throw new AllowListError("LIST_UNAVAILABLE")
+			this.wrongClass = true
+			throw new AllowListError("LIST_WRONG_REGISTRY")
+		})
 		return { record, nowSec: block.timestamp }
 	}
 
@@ -342,8 +360,8 @@ class StackAllowList implements AllowListPort {
 		if (era !== this.era) return Promise.resolve(null)
 		this.pending = f
 		// Rejected only by a Cancel before the turn starts, which keeps `pending`'s text.
-		this.intake ??= this.queued(() => this.take(era)).catch(() => null)
-		return this.intake
+		this.waitingTurn ??= this.queued(() => this.take(era)).catch(() => null)
+		return this.waitingTurn
 	}
 
 	/**
@@ -354,7 +372,7 @@ class StackAllowList implements AllowListPort {
 	 * a stop or a crash keeps it.
 	 */
 	private async take(era: number): Promise<AllowListCode | null> {
-		this.intake = null
+		this.waitingTurn = null
 		const f = this.pending
 		if (f === null || era !== this.era) return null
 		const into = (g: Fetched, signal: AbortSignal) =>
@@ -452,8 +470,8 @@ class StackAllowList implements AllowListPort {
 	cancel(): void {
 		this.generation++
 		// A snapshot that only waits its turn is not what a Cancel stops: it stays the newest, for the next load to take.
-		if (this.intake) this.pending = null
-		this.intake = null
+		if (this.waitingTurn) this.pending = null
+		this.waitingTurn = null
 		this.worker?.terminate()
 		this.worker = null
 		this.holding.lost()

@@ -1,5 +1,5 @@
-import { aspLeaf, buildLeanImt, combineRoots } from "@pp/bridge-spec"
-import { type RootRecord, serializeAspSnapshot } from "@pp/label-paths"
+import { aspLeaf, buildLeanImt, registryRoot } from "@pp/bridge-spec"
+import { REGISTRY_CLASS_ID, type RootRecord, serializeAspSnapshot } from "@pp/label-paths"
 import { afterEach, describe, expect, test, vi } from "vitest"
 import { served, TIP, TRUST } from "../../test-utils/asp-record"
 import { virtualTimer } from "../../test-utils/timer"
@@ -7,21 +7,7 @@ import type { AllowListCode } from "../errors"
 import type { AllowListPort, RecordCheck } from "../ports"
 import { type JobWorker, stackAllowList } from "./allow-list"
 import { handled } from "../../test-utils/handled"
-import {
-	BOT,
-	body,
-	chain,
-	hash,
-	listOf,
-	NODE,
-	poolLeaves,
-	poolRoot,
-	REGISTRY,
-	type Rig,
-	recordOf,
-	rig,
-	workers,
-} from "../../test-utils/list-server"
+import { BOT, body, chain, hash, listOf, NODE, poolRoot, REGISTRY, type Rig, recordOf, rig, workers } from "../../test-utils/list-server"
 import { checkedSend } from "./token-sends"
 
 /** Every record check run on this thread, the in-process workers' included. */
@@ -60,7 +46,7 @@ describe("the stack's allow list", () => {
 		const view = await r.port.current()
 		expect(view).toEqual({ record: recordOf(7n), nowSec: 1_500n })
 		const storage = r.s.rpc.filter((q) => q.method === "node_getPublicStorageAt")
-		expect(storage).toHaveLength(9)
+		expect(storage).toHaveLength(7)
 		for (const q of storage) expect(q.params[0]).toEqual({ number: 40, hash: hash(40) })
 		expect(await loadAll(r.port)).toBe(true)
 		expect(r.s.bot).toEqual(["/v1/snapshots/8"])
@@ -112,8 +98,8 @@ describe("the stack's allow list", () => {
 		const grownRoot = buildLeanImt(grownLeaves).root
 		const grown = {
 			...recordOf(8n),
-			root: combineRoots(grownRoot, 0n),
-			priorRoot: combineRoots(poolRoot, 0n),
+			root: registryRoot(grownRoot),
+			priorRoot: registryRoot(poolRoot),
 			poolRoot: grownRoot,
 			poolSize: 3n,
 		}
@@ -122,10 +108,7 @@ describe("the stack's allow list", () => {
 		await expect(r.port.check(view, 11n)).resolves.toMatchObject({ state: "ACTIVE" })
 		// 33 came in with 8: 7's lists cannot refuse it, so it reads as loading until 8's lists are.
 		await expect(r.port.check(view, 33n)).rejects.toMatchObject({ code: "LIST_LOADING" })
-		r.s.snapshots.set(
-			8n,
-			serializeAspSnapshot({ sequence: 8n, poolRoot: grownRoot, birthRoot: 0n, poolLeaves: grownLeaves, birthLeaves: [] }),
-		)
+		r.s.snapshots.set(8n, serializeAspSnapshot({ sequence: 8n, poolRoot: grownRoot, poolLeaves: grownLeaves }))
 		await loadAll(r.port)
 		await expect(r.port.check(view, 33n)).resolves.toMatchObject({ state: "ACTIVE" })
 		await expect(r.port.check(view, 44n)).resolves.toEqual({ state: "ABSENT" })
@@ -171,6 +154,32 @@ describe("the stack's allow list", () => {
 		expect(asked).toHaveLength(1)
 	})
 
+	// Fails if the record is read by position from a registry of the earlier class, whose storage is laid out otherwise,
+	// or if that refusal reads as a list the page tries again.
+	test("refuses a registry of the earlier class before any slot is read, and asks the node nothing after", async () => {
+		const r = rig()
+		r.post(40, 1_100, recordOf(7n))
+		r.s.snapshots.set(7n, body(7n))
+		r.s.classId = "0x0199a182f6f4e5d6ecd0392232d73d762397114eb0f1771cdb434ece06f10c8b"
+		const refused = { code: "LIST_WRONG_REGISTRY" }
+		await expect(r.port.current()).rejects.toMatchObject(refused)
+		expect(await loadEnd(r)).toBe("LIST_WRONG_REGISTRY")
+		await expect(r.port.checkRecord({ text: served(), trust: TRUST, labels: [2n] })).rejects.toMatchObject(refused)
+		expect(r.s.rpc.map((q) => q.method)).toEqual(["node_getBlockData", "node_getBlockData", "node_getContract"])
+		expect([r.s.bot, r.w.made]).toEqual([[], []])
+	})
+
+	// Fails if a registry address that holds no contract yet, as at a node behind its deployment, reads as one the page
+	// can never read, or stops the next read from asking again.
+	test("reads a registry address with no contract as unavailable, and reads the record once the contract is there", async () => {
+		const r = rig()
+		r.post(40, 1_100, recordOf(7n))
+		r.s.classId = null
+		await expect(r.port.current()).rejects.toMatchObject({ code: "LIST_UNAVAILABLE" })
+		r.s.classId = REGISTRY_CLASS_ID
+		await expect(r.port.current()).resolves.toMatchObject({ record: { sequence: 7n } })
+	})
+
 	test("the same roots under a new sequence cost no download, no load and no progress", async () => {
 		const r = rig()
 		r.s.snapshots.set(7n, body(7n))
@@ -187,27 +196,24 @@ describe("the stack's allow list", () => {
 		expect(await loadAll(r.port)).toBe(false)
 		const reposted = await r.port.current()
 		await expect(r.port.check(reposted, 22n)).resolves.toMatchObject({ state: "ACTIVE" })
-		// In neither list, and the empty birth list builds no tree either.
+		// Not in the list, and the check builds no tree.
 		await expect(r.port.check(reposted, 33n)).resolves.toEqual({ state: "ABSENT" })
 		expect([r.s.bot, r.w.loads(), r.w.made.length]).toEqual([["/v1/snapshots/7"], 1, 1])
 		// Checks of a loaded list whose tree is built show nothing, so the page has no line to flash.
 		expect(progress).toHaveLength(reported)
 	})
 
-	test("a load shows its trees' builds, and checks of the lists it loaded show nothing", async () => {
+	test("a load shows its tree's build, and checks of the list it loaded show nothing", async () => {
 		const r = rig()
-		const birthLeaves = [33n, 44n].map(aspLeaf).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
-		const birthRoot = buildLeanImt(birthLeaves).root
-		const record = { ...recordOf(7n), root: combineRoots(poolRoot, birthRoot), birthRoot, birthSize: 2n }
-		r.s.snapshots.set(7n, serializeAspSnapshot({ sequence: 7n, poolRoot, birthRoot, poolLeaves, birthLeaves }))
+		const record = listOf(r, 7n, [11n, 22n, 33n, 44n], 0n)
 		r.post(40, 1_100, record)
 		const progress: unknown[] = []
 		r.port.onProgress((p) => progress.push(p))
 		await loadAll(r.port)
-		expect(progress).toEqual([{ hashed: 0, total: 0 }, { hashed: 1, total: 1 }, { hashed: 1, total: 1 }, null])
+		expect(progress).toEqual([{ hashed: 0, total: 0 }, ...[1, 2, 3].map((hashed) => ({ hashed, total: 3 })), null])
 		const view = { record, nowSec: 1_100n }
 		for (const label of [11n, 44n, 33n]) await expect(r.port.check(view, label)).resolves.toMatchObject({ state: "ACTIVE" })
-		expect([progress.length, r.w.loads()]).toEqual([4, 1])
+		expect([progress.length, r.w.loads()]).toEqual([5, 1])
 	})
 
 	test("a load the worker takes minutes to verify is not cut, and its lists answer once it ends", async () => {
@@ -276,14 +282,11 @@ describe("the stack's allow list", () => {
 		const moved = [11n, 33n].map(aspLeaf)
 		const movedRoot = buildLeanImt(moved).root
 		r.post(40, 1_100, recordOf(7n))
-		r.s.afterBot = () => r.post(41, 1_500, { ...recordOf(9n), poolRoot: movedRoot, root: combineRoots(movedRoot, 0n) })
+		r.s.afterBot = () => r.post(41, 1_500, { ...recordOf(9n), poolRoot: movedRoot, root: registryRoot(movedRoot) })
 		expect(await loadEnd(r)).toBeNull()
 		expect(r.s.bot).toEqual(["/v1/snapshots/7"])
 		await expect(r.port.loaded()).resolves.toMatchObject({ view: null })
-		r.s.snapshots.set(
-			9n,
-			serializeAspSnapshot({ sequence: 9n, poolRoot: movedRoot, birthRoot: 0n, poolLeaves: moved, birthLeaves: [] }),
-		)
+		r.s.snapshots.set(9n, serializeAspSnapshot({ sequence: 9n, poolRoot: movedRoot, poolLeaves: moved }))
 		expect(await loadEnd(r)).toBeNull()
 		await expect(r.port.check(await r.port.current(), 33n)).resolves.toMatchObject({ state: "ACTIVE" })
 		expect(r.s.bot).toEqual(["/v1/snapshots/7", "/v1/snapshots/9"])
@@ -299,11 +302,9 @@ describe("the stack's allow list", () => {
 			root: 0n,
 			priorRoot: 0n,
 			poolRoot: 0n,
-			birthRoot: 0n,
 			l1Block: 0n,
 			rootTime: 0n,
 			poolSize: 0n,
-			birthSize: 0n,
 		}
 		r.post(40, 1_100, none)
 		expect(await loadEnd(r)).toBeNull()
@@ -323,11 +324,9 @@ describe("the stack's allow list", () => {
 			root: 0n,
 			priorRoot: 0n,
 			poolRoot: 0n,
-			birthRoot: 0n,
 			l1Block: 0n,
 			rootTime: 0n,
 			poolSize: 0n,
-			birthSize: 0n,
 		}
 		r.post(40, 1_100, recordOf(7n))
 		r.s.afterBot = () => r.post(41, 1_500, clear)
@@ -344,7 +343,7 @@ describe("the stack's allow list", () => {
 		const r = rig()
 		r.post(40, 1_100, recordOf(7n))
 		r.s.afterBot = () => {
-			r.post(41, 1_500, { ...recordOf(9n, 1_400n), root: combineRoots(poolRoot + 1n, 0n), poolRoot: poolRoot + 1n })
+			r.post(41, 1_500, { ...recordOf(9n, 1_400n), root: registryRoot(poolRoot + 1n), poolRoot: poolRoot + 1n })
 			r.s.afterBlockData = () => {
 				then(r)
 				r.port.cancel()
@@ -790,8 +789,8 @@ describe("a checked send and the list server", () => {
 	/** Record 8 adds label 33 to record 7's pool list, so 7's root is its prior. */
 	const grown = (sequence: bigint): RootRecord => ({
 		...recordOf(sequence, 1_400n),
-		root: combineRoots(grownRoot, 0n),
-		priorRoot: combineRoots(poolRoot, 0n),
+		root: registryRoot(grownRoot),
+		priorRoot: registryRoot(poolRoot),
 		poolRoot: grownRoot,
 		poolSize: 3n,
 	})
@@ -847,10 +846,7 @@ describe("a checked send and the list server", () => {
 		r.s.snapshots.set(7n, body(7n))
 		await loadAll(r.port)
 		r.post(41, 1_600, grown(8n))
-		r.s.snapshots.set(
-			8n,
-			serializeAspSnapshot({ sequence: 8n, poolRoot: grownRoot, birthRoot: 0n, poolLeaves: grownLeaves, birthLeaves: [] }),
-		)
+		r.s.snapshots.set(8n, serializeAspSnapshot({ sequence: 8n, poolRoot: grownRoot, poolLeaves: grownLeaves }))
 		const before = [...r.s.bot]
 		await checkedSend(r.port, [11n], hooks, async () => ({ txHash: hash(1) }) as never).catch(() => {})
 		expect(r.s.bot).toEqual(before)

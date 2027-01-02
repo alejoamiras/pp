@@ -23,14 +23,12 @@ export type { SpecErrorCode } from "./fields"
 export { aspLeaf, changeCommitment, circomPoseidon1, circomPoseidon2 } from "./hash"
 export {
 	assertLeanImtMember,
-	BIRTH_SIDE,
 	buildLeanImt,
-	combinedPath,
-	combineRoots,
 	leanImtRoot,
 	MAX_DEPTH,
 	MAX_SUBTREE_DEPTH,
-	POOL_SIDE,
+	registryPath,
+	registryRoot,
 } from "./lean-imt"
-export type { BuildLeanImtOptions, LabelPath, LeanImt, Side } from "./lean-imt"
+export type { BuildLeanImtOptions, LabelPath, LeanImt } from "./lean-imt"
 export { TAGS } from "./tags"

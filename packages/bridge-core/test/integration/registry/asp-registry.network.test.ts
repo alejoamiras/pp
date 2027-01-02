@@ -8,7 +8,7 @@ import { waitForTx } from "@aztec-labs/aztec.js/node"
 import { TxExecutionResult, TxStatus } from "@aztec-labs/aztec.js/tx"
 import { createAztecNodeDebugClient } from "@aztec-labs/stdlib/interfaces/client"
 import type { Tx, TxExecutionRequest, TxProvingResult } from "@aztec-labs/stdlib/tx"
-import { combineRoots } from "@pp/bridge-spec"
+import { registryRoot } from "@pp/bridge-spec"
 import { type Hex, readRootRecord } from "@pp/label-paths"
 import { beforeAll, describe, expect, inject, it } from "vitest"
 import { localAspArgs } from "../../../scripts/sandbox/constants"
@@ -19,7 +19,7 @@ const SPEND_WINDOW = 600n
 // `tree1_leaf0` in packages/bridge-spec/vectors/v1.json: a one-leaf pool list, so its root is `hash_1([label])`.
 const LABEL = Fr.fromHexString("0x09d4f079b636025dabd8c4897073109c88fd97d7c6bbe626b9c2176f6cc598c0")
 const ROOT = Fr.fromHexString("0x237931212f0d64f612fd95fa8145f29b4224bcebd407b0b1031b9a46fec5095b")
-// Every post here leaves the birth list empty, so the label's one level joins its leaf to a zero birth root.
+// A one-leaf pool tree has no level of its own, so the label's one level is the registry's top: its leaf on the left, 0 beside it.
 const PATH = { index: 0, depth: 1, siblings: Array.from({ length: 19 }, () => Fr.ZERO) }
 const OTHER_ROOT = new Fr(0xdeadn)
 
@@ -83,7 +83,7 @@ describe.skipIf(!process.env.BRIDGE_INTEGRATION)("ASP root registry on a local n
 		if (!head) throw new Error("the node has no latest block")
 		sequence += 1n
 		await registry.methods
-			.post_root(sequence, poolRoot, Fr.ZERO, sequence, head.header.globalVariables.timestamp, 1, 0, Fr.ZERO)
+			.post_root(sequence, poolRoot, sequence, head.header.globalVariables.timestamp, 1, Fr.ZERO)
 			.send(base.relayerOpts as never)
 	}
 
@@ -96,8 +96,7 @@ describe.skipIf(!process.env.BRIDGE_INTEGRATION)("ASP root registry on a local n
 		base = await connectL2(inject("nodeUrl"))
 		from = base.relayer
 		const deployOpts = { from, fee: base.fee, wait: { waitForStatus: TxStatus.CHECKPOINTED } } as never
-		registry = (await Contract.deploy(base.wallet, aspRootRegistryArtifact, [from, from, from, ...localAspArgs()]).send(deployOpts))
-			.contract
+		registry = (await Contract.deploy(base.wallet, aspRootRegistryArtifact, [from, from, ...localAspArgs()]).send(deployOpts)).contract
 		probe = (await Contract.deploy(base.wallet, probeArtifact, [registry.address]).send(deployOpts)).contract
 	})
 
@@ -126,68 +125,42 @@ describe.skipIf(!process.env.BRIDGE_INTEGRATION)("ASP root registry on a local n
 		expect(await land(proven)).toBe(TxExecutionResult.REVERTED)
 	})
 
-	it("stores the root and both lengths with a post, read at its block, and clears them with the poster", async () => {
+	it("stores the root and the pool length with a post, read at its block, and clears them with the poster", async () => {
 		const deployOpts = { from, fee: base.fee, wait: { waitForStatus: TxStatus.CHECKPOINTED } } as never
-		const fresh = (await Contract.deploy(base.wallet, aspRootRegistryArtifact, [from, from, from, ...localAspArgs()]).send(deployOpts))
+		const fresh = (await Contract.deploy(base.wallet, aspRootRegistryArtifact, [from, from, ...localAspArgs()]).send(deployOpts))
 			.contract
 		const read = (at?: number) => readRootRecord({ aztecNode: inject("nodeUrl"), registry: fresh.address.toString() as Hex, at })
-		expect(await read()).toMatchObject({ sequence: 0n, root: 0n, poolRoot: 0n, poolSize: 0n, birthSize: 0n })
+		const blockOf = (sent: unknown) => (sent as { receipt: { blockNumber?: number } }).receipt.blockNumber
+		expect(await read()).toMatchObject({ sequence: 0n, root: 0n, poolRoot: 0n, poolSize: 0n })
 		const head = await base.node.getBlockData("latest")
 		if (!head) throw new Error("the node has no latest block")
-		const sent = await fresh.methods
-			.post_root(1n, new Fr(0xa1n), new Fr(0xb2n), 1n, head.header.globalVariables.timestamp, 7, 5, Fr.ZERO)
-			.send(base.relayerOpts as never)
-		const block = (sent as unknown as { receipt: { blockNumber?: number } }).receipt.blockNumber
+		const time = head.header.globalVariables.timestamp
+		const block = blockOf(await fresh.methods.post_root(1n, new Fr(0xa1n), 1n, time, 7, Fr.ZERO).send(base.relayerOpts as never))
 		expect(block).toBeDefined()
-		expect(await read(block)).toMatchObject({
-			sequence: 1n,
-			root: combineRoots(0xa1n, 0xb2n),
-			priorRoot: 0n,
-			poolRoot: 0xa1n,
-			birthRoot: 0xb2n,
-			poolSize: 7n,
-			birthSize: 5n,
-		})
-		// A post that names the current root keeps it as the prior.
+		expect(await read(block)).toMatchObject({ sequence: 1n, root: registryRoot(0xa1n), priorRoot: 0n, poolRoot: 0xa1n, poolSize: 7n })
+		// A post of a longer list that names the current root keeps it as the prior.
 		const kept = await fresh.methods
-			.post_root(
-				2n,
-				new Fr(0xa1n),
-				new Fr(0xb3n),
-				2n,
-				head.header.globalVariables.timestamp,
-				7,
-				6,
-				new Fr(combineRoots(0xa1n, 0xb2n)),
-			)
+			.post_root(2n, new Fr(0xa2n), 2n, time, 8, new Fr(registryRoot(0xa1n)))
 			.send(base.relayerOpts as never)
-		expect(await read((kept as unknown as { receipt: { blockNumber?: number } }).receipt.blockNumber)).toMatchObject({
+		expect(await read(blockOf(kept))).toMatchObject({
 			sequence: 2n,
-			root: combineRoots(0xa1n, 0xb3n),
-			priorRoot: combineRoots(0xa1n, 0xb2n),
-			birthSize: 6n,
+			root: registryRoot(0xa2n),
+			priorRoot: registryRoot(0xa1n),
+			poolRoot: 0xa2n,
+			poolSize: 8n,
 		})
 		await fresh.methods.set_poster(from).send(base.relayerOpts as never)
-		expect(await read()).toMatchObject({
-			sequence: 3n,
-			root: 0n,
-			priorRoot: 0n,
-			poolRoot: 0n,
-			birthRoot: 0n,
-			poolSize: 0n,
-			birthSize: 0n,
-		})
+		expect(await read()).toMatchObject({ sequence: 3n, root: 0n, priorRoot: 0n, poolRoot: 0n, poolSize: 0n })
 	})
 
 	it("reverts a post proved before a reset that re-sets the same poster", async () => {
 		const checkpointed = { from, fee: base.fee, wait: { waitForStatus: TxStatus.CHECKPOINTED } } as never
-		const fresh = (
-			await Contract.deploy(base.wallet, aspRootRegistryArtifact, [from, from, from, ...localAspArgs()]).send(checkpointed)
-		).contract
+		const fresh = (await Contract.deploy(base.wallet, aspRootRegistryArtifact, [from, from, ...localAspArgs()]).send(checkpointed))
+			.contract
 		const head = await base.node.getBlockData("latest")
 		if (!head) throw new Error("the node has no latest block")
 		const time = head.header.globalVariables.timestamp
-		const proven = await prove(base, from, fresh.methods.post_root(1n, ROOT, Fr.ZERO, 1n, time, 1, 0, Fr.ZERO))
+		const proven = await prove(base, from, fresh.methods.post_root(1n, ROOT, 1n, time, 1, Fr.ZERO))
 		// The node drops assertion messages, so the same bytes passing before the reset and failing after
 		// it is what ties the revert to the reset; the exact message is a TXE case.
 		expect((await base.node.simulatePublicCalls(proven.tx, false)).revertReason).toBeUndefined()

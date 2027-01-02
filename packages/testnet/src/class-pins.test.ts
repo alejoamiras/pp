@@ -1,23 +1,34 @@
-import { readdirSync, readFileSync } from "node:fs"
-import { join, resolve } from "node:path"
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
 import { describe, expect, test } from "vitest"
 import { hubInstance, NO_HUB_TEE } from "@pp/bridge-spec/aztec/hub-address"
 import { tokenBridgeHubArtifact } from "@pp/bridge-core/artifacts"
 import { classPinsProblem, hubTeeOf, treeHub, treeTokenClassId } from "./class-pins"
 import { parseDeployment, requireSections } from "./schema"
+import { committedDeployments } from "./test-support"
 
-const DIR = resolve(import.meta.dirname, "../deployments")
-const FILES = readdirSync(DIR)
-	.filter((f) => f.endsWith(".json"))
-	.sort()
-const parse = (name: string) => parseDeployment(JSON.parse(readFileSync(join(DIR, name), "utf8")))
-const read = (name: string) => requireSections(parse(name), ["bridge", "expected"])
+const FILES = committedDeployments()
 // A file without a bridge awaits its deploy, whose candidate becomes that section.
-const AWAITING = FILES.filter((f) => parse(f).bridge === undefined)
+const AWAITING = [...FILES].filter(([, d]) => d.bridge === undefined).map(([f]) => f)
 
-/** `name` as if this tree had deployed it: its token class and hub are this tree's. */
-async function madeHere(name: string) {
-	const d = read(name)
+/** The own template, in today's form with generation 1's classes; `pinned` binds its bridge to a standalone TEE registry. */
+function template(pinned = false) {
+	const own = JSON.parse(readFileSync(resolve(import.meta.dirname, "../fixtures/testnet-own.template.json"), "utf8"))
+	if (!pinned) return requireSections(parseDeployment(own), ["bridge", "expected"])
+	const recipient = `0x${"2a".repeat(32)}`
+	const tee = {
+		registry: `0x${"7e".repeat(20)}`,
+		certManager: `0x${"7c".repeat(20)}`,
+		nitroValidator: `0x${"7d".repeat(20)}`,
+		deployBlock: "1",
+	}
+	const pin = { teeRegistry: tee.registry, pcr0Hash: `0x${"5e".repeat(32)}`, teeL2Recipient: recipient }
+	const bound = { ...own, tee, expected: { ...own.expected, teeL2Recipient: recipient }, bridge: { ...own.bridge, ...pin } }
+	return requireSections(parseDeployment(bound), ["bridge", "expected"])
+}
+
+/** `d` as if this tree had deployed it: its token class and hub are this tree's. */
+async function madeHere(d: ReturnType<typeof template>) {
 	const expected = { ...d.expected, tokenClassId: (await treeTokenClassId()) as `0x${string}` }
 	return { ...d, expected, bridge: { ...d.bridge, hub: (await treeHub(d.bridge)).address.toString() as `0x${string}` } }
 }
@@ -26,18 +37,20 @@ describe("class pins", () => {
 	test("this tree builds exactly the deployed files its bridge contracts made", async () => {
 		// Only a tree whose bridge contracts made a file builds it; a deploy from this tree adds its file here.
 		const built: string[] = []
-		for (const name of FILES.filter((f) => !AWAITING.includes(f)))
-			if ((await classPinsProblem(read(name))) === undefined) built.push(name)
+		for (const [name, d] of FILES)
+			if (!AWAITING.includes(name) && (await classPinsProblem(requireSections(d, ["bridge", "expected"]))) === undefined)
+				built.push(name)
 		expect(built).toEqual([])
 	})
 
 	test("a file awaiting its deploy pins the token class this tree builds", async () => {
 		expect(AWAITING).toEqual([])
-		for (const name of AWAITING) expect(BigInt(parse(name).expected?.tokenClassId ?? 0), name).toBe(BigInt(await treeTokenClassId()))
+		for (const name of AWAITING)
+			expect(BigInt(FILES.get(name)?.expected?.tokenClassId ?? 0), name).toBe(BigInt(await treeTokenClassId()))
 	})
 
 	test("a file this tree made passes; another hub, factory or registry is refused naming this tree's hub class, the derived hub and the file's", async () => {
-		const d = await madeHere("testnet-own-g2.json")
+		const d = await madeHere(template())
 		expect(await classPinsProblem(d)).toBeUndefined()
 		const hub = await treeHub(d.bridge)
 		const other = `0x${"1".repeat(64)}` as const
@@ -57,7 +70,7 @@ describe("class pins", () => {
 	// Fails if a generation whose bridge pins a TEE registry, the one its portals take co-signatures from, passes with
 	// an unchecked hub, for which the enclave signs nothing and no exit pays.
 	test("a bridge with a TEE pin is held to the checked hub of that pin, and the unchecked one is refused", async () => {
-		const d = await madeHere("testnet-own-g8.json")
+		const d = await madeHere(template(true))
 		const pin = hubTeeOf(d.bridge)
 		expect(pin).toEqual({ teeRegistry: d.bridge.teeRegistry, teeL2Recipient: d.bridge.teeL2Recipient })
 		expect(await classPinsProblem(d)).toBeUndefined()

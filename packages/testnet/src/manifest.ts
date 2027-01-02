@@ -22,9 +22,7 @@ export function toStackManifest(file: TestnetDeployment): StackManifest {
 					aztecNode: d.network.aztecNode,
 					pool,
 					bridge,
-					...(d.expected
-						? { bot: { url: loopback(d.network.botPort), poster: d.expected.botPoster, birthIntake: d.expected.birthIntake } }
-						: {}),
+					...(d.expected ? { bot: { url: loopback(d.network.botPort), poster: d.expected.botPoster } } : {}),
 				},
 				(_k, v) => (typeof v === "bigint" ? v.toString() : v),
 			),

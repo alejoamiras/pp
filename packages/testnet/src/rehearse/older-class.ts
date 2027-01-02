@@ -1,11 +1,11 @@
 /**
- * `deploy` on a file made as a new generation's is: the newest own file in the checkout's deployments folder whose
- * token class this tree does not build, its bridge and tee dropped, under the case's network, pool and roles, its
- * token class kept. Every other rehearsal writes its file from this tree's class ids, so only this case can show the
- * class check firing. The CLI must refuse there with no node read, no key read, no transaction and no run directory;
- * that no L1 read comes first is `cli-deploy.test.ts`'s to show.
+ * `deploy` on a file made as a new generation's is: the own template, in today's form and keeping generation 1's token
+ * class, which this tree does not build, its bridge dropped, under the case's network, pool and roles. Every other
+ * rehearsal writes its file from this tree's class ids, so only this case can show the class check firing. The CLI must
+ * refuse there with no node read, no key read, no transaction and no run directory; that no L1 read comes first is
+ * `cli-deploy.test.ts`'s to show.
  */
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -21,18 +21,16 @@ import { startNodeStub } from "./node-stub"
 import { type CaseCtx, check, DEPLOYER_KEY, fixtureFile, writeCaseManifest } from "./pause-stage"
 import { ended, startCli } from "./runner"
 
-const DEPLOYMENTS = fileURLToPath(new URL("../../deployments/", import.meta.url))
+const TEMPLATE = "fixtures/testnet-own.template.json"
 
-/** The own file of the highest generation in the deployments folder whose token class is not `tree`. */
-function newestOlderOwnFile(tree: string): { name: string; d: TestnetDeployment } {
-	const own = readdirSync(DEPLOYMENTS)
-		.filter((f) => /^testnet-own(-g\d+)?\.json$/.test(f))
-		.map((name) => ({ name, d: parseDeployment(JSON.parse(readFileSync(join(DEPLOYMENTS, name), "utf8"))) }))
-		.filter(({ d }) => d.expected && BigInt(d.expected.tokenClassId) !== BigInt(tree))
-		.sort((a, b) => (b.d.generation ?? 1) - (a.d.generation ?? 1))
-	const newest = own[0]
-	if (!newest) throw new Error("no own file in the deployments folder names a token class other than this tree's")
-	return newest
+/** The own template, whose token class must not be `tree`: a template on this tree's class cannot show the check firing. */
+function olderClassTemplate(tree: string): TestnetDeployment {
+	const d = parseDeployment(JSON.parse(readFileSync(fileURLToPath(new URL(`../../${TEMPLATE}`, import.meta.url)), "utf8")))
+	const kind = d.expected?.tokenClassId
+	if (kind === undefined) throw new Error(`${TEMPLATE} names no expected.tokenClassId`)
+	if (BigInt(kind) === BigInt(tree))
+		throw new Error(`${TEMPLATE} names this tree's LabelledToken class ${tree}: the class check has nothing to refuse`)
+	return d
 }
 
 export async function olderClass(c: CaseCtx): Promise<string[]> {
@@ -43,7 +41,7 @@ export async function olderClass(c: CaseCtx): Promise<string[]> {
 	)
 	c.cleanup.push(() => node.close())
 	const tree = await treeTokenClassId()
-	const { name, d: older } = newestOlderOwnFile(tree)
+	const older = olderClassTemplate(tree)
 	const fixture = fixtureFile({ l1Rpc: chain.url, aztecNode: node.url, pool: true })
 	const { bridge: _bridge, tee: _tee, ...kept } = older
 	const kind = older.expected?.tokenClassId as Hex
@@ -78,7 +76,7 @@ export async function olderClass(c: CaseCtx): Promise<string[]> {
 	const refusal = `refused: class: expected.tokenClassId ${kind} is not this tree's LabelledToken class ${tree}, the class deploy creates`
 	check(
 		r.code === 2 && r.out.includes(refusal),
-		`deploy over ${name}'s token class: expected exit 2 at the class check, got exit ${r.code}\n${r.out.trim()}`,
+		`deploy over the template's token class: expected exit 2 at the class check, got exit ${r.code}\n${r.out.trim()}`,
 	)
 	check(!r.out.includes("(after the key read)"), "deploy read its keys before refusing")
 	check((await chain.rpc<Hex>("eth_blockNumber")) === before.block, "a block was mined while deploy ran")
@@ -86,7 +84,7 @@ export async function olderClass(c: CaseCtx): Promise<string[]> {
 	check(!existsSync(runRoot), "deploy wrote a run directory")
 	check(node.calls.length === 0, `deploy asked the node ${node.calls.join(", ")}`)
 	return [
-		`a file from ${name}, its token class ${kind} kept, over the case's network, pool and roles`,
+		`a file from ${TEMPLATE}, its token class ${kind} kept, over the case's network, pool and roles`,
 		`deploy: exit 2 at its class check in ${ms} ms, naming this tree's class ${tree}; no node read, no key read, no block, no deployer nonce, no run directory`,
 	]
 }

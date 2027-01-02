@@ -35,17 +35,7 @@ const SURFACES = [
 	{
 		name: "AspRootRegistry",
 		path: join(CONTRACTS, "asp_registry", "target", "asp_registry-AspRootRegistry.json"),
-		declared: [
-			"constructor",
-			"get_admin",
-			"get_birth_intake",
-			"get_current",
-			"get_poster",
-			"get_sizes",
-			"post_root",
-			"set_birth_intake",
-			"set_poster",
-		],
+		declared: ["constructor", "get_admin", "get_current", "get_poster", "get_sizes", "post_root", "set_poster"],
 	},
 ] as const
 

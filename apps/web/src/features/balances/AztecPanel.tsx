@@ -1,6 +1,7 @@
 import { useApp, usePageMessage } from "../../app/context"
 import { useAllowList, useAllowListProgress, useBalances, useBalancesCut } from "../../app/queries"
 import type { AztecAddress } from "../../data/stack-types"
+import { AllowListError, messageOf } from "../../data/errors"
 import { listPost } from "../../data/list-post"
 import { accountName } from "../../data/wallet/types"
 import { chainAge, REPOSTED_ON_CHANGE } from "../../data/model"
@@ -65,6 +66,8 @@ function ListLine({ tone, state, detail, hint, post }: { tone: Tone; state: stri
 function AllowListLine() {
 	const { source } = useApp()
 	const allow = useAllowList(source, true)
+	if (allow.error instanceof AllowListError && allow.error.code === "LIST_WRONG_REGISTRY")
+		return <ListLine tone="bad" state="Allow list not readable here" detail={messageOf("LIST_WRONG_REGISTRY")} />
 	if (allow.isError) return <ListLine tone="bad" state="Allow list unreadable" detail="refresh to try again" />
 	if (!allow.data) return <ListLine tone="neutral" state="Reading the allow list" />
 	const { record, nowSec } = allow.data

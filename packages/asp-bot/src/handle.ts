@@ -38,7 +38,6 @@ export type BotConfig = {
 export interface BotHandle {
 	url: string
 	poster: Hex
-	birthIntake: Hex
 	runId: string
 	pgid: number
 	/** Resolves with the record a post sent after this call landed; rejects with the bot's reason, or at once after exit or `stop()`. */
@@ -57,7 +56,7 @@ export type StartOptions = {
 	/** An abort before ready rejects the start and stops the child, as a timeout does. */
 	signal?: AbortSignal
 	/**
-	 * Each record the child signed, with its lists, read back from the version-1 wire form; never once `stop()` was
+	 * Each record the child signed, with its list, read back from the version-2 wire form; never once `stop()` was
 	 * called. A line that does not parse, and a throw from here, go to the bot's log.
 	 */
 	onSigned?(r: SignedAspLists): void
@@ -278,7 +277,6 @@ export async function startBot(c: BotConfig, o: StartOptions = {}): Promise<BotH
 	return {
 		url: ready.url,
 		poster: ready.poster as Hex,
-		birthIntake: ready.birthIntake as Hex,
 		runId: c.runId,
 		pgid,
 		postNow: channel.postNow,

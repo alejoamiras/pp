@@ -46,18 +46,7 @@ import { deriveTokenClaimSecret, tokenClaimSecretHash } from "../src/claim-secre
 import { bridgeContentPreimageV1, bridgeDataV1, exitContentPreimageV1, ragequitContentPreimageV1, sha256ToField } from "../src/encode"
 import { BN254_P, bytesToBigInt, concat, toHex, U128_MAX, U160_LIMIT, word } from "../src/fields"
 import { aspLeaf, changeCommitment, circomPoseidon1, circomPoseidon2 } from "../src/hash"
-import {
-	BIRTH_SIDE,
-	buildLeanImt,
-	combinedPath,
-	combineRoots,
-	type LabelPath,
-	leanImtRoot,
-	MAX_DEPTH,
-	MAX_SUBTREE_DEPTH,
-	POOL_SIDE,
-	type Side,
-} from "../src/lean-imt"
+import { buildLeanImt, type LabelPath, leanImtRoot, MAX_DEPTH, MAX_SUBTREE_DEPTH, registryPath, registryRoot } from "../src/lean-imt"
 import { noteCommitment as commit } from "../src/note-commitment"
 import { TAG_STRINGS, TAGS } from "../src/tags"
 import { REJECTIONS, type Rejection } from "./rejections"
@@ -208,51 +197,39 @@ function leanImt(fresh: string): PathCase[] {
 	return [...full, ...treeCases(11, [3, 10], fresh), ...spike]
 }
 
-type CombinedCase = PathCase & { poolRoot: Hex; birthRoot: Hex; side: Side }
+type RegistryCase = PathCase & { poolRoot: Hex }
 
-/** A label in one subtree, proven against the registry's root over both. */
-function combinedCase(name: string, label: bigint, sub: LabelPath, side: Side, poolRoot: bigint, birthRoot: bigint): CombinedCase {
-	const path = combinedPath(sub, side, side === POOL_SIDE ? birthRoot : poolRoot)
-	const fields = { label: h32(label), leaf: h32(aspLeaf(label)), root: h32(combineRoots(poolRoot, birthRoot)) }
-	const roots = { poolRoot: h32(poolRoot), birthRoot: h32(birthRoot), side }
-	return { name, ...fields, ...roots, index: path.index, depth: path.depth, siblings: path.siblings.map(h32) }
+/** A label in the pool tree, proven against the registry's root over it. */
+function registryCase(name: string, label: bigint, sub: LabelPath, poolRoot: bigint): RegistryCase {
+	const path = registryPath(sub)
+	const fields = { label: h32(label), leaf: h32(aspLeaf(label)), root: h32(registryRoot(poolRoot)), poolRoot: h32(poolRoot) }
+	return { name, ...fields, index: path.index, depth: path.depth, siblings: path.siblings.map(h32) }
 }
 
-function combinedRoot(fresh: string): CombinedCase[] {
-	const labels = (tree: string, n: number) => range(n).map((i) => seeded(`combinedRoot.${tree}`, i, fresh).nonZeroField())
-	const [poolLabels, birthLabels, soloLabels] = [labels("pool", 5), labels("birth", 3), labels("solo", 1)]
-	const [pool, birth, solo] = [poolLabels, birthLabels, soloLabels].map((l) => buildLeanImt(l.map(aspLeaf)))
-	if (!pool || !birth || !solo) throw new Error("unreachable")
+function registryRootCases(fresh: string): RegistryCase[] {
+	const labels = (tree: string, n: number) => range(n).map((i) => seeded(`registryRoot.${tree}`, i, fresh).nonZeroField())
+	const [poolLabels, soloLabels] = [labels("pool", 5), labels("solo", 1)]
+	const [pool, solo] = [poolLabels, soloLabels].map((l) => buildLeanImt(l.map(aspLeaf)))
+	if (!pool || !solo) throw new Error("unreachable")
 	const at = (l: bigint[], i: number) => l[i] as bigint
-	// The deepest subtree path, synthetic: membership needs the path, not the 2^17 leaves behind it.
-	const d = seeded("combinedRoot.deep", 0, fresh)
+	// The deepest pool path, synthetic: membership needs the path, not the 2^17 leaves behind it.
+	const d = seeded("registryRoot.deep", 0, fresh)
 	const deepLabel = d.nonZeroField()
 	const deepSub = { index: 0, depth: MAX_SUBTREE_DEPTH, siblings: [...range(MAX_SUBTREE_DEPTH).map(() => d.nonZeroField()), 0n] }
 	const deepRoot = leanImtRoot(aspLeaf(deepLabel), deepSub)
 	const fixed = [
-		combinedCase("pool_side", at(poolLabels, 2), pool.path(2), POOL_SIDE, pool.root, birth.root),
-		combinedCase("pool_side_promoted", at(poolLabels, 4), pool.path(4), POOL_SIDE, pool.root, birth.root),
-		combinedCase("birth_side", at(birthLabels, 1), birth.path(1), BIRTH_SIDE, pool.root, birth.root),
-		// Equal subtree roots: either top bit proves the same membership.
-		combinedCase("equal_roots_pool_side", at(poolLabels, 0), pool.path(0), POOL_SIDE, pool.root, pool.root),
-		combinedCase("equal_roots_birth_side", at(poolLabels, 0), pool.path(0), BIRTH_SIDE, pool.root, pool.root),
-		// An empty birth list: the top level hashes a zero sibling.
-		combinedCase("zero_top_sibling", at(poolLabels, 1), pool.path(1), POOL_SIDE, pool.root, 0n),
-		combinedCase("one_leaf_pool", at(soloLabels, 0), solo.path(0), POOL_SIDE, solo.root, birth.root),
-		combinedCase("depth_19", deepLabel, deepSub, POOL_SIDE, deepRoot, birth.root),
+		registryCase("pool_path", at(poolLabels, 2), pool.path(2), pool.root),
+		registryCase("pool_path_promoted", at(poolLabels, 4), pool.path(4), pool.root),
+		// One leaf: the pool root is the leaf, so the path is the registry's top level alone.
+		registryCase("one_leaf_pool", at(soloLabels, 0), solo.path(0), solo.root),
+		registryCase("depth_19", deepLabel, deepSub, deepRoot),
 	]
 	const drawn = range(8).map((i) => {
-		const s = seeded("combinedRoot.drawn", i, fresh)
-		const draw = (n: number) => Number(s.field() % BigInt(n))
-		const poolSize = 1 + draw(9)
-		const birthSize = draw(6)
-		const p = range(poolSize).map(() => s.nonZeroField())
-		const b = range(birthSize).map(() => s.nonZeroField())
-		const [pt, bt] = [buildLeanImt(p.map(aspLeaf)), buildLeanImt(b.map(aspLeaf))]
-		const side: Side = birthSize > 0 && draw(2) === 1 ? BIRTH_SIDE : POOL_SIDE
-		const [list, tree] = side === POOL_SIDE ? [p, pt] : [b, bt]
-		const leaf = draw(list.length)
-		return combinedCase(`drawn_${i}`, at(list, leaf), tree.path(leaf), side, pt.root, bt.root)
+		const s = seeded("registryRoot.drawn", i, fresh)
+		const list = range(1 + Number(s.field() % 9n)).map(() => s.nonZeroField())
+		const tree = buildLeanImt(list.map(aspLeaf))
+		const leaf = Number(s.field() % BigInt(list.length))
+		return registryCase(`drawn_${i}`, at(list, leaf), tree.path(leaf), tree.root)
 	})
 	return [...fixed, ...drawn]
 }
@@ -946,7 +923,7 @@ async function buildSections(fresh: string) {
 		rejections: REJECTIONS as readonly Rejection[],
 		...poseidon(fresh),
 		leanImt: leanImt(fresh),
-		combinedRoot: combinedRoot(fresh),
+		registryRoot: registryRootCases(fresh),
 		bridgeKeys: bridgeKeys(fresh),
 		claimKey: await claimKey(fresh),
 		claimSalt: claimSalt(fresh),

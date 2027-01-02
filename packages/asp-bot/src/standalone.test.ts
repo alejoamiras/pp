@@ -419,16 +419,7 @@ describe("the standalone bot", () => {
 					settle = (passes) => (passes ? ok({ inclusionTime: 1n }) : fail(new Error("reverted")))
 				})
 			const { ports, postingSince } = trackPosts({ post } as Ports)
-			const args = {
-				sequence: 1n,
-				poolRoot: 0n,
-				birthRoot: 0n,
-				l1Block: 0n,
-				rootTime: 0n,
-				poolSize: 0n,
-				birthSize: 0n,
-				keepPrior: 0n,
-			}
+			const args = { sequence: 1n, poolRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, keepPrior: 0n }
 			for (const passes of [true, false]) {
 				expect(postingSince()).toBeUndefined()
 				let sent = 0

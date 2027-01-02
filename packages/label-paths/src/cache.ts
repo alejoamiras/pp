@@ -1,26 +1,15 @@
 import { buildLeanImt, type LabelPath, type LeanImt } from "@pp/bridge-spec"
-import {
-	type AspSnapshot,
-	assertRecordRoot,
-	assertSizes,
-	lookupPath,
-	type RootRecord,
-	SnapshotError,
-	type Subtree,
-	subtrees,
-} from "./snapshot"
+import { type AspSnapshot, assertRecordRoot, assertSizes, lookupPath, type RootRecord, SnapshotError } from "./snapshot"
 
 /**
- * `ABSENT`: the label is in neither list, each of the record's length and building to its root.
- * `STALE_ROOT`: the snapshot's roots are not the record's, so fetch the record's own sequence.
+ * `ABSENT`: the label is not in the list, of the record's length and building to its root.
+ * `STALE_ROOT`: the snapshot's root is not the record's, so fetch the record's own sequence.
  */
 export type LabelCheck = { state: "ACTIVE"; path: LabelPath } | { state: "ABSENT" } | { state: "STALE_ROOT" }
 
 export type LabelPathCacheOptions = {
 	/** Runs after each hash of a tree build, with that build's exact total. It must not call `check` or `verify`. */
 	onProgress?: (hashed: number, total: number) => void
-	/** Verified trees kept; default 2, one per list. Under 2, a check after `verify` builds a tree again. */
-	maxTrees?: number
 }
 
 type Entry = { leaves: readonly bigint[]; tree: LeanImt }
@@ -28,80 +17,71 @@ type Entry = { leaves: readonly bigint[]; tree: LeanImt }
 const sameList = (a: readonly bigint[], b: readonly bigint[]) => a.length === b.length && a.every((x, i) => x === b[i])
 
 /**
- * `s` with lists only the cache holds: `onProgress` runs mid-call, and an edit to the caller's arrays must
- * not split a length, a tree or a lookup from the lists the others read.
+ * `s` with a list only the cache holds: `onProgress` runs mid-call, and an edit to the caller's array must
+ * not split a length, a tree or a lookup from the list the others read.
  */
-const owned = (s: AspSnapshot): AspSnapshot => ({ ...s, poolLeaves: [...s.poolLeaves], birthLeaves: [...s.birthLeaves] })
+const owned = (s: AspSnapshot): AspSnapshot => ({ ...s, poolLeaves: [...s.poolLeaves] })
 
 /**
- * `labelState` plus `pathFor`, answering from the given snapshot alone, with each verified tree kept
- * by root. A root proves a path, not that a list is complete (a collapsed subtree keeps the root), so
- * a kept tree serves only a snapshot whose list is the one it was built from.
+ * `labelState` plus `pathFor`, answering from the given snapshot alone, with the last verified tree kept by
+ * its root. A root proves a path, not that a list is complete (a collapsed subtree keeps the root), so the
+ * kept tree serves only a snapshot whose list is the one it was built from.
  */
 export class LabelPathCache {
-	private readonly trees = new Map<bigint, Entry>()
-	private readonly maxTrees: number
+	private kept: (Entry & { root: bigint }) | undefined
 
-	constructor(private readonly opts: LabelPathCacheOptions = {}) {
-		const max = opts.maxTrees === undefined ? 2 : opts.maxTrees
-		if (!(Number.isSafeInteger(max) && max >= 1)) throw new RangeError(`maxTrees must be a positive integer: ${max}`)
-		this.maxTrees = max
-	}
+	constructor(private readonly opts: LabelPathCacheOptions = {}) {}
 
 	/**
 	 * Same rules as `labelState`; `r` is the record the path is built for. Any answer but `STALE_ROOT` comes
-	 * only once both lists build to their declared roots:
-	 * each is built, or the tree kept for its root is reused while its list is the same. Throws
-	 * `SnapshotError("RootMismatch")` when either list does not build to its root, whatever the label;
-	 * that list is not kept, and a tree already verified for the root stays.
-	 * Throws `SnapshotError("SizeMismatch")`, before any tree is built, when either list's length is not the
+	 * only once the list builds to its declared root: it is built, or the tree kept for its root is reused
+	 * while its list is the same. Throws `SnapshotError("RootMismatch")` when the list does not build to its
+	 * root, whatever the label; that list is not kept, and a tree already verified for the root stays.
+	 * Throws `SnapshotError("SizeMismatch")`, before any tree is built, when the list's length is not the
 	 * record's, and `assertRecordRoot`'s `RootMismatch` first of all.
 	 */
 	check(r: RootRecord, s: AspSnapshot, label: bigint): LabelCheck {
 		assertRecordRoot(r)
-		this.keepOnly(r)
-		if (s.poolRoot !== r.poolRoot || s.birthRoot !== r.birthRoot) return { state: "STALE_ROOT" }
+		this.keepOnly(r.poolRoot)
+		if (s.poolRoot !== r.poolRoot) return { state: "STALE_ROOT" }
 		assertSizes(r, s)
-		// Nothing runs between the length check and the copy, so the copy has the lengths just checked.
+		// Nothing runs between the length check and the copy, so the copy has the length just checked.
 		const own = owned(s)
 		const path = lookupPath(own, label, (t) => this.tree(t))
 		return path === null ? { state: "ABSENT" } : { state: "ACTIVE", path }
 	}
 
 	/**
-	 * Builds, or reuses while its list is the same, each of `s`'s lists' trees, and drops every tree kept
-	 * for another root, so a later `check` of any label under `s`'s roots builds no tree while both stay
-	 * kept (the default `maxTrees`). Compare `s`'s declared roots and lengths with the record's first.
-	 * Throws `SnapshotError("RootMismatch")` for a list that does not build to its declared root.
+	 * Builds, or reuses while its list is the same, `s`'s tree, and drops a tree kept for another root,
+	 * so a later `check` of any label under `s`'s root builds no tree while it stays kept. Compare `s`'s
+	 * declared root and length with the record's first. Throws `SnapshotError("RootMismatch")` for a list
+	 * that does not build to its declared root.
 	 */
 	verify(s: AspSnapshot): void {
 		const own = owned(s)
-		this.keepOnly(own)
-		for (const t of subtrees(own)) this.tree(t)
+		this.keepOnly(own.poolRoot)
+		this.tree(own)
 	}
 
-	/** Drops every tree but these roots' before any build, so a list that moved never evicts the unchanged one's. */
-	private keepOnly({ poolRoot, birthRoot }: Pick<AspSnapshot, "poolRoot" | "birthRoot">): void {
-		for (const root of this.trees.keys()) if (root !== poolRoot && root !== birthRoot) this.trees.delete(root)
+	/** Drops a tree kept for another root before any build. */
+	private keepOnly(poolRoot: bigint): void {
+		if (this.kept?.root !== poolRoot) this.kept = undefined
 	}
 
-	private tree(t: Subtree): LeanImt | null {
-		if (t.root === 0n) {
-			if (t.leaves.length > 0) throw new SnapshotError("RootMismatch", t.field)
+	private tree(s: AspSnapshot): LeanImt | null {
+		if (s.poolRoot === 0n) {
+			if (s.poolLeaves.length > 0) throw new SnapshotError("RootMismatch", "poolRoot")
 			return null
 		}
-		const cached = this.trees.get(t.root)
-		return (cached && sameList(cached.leaves, t.leaves) ? cached : this.build(t)).tree
+		const cached = this.kept
+		return (cached?.root === s.poolRoot && sameList(cached.leaves, s.poolLeaves) ? cached : this.build(s)).tree
 	}
 
-	private build(t: Subtree): Entry {
+	private build(s: AspSnapshot): Entry {
 		const { onProgress } = this.opts
-		const tree = buildLeanImt(t.leaves, onProgress ? { onProgress } : {})
-		if (tree.root !== t.root) throw new SnapshotError("RootMismatch", t.field)
-		this.trees.delete(t.root)
-		for (const old of this.trees.keys()) if (this.trees.size >= this.maxTrees) this.trees.delete(old)
-		const entry = { leaves: t.leaves, tree }
-		this.trees.set(t.root, entry)
-		return entry
+		const tree = buildLeanImt(s.poolLeaves, onProgress ? { onProgress } : {})
+		if (tree.root !== s.poolRoot) throw new SnapshotError("RootMismatch", "poolRoot")
+		this.kept = { root: s.poolRoot, leaves: s.poolLeaves, tree }
+		return this.kept
 	}
 }

@@ -88,63 +88,64 @@ never a re-pin of a deployed hub.
 
 ## ASP root registry — `asp_registry`
 
-`AspRootRegistry` holds the latest ASP roots on Aztec in one record: `pool_root` (Ethereum's ASP root
-at `l1_block`, comparable there by anyone), `birth_root` (labels born on Aztec), `root =
-hash_2([pool_root, birth_root])`, which `post_root` computes, `root_time`, the timestamp of the
-Ethereum block the poster read, and `prior_root`, the root of the record this one replaced while it is
-still live. A token checks a label with one private call, `label_check::check_label`: it reads the
-record at the transaction's anchor, sets the expiry, and proves `hash_1([label])` is under `root` or
-`prior_root` with `pp_hash`'s LeanIMT path: up to 18 levels inside either list's tree, then the level
-that joins it to the other list's root. A depth-0 path joins nothing and is refused. A checked exit
-then re-checks in public, with `assert_live`, that the root it matched is still the record's `root`
-or `prior_root`.
+`AspRootRegistry` holds the latest ASP root on Aztec in one record: `pool_root` (Ethereum's ASP root
+at `l1_block`, comparable there by anyone), `root = hash_2([pool_root, 0])`, which `post_root`
+computes, `root_time`, the timestamp of the Ethereum block the poster read, and `prior_root`, the root
+of the record this one replaced while it is still live. A token checks a label with one private call,
+`label_check::check_label`: it reads the record at the transaction's anchor, sets the expiry, and
+proves `hash_1([label])` is under `root` or `prior_root` with `pp_hash`'s LeanIMT path: up to 18
+levels inside the pool tree, then the top level, with the node on the left and 0 as its sibling. No
+leaf hashes to 0, so a path that puts the node on the right proves nothing, and every label `root`
+admits sits in the pool tree. A depth-0 path skips the top level and is refused. A checked exit then
+re-checks in public, with `assert_live`, that the root it matched is still the record's `root` or
+`prior_root`.
 
-The constructor takes the admin, the poster, the birth intake, the ASP key that signs the registry's
-records (`asp_signer`, an L1 address) and its window in seconds (`asp_window`). It refuses a zero key, a
-key wider than 160 bits and a zero window, and stores neither: the registry's address binds both through
+The constructor takes the admin, the poster, the ASP key that signs the registry's records
+(`asp_signer`, an L1 address) and its window in seconds (`asp_window`). It refuses a zero key, a key
+wider than 160 bits and a zero window, and stores neither: the registry's address binds both through
 its initialization hash, and a verifier reads them from the address's preimage.
 
-Beside the record, `post_root` stores the length of each list (`ListSizes`, read with `get_sizes`),
-in a fixed slot outside the declared storage: the token, hub and probe artifacts embed the registry's
+Beside the record, `post_root` stores the pool list's length (`ListSizes`, read with `get_sizes`), in
+a fixed slot outside the declared storage: the token, hub and probe artifacts embed the registry's
 storage layout, which their class ids hash. A LeanIMT root does not fix its list's length, so a client
 needs the length to refuse a list collapsed into inner nodes; no contract reads it.
 
 Posting rules: exactly the next `sequence`; `pool_root != 0`; `l1_block` and `root_time` never go
 back; a repeated `l1_block` keeps its `root_time`; `root_time <= now`; `now - root_time <= 1800 s`;
-`pool_size != 0`; `birth_size` is 0 exactly when `birth_root` is; neither length exceeds 2^18; a list
-keeps its length while its root stays the same as the current record's. A root replaced and then
-restored is compared with nothing, so it may return at another length.
+`pool_size != 0`; the length does not exceed 2^18; the list keeps its length while its root stays the
+same as the current record's. A root replaced and then restored is compared with nothing, so it may
+return at another length.
 
 The prior: `post_root` takes `keep_prior`, and keeps the current `root` as the new record's
-`prior_root` only when `keep_prior` equals it and neither list is shorter. Otherwise `prior_root` is 0
+`prior_root` only when `keep_prior` equals it and the list is not shorter. Otherwise `prior_root` is 0
 and the post retires every earlier root at once; a shorter list dropped a leaf, so it retires whatever
-`keep_prior` says. A re-post of the same lists that keeps carries the live prior forward instead of
+`keep_prior` says. A re-post of the same list that keeps carries the live prior forward instead of
 naming itself. So one post that only adds leaves keeps the root before it, a second post drops that
-one, and a post that removes a leaf leaves only its own root. The bot keeps exactly when neither list
-dropped a leaf of the record.
+one, and a post that removes a leaf leaves only its own root. The bot keeps exactly when the list
+dropped no leaf of the record.
 The repeated-block rule catches a bot bug, not a dishonest poster, which can raise the block instead.
 It also means block 0 can never be posted, first or after a reset, and that after an Ethereum reorg
 the replacement block must still carry a time no earlier than the last post's.
 
 What each key can do:
 
-- **Poster.** Post records within those rules. It can approve any Aztec-born label (`birth_root`),
-  post a `pool_root` that differs from Ethereum's (visible to anyone who compares), post a length
-  other than its list's (a collapsed list then passes the client's check), restore an earlier root at
-  another length, keep a prior after a post that drops one label and adds another (the lengths hold,
-  so the dropped label stays spendable against the prior until a post that does not keep it), or stop
-  posting, which leaves both roots spendable. It cannot change the poster, the admin or the birth
-  intake, and nothing here can mint, burn, move notes or block a claim or a ragequit.
-- **Admin.** Replace the poster and set the birth intake, which no token reads. Replacing the poster
-  clears both roots, the lengths, the block and the time for later anchors, at the sequence after the
-  record it replaces, so a post prepared against that record can no longer land. Two resets in flight
-  land in either order; each advances the sequence, and the one that executes last sets the poster.
-  It cannot post unless it makes itself poster, and nobody can change the admin.
+- **Poster.** Post records within those rules. It can post a `pool_root` that differs from
+  Ethereum's (visible to anyone who compares), post a length other than its list's (a collapsed list
+  then passes the client's check), restore an earlier root at another length, keep a prior after a
+  post that drops one label and adds another (the length holds, so the dropped label stays spendable
+  against the prior until a post that does not keep it), or stop posting, which leaves both roots
+  spendable. It cannot change the poster or the admin, and nothing here can mint, burn, move notes or
+  block a claim or a ragequit.
+- **Admin.** Replace the poster. Replacing the poster clears both roots, the length, the block and the
+  time for later anchors, at the sequence after the record it replaces, so a post prepared against
+  that record can no longer land. Two resets in flight land in either order; each advances the
+  sequence, and the one that executes last sets the poster. It cannot post unless it makes itself
+  poster, and nobody can change the admin.
 
-Events: `post_root` emits `RootPosted` (`RootRecord`'s fields in order, then `ListSizes`'), `set_poster` emits
-`PosterChanged` (the cleared record's sequence and the new poster) and `set_birth_intake` emits
-`BirthIntakeChanged`. They keep the order of several updates in one block for a watcher; storage
-stays the authority, and nothing on chain reads them.
+Events: `post_root` emits `RootPosted` (`RootRecord`'s fields in order, then the pool length) and
+`set_poster` emits `PosterChanged` (the cleared record's sequence and the new poster). They keep the
+order of several updates in one block for a watcher; storage stays the authority, and nothing on chain
+reads them.
 
 Time: a checked spend expires `SPEND_WINDOW` (600 s) after its anchor. No record ages out: `root_time`
 bounds only how late a post may land, and if posts stop, both roots of the last record stay spendable.
@@ -158,21 +159,16 @@ Known limits:
   this registry's own choice.
 - Two live roots: a checked spend proven before a post that only adds still lands, against the prior.
   A label dropped by a post stops proving at once, since that post retires the prior; the poster's
-  keep is trusted only as far as the lengths, as above.
-- `birth_root` has no Ethereum counterpart, so no watcher can compare it: the registry takes the
-  poster's value. Only `pool_root` can be compared, with `root_time`, against Ethereum at `l1_block`.
+  keep is trusted only as far as the length, as above.
 - A checked exit reverts if its root, when it executes, is neither the record's `root` nor its
-  `prior_root`, whichever list holds its label: after a post that removes a leaf, or two posts since
-  its proof. A root that was replaced and then restored, even across a poster rotation, passes again.
-  Its public step names the root it matched, so it shows whether its proof used the prior.
+  `prior_root`: after a post that removes a leaf, or two posts since its proof. A root that was
+  replaced and then restored, even across a poster rotation, passes again. Its public step names the
+  root it matched, so it shows whether its proof used the prior.
 - A checked spend's published expiry is exactly `anchor + 600`: below the PXE's 1800 s expiry step,
   it survives exactly, and marks the transaction as a checked spend of this token to anyone who reads
   it, unless another bound in the same transaction is earlier.
-- Either list admits any label, so the poster can admit a label the Ethereum ASP revoked by putting
-  it in the birth list, and the ASP a birth label by putting it in its own.
 - A lost or stolen admin key cannot be replaced on chain; recovery is a new registry and a new token
   generation.
-- While one tree's root is zero, a successful checked spend shows which tree it used.
 
 Tests: `scripts/run-txe-tests.sh --crate asp_registry` and `--crate asp_registry_probe` run the names
 in each crate's `txe-manifest.txt`. `asp_registry_probe` is a test-only contract that calls the

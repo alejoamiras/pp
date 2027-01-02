@@ -300,7 +300,7 @@ as far as a check needs:
   what the user does. A send whose record the lists loaded no longer prove waits for the next load,
   says "Waiting for the approval list to load" and can be stopped; it never brings a load forward. A
   batch's labels are all checked against one load's lists, or checked again.
-- The page keeps the newest snapshot it fetched, in memory only (at most 40 MiB, both lists full),
+- The page keeps the newest snapshot it fetched, in memory only (at most 20 MiB, the list full),
   until the worker refuses it. A load compares the record with it, never with the lists the worker
   holds, so what the page asks the bot for never depends on how far the worker got. A new worker
   after a Cancel or a crash loads it, verified again, without asking the bot, and so does the next
@@ -314,13 +314,12 @@ as far as a check needs:
 - The download is bounded by its bytes, counted as they arrive (the canonical largest list plus 1
   KiB; a Content-Length is never trusted), by 30 s of silence and by 300 s in all. Hashing has no
   deadline: one would refuse a legal list on a slow device.
-- The snapshot's declared roots and its lists' lengths must be the record's before anything is
-  hashed. A load builds each non-empty list's tree once: `ACTIVE` comes only from a tree built to
-  its list's posted root, `ABSENT` only once every non-empty list's tree is, and every other label
-  reuses those trees. An empty list (root 0) holds no label.
-- Work is keyed by the record's lists, both roots and both lengths, never the sequence: a root does
-  not fix its list's length, and a re-post (the same lists under a new sequence) costs no
-  download and no tree build. A 404 reads the latest record and, when it keeps the lists, fetches its
+- The snapshot's declared root and its list's length must be the record's before anything is
+  hashed. A load builds the list's tree once: `ACTIVE` and `ABSENT` come only from a tree built to
+  the list's posted root, and every label reuses that tree.
+- Work is keyed by the record's list, its root and its length, never the sequence: a root does
+  not fix its list's length, and a re-post (the same list under a new sequence) costs no
+  download and no tree build. A 404 reads the latest record and, when it keeps the list, fetches its
   sequence once.
 - A list that timed out is loaded again by a later load once 5 s have passed since its download, and
   one that does not match the chain or is too large once a minute has, then twice as long each time,
@@ -337,6 +336,11 @@ as far as a check needs:
   clears it until the next post), downloads nothing. Its labels read as not checkable; a private
   send and a withdrawal from a label are refused as on a stale list (a ragequit never
   reads the list); and the next post is read by the next load.
+- The record is read through label-paths' `readRootRecord`, which checks the registry's class
+  before it reads any slot. A registry of another class, whose storage the page cannot read by
+  position, is refused for the page's life: the page says the allow list is not readable here,
+  checks no label and asks the node nothing more about it. An address with no contract is refused
+  the same way at each read.
 
 A testnet build (`build --mode testnet` with `PP_DEPLOYMENT`, a testnet deployment file, into
 `dist-testnet/`) targets the own pool, or the operator's `pool1`, on Sepolia and the public Aztec

@@ -6,12 +6,7 @@
 //! - a record has no age limit: if posts stop, its two roots stay spendable.
 
 use crate::AspRootRegistry::{self, RECORD_FIELDS, RootRecord};
-use aztec::{
-    context::{PrivateContext, PublicContext},
-    history::storage::public_storage_historical_read,
-    protocol::{address::AztecAddress, traits::FromField},
-    utils::WithHash,
-};
+use aztec::{context::{PrivateContext, PublicContext}, protocol::address::AztecAddress, utils::WithHash};
 use pp_hash::{assert_lean_imt_member_of, hash_1};
 
 pub use pp_hash::LabelPath;
@@ -21,8 +16,6 @@ pub global MAX_OBSERVATION_LAG: u64 = 1800;
 // marks a checked spend of this token to anyone who reads the transaction, unless another bound in the
 // same transaction is earlier.
 pub global SPEND_WINDOW: u64 = 600;
-// One of the PXE's expiry steps (3600, 1800, 1 s), so the deadline survives exactly. No token reads it.
-pub global INTAKE_WINDOW: u64 = 1800;
 
 /// The roots a checked spend may prove against at its anchor: the record's `root`, and `prior_root` unless
 /// it is 0.
@@ -69,18 +62,6 @@ pub unconstrained fn assert_live(context: PublicContext, registry: AztecAddress,
     assert(anchored_root != 0, "root retired");
     let current = AspRootRegistry::at(registry).get_current().view(context);
     assert((anchored_root == current.root) | (anchored_root == current.prior_root), "root retired");
-}
-
-/// The registry's birth intake as of the anchor; refuses an unset registry. No token reads it.
-pub fn birth_intake_at_anchor(context: &mut PrivateContext, registry: AztecAddress) -> AztecAddress {
-    assert(!registry.is_zero(), "registry unset");
-    let intake = AztecAddress::from_field(public_storage_historical_read(
-        context.get_anchor_block_header(),
-        AspRootRegistry::storage_layout().birth_intake.slot,
-        registry,
-    ));
-    assert(!intake.is_zero(), "birth intake unset");
-    intake
 }
 
 /// The one expiry rule for a transaction that read the registry at its anchor: it lands by

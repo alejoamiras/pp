@@ -107,6 +107,7 @@ jobs:
               - 'packages/testnet/creation-codes.json'
               - 'packages/testnet/runtime-pins.json'
               - 'packages/testnet/deployments/**'
+              - 'packages/testnet/fixtures/**'
               # Bun and Vite read the tsconfig.json nearest each file they load, and Bun the bunfig.toml where it runs.
               - 'packages/*/tsconfig.json'
               - 'packages/*/bunfig.toml'

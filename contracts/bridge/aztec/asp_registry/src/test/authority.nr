@@ -1,11 +1,15 @@
-use crate::AspRootRegistry::{self, BirthIntakeChanged, ListSizes, PosterChanged, RootPosted, RootRecord};
+use crate::AspRootRegistry::{self, ListSizes, PosterChanged, RootPosted, RootRecord};
 use crate::test::utils::{
-    ASP_SIGNER, ASP_WINDOW, BIRTH_ROOT, current, event_logs, post_at, post_kept_at, POOL_ROOT, raw_sizes, setup, sizes,
+    ASP_SIGNER, ASP_WINDOW, current, event_logs, post_at, post_kept_at, POOL_ROOT, raw_pool_size, setup, sizes,
 };
 use crate::update_lock::update_delay_of;
 use pp_hash::hash_2;
 use aztec::{
+    hash::hash_args,
+    macros::functions::initialization_utils::compute_initialization_hash,
+    oracle::get_contract_instance::get_contract_instance,
     protocol::{
+        abis::function_selector::FunctionSelector,
         address::{AztecAddress, EthAddress},
         constants::CONTRACT_INSTANCE_REGISTRY_CONTRACT_ADDRESS,
         traits::{Deserialize, ToField},
@@ -23,7 +27,7 @@ unconstrained fn deploy_with(
 ) -> AztecAddress {
     env.deploy_opts(DeployOptions::new().with_salt(7).with_secret(11), "AspRootRegistry").with_public_initializer(
         deployer,
-        AspRootRegistry::interface().constructor(admin, deployer, deployer, signer, window),
+        AspRootRegistry::interface().constructor(admin, deployer, signer, window),
     )
 }
 
@@ -36,11 +40,31 @@ unconstrained fn constructor_rejects_zero_admin() {
         AspRootRegistry::interface().constructor(
             AztecAddress::zero(),
             deployer,
-            deployer,
             EthAddress::from_field(ASP_SIGNER),
             ASP_WINDOW,
         ),
     );
+}
+
+// The address commits to the arguments in declaration order, and a verifier decodes the signer and the
+// window from that preimage: the init hash is rebuilt here from literal fields, never from the call.
+#[test]
+unconstrained fn constructor_takes_admin_poster_signer_window_in_order() {
+    let mut env = TestEnvironment::new();
+    let admin = env.create_light_account();
+    let poster = env.create_light_account();
+    let deployer = env.create_light_account();
+    let registry = env.deploy("AspRootRegistry").with_public_initializer(
+        deployer,
+        AspRootRegistry::interface().constructor(admin, poster, EthAddress::from_field(ASP_SIGNER), ASP_WINDOW),
+    );
+    let r = AspRootRegistry::at(registry);
+    assert_eq(env.view_public(r.get_admin()), admin);
+    assert_eq(env.view_public(r.get_poster()), poster);
+    let selector = FunctionSelector::from_signature("constructor((Field),(Field),(Field),u32)");
+    let args = [admin.to_field(), poster.to_field(), ASP_SIGNER, ASP_WINDOW as Field];
+    let instance = env.utility_context(|_| get_contract_instance(registry));
+    assert_eq(instance.initialization_hash, compute_initialization_hash(selector, hash_args(args)));
 }
 
 #[test(should_fail_with = "zero asp signer")]
@@ -97,7 +121,6 @@ unconstrained fn constructor_rejects_second_call() {
     s.env.call_public(s.admin, AspRootRegistry::at(s.registry).constructor(
         s.admin,
         s.poster,
-        s.intake,
         EthAddress::from_field(ASP_SIGNER),
         ASP_WINDOW,
     ));
@@ -121,16 +144,13 @@ unconstrained fn set_poster_clears_record_at_next_sequence() {
     let mut s = setup();
     let next = s.env.create_light_account();
     post_at(s, s.poster, s.t0, 1, 100, s.t0 - 20);
-    // A kept prior, so the reset must clear both roots.
-    post_kept_at(s, s.t0 + 1, 2, POOL_ROOT + 1, BIRTH_ROOT, hash_2([POOL_ROOT, BIRTH_ROOT]));
-    assert_eq(current(s).prior_root, hash_2([POOL_ROOT, BIRTH_ROOT]));
+    // A kept prior, so the reset must clear the root and its prior.
+    post_kept_at(s, s.t0 + 1, 2, POOL_ROOT + 1, hash_2([POOL_ROOT, 0]));
+    assert_eq(current(s).prior_root, hash_2([POOL_ROOT, 0]));
     s.env.call_public(s.admin, AspRootRegistry::at(s.registry).set_poster(next));
-    assert_eq(
-        current(s),
-        RootRecord { sequence: 3, pool_root: 0, birth_root: 0, l1_block: 0, root_time: 0, root: 0, prior_root: 0 },
-    );
-    assert_eq(sizes(s), ListSizes { pool: 0, birth: 0 });
-    assert_eq(raw_sizes(s), [0, 0]);
+    assert_eq(current(s), RootRecord { sequence: 3, pool_root: 0, l1_block: 0, root_time: 0, root: 0, prior_root: 0 });
+    assert_eq(sizes(s), ListSizes { pool: 0 });
+    assert_eq(raw_pool_size(s), 0);
     assert_eq(s.env.view_public(AspRootRegistry::at(s.registry).get_poster()), next);
 }
 
@@ -183,55 +203,26 @@ unconstrained fn post_root_accepts_new_poster_after_cleared_sequence() {
     assert_eq(current(s).sequence, 3);
 }
 
-#[test(should_fail_with = "not admin")]
-unconstrained fn set_birth_intake_rejects_non_admin() {
-    let mut s = setup();
-    let stranger = s.env.create_light_account();
-    s.env.call_public(stranger, AspRootRegistry::at(s.registry).set_birth_intake(stranger));
-}
-
-#[test(should_fail_with = "not admin")]
-unconstrained fn set_birth_intake_rejects_poster() {
-    let s = setup();
-    s.env.call_public(s.poster, AspRootRegistry::at(s.registry).set_birth_intake(s.poster));
-}
-
-#[test]
-unconstrained fn set_birth_intake_updates() {
-    let s = setup();
-    s.env.call_public(s.admin, AspRootRegistry::at(s.registry).set_birth_intake(AztecAddress::zero()));
-    assert_eq(s.env.view_public(AspRootRegistry::at(s.registry).get_birth_intake()), AztecAddress::zero());
-}
-
 #[test]
 unconstrained fn writes_preserve_admin() {
     let mut s = setup();
     let next = s.env.create_light_account();
     post_at(s, s.poster, s.t0, 1, 100, s.t0);
-    s.env.call_public(s.admin, AspRootRegistry::at(s.registry).set_birth_intake(next));
     s.env.call_public(s.admin, AspRootRegistry::at(s.registry).set_poster(next));
     assert_eq(s.env.view_public(AspRootRegistry::at(s.registry).get_admin()), s.admin);
 }
 
 #[test]
 unconstrained fn set_poster_emits_poster_changed() {
-    let s = setup();
+    let mut s = setup();
+    let next = s.env.create_light_account();
     post_at(s, s.poster, s.t0, 1, 100, s.t0);
     // The new poster differs from the caller and the old poster, so the payload shows which it carries.
-    s.env.call_public(s.admin, AspRootRegistry::at(s.registry).set_poster(s.intake));
+    s.env.call_public(s.admin, AspRootRegistry::at(s.registry).set_poster(next));
     let logs = event_logs::<PosterChanged, 2>(s);
     assert_eq(logs.len(), 1);
-    assert_eq(logs.get(0), [2, s.intake.to_field()]);
-    assert_eq(event_logs::<RootPosted, 9>(s).len(), 0);
-}
-
-#[test]
-unconstrained fn set_birth_intake_emits_birth_intake_changed() {
-    let s = setup();
-    s.env.call_public(s.admin, AspRootRegistry::at(s.registry).set_birth_intake(s.poster));
-    let logs = event_logs::<BirthIntakeChanged, 1>(s);
-    assert_eq(logs.len(), 1);
-    assert_eq(logs.get(0), [s.poster.to_field()]);
+    assert_eq(logs.get(0), [2, next.to_field()]);
+    assert_eq(event_logs::<RootPosted, 7>(s).len(), 0);
 }
 
 // Every entry point checks the constructor ran; a registry deployed without it would answer from unset state.

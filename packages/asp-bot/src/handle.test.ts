@@ -3,8 +3,8 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { combineRoots } from "@pp/bridge-spec"
-import { aspRecordDigestV1 } from "@pp/bridge-spec/aztec/asp-record"
+import { registryRoot } from "@pp/bridge-spec"
+import { aspRecordDigestV2 } from "@pp/bridge-spec/aztec/asp-record"
 import type { SignedAspLists } from "@pp/bridge-core/asp-record"
 import { portsOwnedBy } from "@pp/run-isolation/ports"
 import { groupAlive } from "@pp/run-isolation/process-group"
@@ -129,14 +129,12 @@ describe("startBot", SPAWNING, () => {
 		expect(bot.poster).toBe("0x0b")
 		expect(await bot.postNow()).toEqual({
 			sequence: 5n,
-			root: combineRoots(11n, 0n),
+			root: registryRoot(11n),
 			poolRoot: 11n,
-			birthRoot: 0n,
 			l1Block: 30n,
 			rootTime: 1150n,
-			priorRoot: combineRoots(10n, 0n),
+			priorRoot: registryRoot(10n),
 			poolSize: 2n,
-			birthSize: 0n,
 		})
 		await expect(bot.postNow()).rejects.toThrow("no_newer_block")
 		expect(groupAlive(bot.pgid)).toBe(true)
@@ -235,7 +233,7 @@ describe("startBot", SPAWNING, () => {
 const child = (c: BotConfig, rest: string) => [
 	process.execPath,
 	"-e",
-	`process.stdout.write(${JSON.stringify(line({ event: "ready", url: "http://127.0.0.1:1", port: 1, poster: "0x0b", birthIntake: "0x0c", runId: c.runId }))});${rest}`,
+	`process.stdout.write(${JSON.stringify(line({ event: "ready", url: "http://127.0.0.1:1", port: 1, poster: "0x0b", runId: c.runId }))});${rest}`,
 ]
 const releaseNone = async () => {}
 // A throwaway key from a public seed, for these tests only.
@@ -283,7 +281,7 @@ describe("startBot, edges", SPAWNING, () => {
 		const binding = { chainId: 31337n, rollupVersion: 1n, registry: c.registry }
 		for (const { signed } of got)
 			expect(
-				await recoverAddress({ hash: aspRecordDigestV1(binding, signed.record, signed.signedAt), signature: signed.signature }),
+				await recoverAddress({ hash: aspRecordDigestV2(binding, signed.record, signed.signedAt), signature: signed.signature }),
 			).toBe(privateKeyToAddress(ASP_KEY))
 		const log = readFileSync(join(CACHE_LOGS, `${c.runId}.log`), "utf8")
 		expect(log).toContain("[asp-bot] signed line refused: client ValidityRequestError")

@@ -18,15 +18,16 @@ import { forgeBin } from "./forge"
 import { foundryDigest } from "@pp/pp-env/toolchain"
 import { committedClassIds } from "./pins"
 import { NODE_INFO, nodeInfo } from "./rehearse/node-stub"
-import { configuredTarget } from "./schema"
+import { configuredTarget, MADE_BY_AN_EARLIER_TREE } from "./schema"
 import { initLedger } from "./sepolia-spend"
 import { scratchHome, writeKeyFile } from "./test-support"
 import { AFTER_KEY_READ } from "./errors"
 
 const CLI = fileURLToPath(new URL("./cli/", import.meta.url))
-const committed = (name: string) => JSON.parse(readFileSync(fileURLToPath(new URL(`../deployments/${name}.json`, import.meta.url)), "utf8"))
-const OWN = committed("testnet-own")
-const POOL1 = committed("testnet-pool1")
+const template = (name: string) =>
+	JSON.parse(readFileSync(fileURLToPath(new URL(`../fixtures/${name}.template.json`, import.meta.url)), "utf8"))
+const OWN = template("testnet-own")
+const POOL1 = template("testnet-pool1")
 
 type Run = { code: number | null; out: string }
 
@@ -225,7 +226,6 @@ function deploymentFile(home: string, sections: { pool: boolean; mockAsp?: boole
 			canarySender: addr(8),
 			demoOwner: addr(24),
 			demoSender: addr(25),
-			birthIntake: word(9),
 			tokenClassId: word(10),
 			amounts: { debit: "100", note: "100", bridge: "50" },
 			...expected,
@@ -264,7 +264,7 @@ function rewritten(file: string, name: string, change: (d: Record<string, unknow
  * as chain 31337 under `--rehearse`, the only mode but a live run in which its L2 commands run.
  */
 /**
- * POOL1 on the stub chain. `deployable` drops the committed cap and adds an ASP key and window, so `deploy` gets past
+ * POOL1 on the stub chain. `deployable` drops the template's cap and adds an ASP key and window, so `deploy` gets past
  * its file checks to the chain.
  */
 function pool1File(home: string, o: { stack?: boolean; bridge?: boolean; deployable?: boolean } = {}): { file: string; mode: string[] } {
@@ -323,6 +323,15 @@ describe("keys", () => {
 			),
 		).toEqual([])
 		expect(second.out.split("\n").filter((l) => l.includes('"created":true'))).toHaveLength(2)
+
+		// A name this tree no longer holds stays where it is, unread, and its value is never printed.
+		const leftover = `BOT_INTAKE_SECRET=0x${"5eed".repeat(16)}`
+		writeFileSync(path, `${after.join("\n")}\n${leftover}\n`)
+		const third = await cli("keys", [], home)
+		expect(third.code).toBe(0)
+		expect(readFileSync(path, "utf8")).toBe(`${after.join("\n")}\n${leftover}\n`)
+		expect(leaks(third.out, ["5eed".repeat(16)])).toEqual([])
+		expect(third.out).not.toContain("BOT_INTAKE_SECRET")
 
 		chmodSync(dirname(path), 0o750)
 		const loose = await cli("keys", [], home)
@@ -670,6 +679,14 @@ describe("verify-deployment", () => {
 		)
 		expect(got).toEqual(runs.map(([args, refusal]) => [args, 2, refusal]))
 	}, 30_000)
+
+	it("refuses a file an earlier tree made, naming where to work it from, before any read", async () => {
+		const earlier = fileURLToPath(new URL("../deployments/earlier/testnet-own-g8.json", import.meta.url))
+		// A rehearsal's loopback-only transport would refuse the file's public endpoints before any read, were it parsed.
+		const home = scratchHome()
+		const r = await cli("verify-deployment", [earlier, "--rehearse", join(home, "absent-manifest.json")], home)
+		expect([r.code, r.out.trim()]).toEqual([2, `refused: file: ${MADE_BY_AN_EARLIER_TREE}`])
+	})
 })
 
 describe("fund-sponsor", () => {

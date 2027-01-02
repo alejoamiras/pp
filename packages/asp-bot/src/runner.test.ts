@@ -1,4 +1,4 @@
-import { combineRoots } from "@pp/bridge-spec"
+import { registryRoot } from "@pp/bridge-spec"
 import { describe, expect, it } from "vitest"
 import type { TickResult } from "./loop"
 import { IDLE_TICK_MS, Runner } from "./runner"
@@ -17,7 +17,7 @@ describe("the runner", () => {
 				return result
 			},
 			blockNumber: async () => block,
-			readiness: () => (serving ? { url: "http://127.0.0.1:9", port: 9, poster: "0x0b", birthIntake: "0x0c" } : null),
+			readiness: () => (serving ? { url: "http://127.0.0.1:9", port: 9, poster: "0x0b" } : null),
 			emit: (e) => emitted.push(e),
 			now: () => now,
 		})
@@ -30,14 +30,14 @@ describe("the runner", () => {
 		await r.step()
 		await r.step()
 		expect(ticks).toEqual([false, false])
-		expect(emitted).toEqual([{ event: "ready", url: "http://127.0.0.1:9", port: 9, poster: "0x0b", birthIntake: "0x0c" }])
+		expect(emitted).toEqual([{ event: "ready", url: "http://127.0.0.1:9", port: 9, poster: "0x0b" }])
 
 		r.postNow(1)
 		await r.step()
 		// The reply is the record read after the post, whose prior `post_root` derived; never one rebuilt from the arguments.
-		const args = { sequence: 2n, poolRoot: 3n, birthRoot: 0n, l1Block: 4n, rootTime: 5n, poolSize: 6n, birthSize: 0n, keepPrior: 9n }
-		const landed = { sequence: 2n, poolRoot: 3n, birthRoot: 0n, l1Block: 4n, rootTime: 5n, root: combineRoots(3n, 0n), priorRoot: 9n }
-		result = { post: true, args, landed: { ...landed, poolSize: 6n, birthSize: 0n } }
+		const args = { sequence: 2n, poolRoot: 3n, l1Block: 4n, rootTime: 5n, poolSize: 6n, keepPrior: 9n }
+		const landed = { sequence: 2n, poolRoot: 3n, l1Block: 4n, rootTime: 5n, root: registryRoot(3n), priorRoot: 9n, poolSize: 6n }
+		result = { post: true, args, landed }
 		r.postNow(2)
 		await r.step()
 		result = { post: true, args, landed: null }
@@ -52,14 +52,12 @@ describe("the runner", () => {
 				ok: true,
 				record: {
 					sequence: "2",
-					root: combineRoots(3n, 0n).toString(),
+					root: registryRoot(3n).toString(),
 					priorRoot: "9",
 					poolRoot: "3",
-					birthRoot: "0",
 					l1Block: "4",
 					rootTime: "5",
 					poolSize: "6",
-					birthSize: "0",
 				},
 			},
 			{ event: "post-now", id: 3, ok: false, reason: "landed_unread" },

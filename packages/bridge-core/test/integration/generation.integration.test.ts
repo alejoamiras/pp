@@ -38,7 +38,7 @@ describe.skipIf(!INTEGRATION)("generation", () => {
 		expect(deployed.currentContractClassId.toString()).toBe(await registryClassId())
 		// What validityLinkOf accepts: the instance's init hash is this preimage's, and the instance derives its address.
 		const roles = lc(actor.toString())
-		const preimage = aspRegistryArgs({ admin: roles, poster: roles, birthIntake: roles, ...LOCAL_ASP })
+		const preimage = aspRegistryArgs({ admin: roles, poster: roles, ...LOCAL_ASP })
 		const initializationHash = await computeInitializationHashFromEncodedArgs(ASP_REGISTRY_CONSTRUCTOR, preimage)
 		expect(deployed.initializationHash.toString()).toBe(initializationHash.toString())
 		expect(deployed.immutablesHash.toString()).toBe(Fr.ZERO.toString())

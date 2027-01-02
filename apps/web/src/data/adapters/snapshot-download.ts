@@ -9,10 +9,10 @@ import { AllowListError } from "../errors"
 import type { Timer } from "../ports"
 
 /**
- * The wire format at its largest: both lists at `MAX_LEAVES` leaves, each a quoted 77-digit decimal
- * (p has 77 digits) and its comma, 80 bytes; a kibibyte covers the keys, the roots and the sequence.
+ * The wire format at its largest: the list at `MAX_LEAVES` leaves, each a quoted 77-digit decimal
+ * (p has 77 digits) and its comma, 80 bytes; a kibibyte covers the keys, the root and the sequence.
  */
-export const MAX_SNAPSHOT_BYTES = 2 * MAX_LEAVES * 80 + 1024
+export const MAX_SNAPSHOT_BYTES = MAX_LEAVES * 80 + 1024
 
 export interface DownloadLimits {
 	maxBytes: number

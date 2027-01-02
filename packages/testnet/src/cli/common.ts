@@ -14,7 +14,7 @@ import { createPublicClient, type PublicClient } from "viem"
 import { assertForkNode, assertL1Chain, assertNode, assertNoSeed, assertTransport, GuardError, type Mode } from "../guards"
 import { firstLine, refusalLine } from "../errors"
 import { redact } from "../redact"
-import { generationName, parseDeployment, requireSections, type Section, type TestnetDeployment } from "../schema"
+import { generationName, MADE_BY_AN_EARLIER_TREE, parseDeployment, requireSections, type Section, type TestnetDeployment } from "../schema"
 import { l1Chain, l1Read, type Pricing, sendRpcOf } from "./wallet"
 
 type Options = NonNullable<ParseArgsConfig["options"]>
@@ -60,9 +60,17 @@ export function cliArgs<O extends Options>(argv: string[], options: O): CliArgs<
 	return { file, mode, values: parsed.values as CliArgs<O>["values"], rest }
 }
 
-/** @throws Error naming the file and every offending field */
+/**
+ * @throws GuardError `file` for a file an earlier tree made ({@link MADE_BY_AN_EARLIER_TREE}), else Error naming the file
+ * and every offending field
+ */
 export function loadDeployment(path: string): TestnetDeployment {
-	return parseDeployment(JSON.parse(readFileSync(path, "utf8")))
+	try {
+		return parseDeployment(JSON.parse(readFileSync(path, "utf8")))
+	} catch (e) {
+		if (e instanceof Error && e.message === MADE_BY_AN_EARLIER_TREE) throw new GuardError("file", e.message)
+		throw e
+	}
 }
 
 /**

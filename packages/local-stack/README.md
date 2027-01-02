@@ -34,7 +34,7 @@ alone, so no co-signer that skips the policy is taken. Its hub is checked: it na
 recipient, so the token's discovery takes a protected output only under an S1 of the generation's link. Without the
 flag the hub is unchecked, and the token stores every protected output as a note. It refuses any chain but 31337. Without the flag nothing changes: `src/manifest-default.test.ts` pins the default
 manifest byte for byte, and `src/steps.test.ts` pins the step list. The `bot` step starts `@pp/asp-bot` as
-`<runId>-bot` on the bridge's ASP registry, whose poster and intake it derives from the run id. It
+`<runId>-bot` on the bridge's ASP registry, whose poster it derives from the run id. It
 finishes only once the first post has
 landed, and the manifest's `bot` block names its snapshot URL. Before starting the bot it mines one
 or two Aztec blocks, until the Aztec tip's time reaches Ethereum's head. The bot reads the ASP set

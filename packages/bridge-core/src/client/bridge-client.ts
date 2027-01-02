@@ -123,8 +123,8 @@ export interface BridgeClient {
 	 * `exitStatus` and `settle` serve it. At most 8 notes of the label are spent; the change keeps the
 	 * label. `a`, path included, is read once, at the call.
 	 * @throws BridgeClientError `SPEND_MISMATCH` naming the refused field in `source`;
-	 * `STAGE_UNSUPPORTED` when the deployment's hub or token is not this commit's or it has no registry
-	 * (`source` `HubClass`, `TokenClass`, `NoRegistry`)
+	 * `STAGE_UNSUPPORTED` when the deployment's hub or token is not this commit's, or its registry is missing
+	 * or of another class (`source` `HubClass`, `TokenClass`, `NoRegistry`, `RegistryClass`)
 	 */
 	exitPrivatePayload(a: ExitPrivateRequest): Promise<ExecutionPayload>
 	/** The deployment token's ragequit and public exit tickets from L2 block `fromBlock` on, from chain data alone. */

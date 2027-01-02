@@ -1,6 +1,7 @@
+import { createHash } from "node:crypto"
 import { Fr } from "@aztec-labs/aztec.js/fields"
-import { aspLeaf, BIRTH_SIDE, BN254_P, buildLeanImt, combinedPath, combineRoots, type LabelPath, POOL_SIDE } from "@pp/bridge-spec"
-import { type AspRecordBindingV1, type AspRecordV1, aspRecordDigestV1, MAX_OBSERVATION_LAG } from "@pp/bridge-spec/aztec/asp-record"
+import { aspLeaf, BN254_P, buildLeanImt, circomPoseidon2, type LabelPath, registryPath, registryRoot } from "@pp/bridge-spec"
+import { type AspRecordBindingV2, type AspRecordV2, aspRecordDigestV2, MAX_OBSERVATION_LAG } from "@pp/bridge-spec/aztec/asp-record"
 import { describe, expect, it } from "vitest"
 import { SYNTHETIC_CORE as CORE, seededSigner } from "../fixtures/synthetic"
 import { type AspTrust, checkAspLiveness } from "./asp"
@@ -21,38 +22,65 @@ const ROOT_TIME = 1_800_000_000n
 const SIGNED_AT = ROOT_TIME + 60n
 const ANCHOR_TIME = SIGNED_AT + 120n
 
-// The pool list grew by label 5 since the prior record, which the new lists still hold whole.
+// The pool list grew by label 5 since the prior record, which the new list still holds whole.
 const pool = buildLeanImt([1n, 2n, 3n, 4n, 5n].map(aspLeaf))
 const priorPool = buildLeanImt([1n, 2n, 3n, 4n].map(aspLeaf))
-const birth = buildLeanImt([11n, 12n].map(aspLeaf))
-const ROOT = combineRoots(pool.root, birth.root)
-const PRIOR = combineRoots(priorPool.root, birth.root)
-const RECORD: AspRecordV1 = {
+const ROOT = registryRoot(pool.root)
+const PRIOR = registryRoot(priorPool.root)
+const RECORD: AspRecordV2 = {
 	sequence: 7n,
 	poolRoot: pool.root,
-	birthRoot: birth.root,
 	l1Block: 100n,
 	rootTime: ROOT_TIME,
 	root: ROOT,
 	priorRoot: PRIOR,
 }
-const BINDING: AspRecordBindingV1 = { chainId: CORE.chainId, rollupVersion: CORE.rollupVersion, registry: REGISTRY }
+const BINDING: AspRecordBindingV2 = { chainId: CORE.chainId, rollupVersion: CORE.rollupVersion, registry: REGISTRY }
 
 const member = (label: bigint, path: LabelPath): AspMembership => ({
 	label: new Fr(label),
 	path: { index: path.index, depth: path.depth, siblings: path.siblings.map((s) => new Fr(s)) },
 })
-/** A pool label's path in `ROOT`'s tree, in the prior's, and a birth label's in either (the birth list is shared). */
-const inPool = (label: bigint) => member(label, combinedPath(pool.path(Number(label) - 1), POOL_SIDE, birth.root))
-const inPrior = (label: bigint) => member(label, combinedPath(priorPool.path(Number(label) - 1), POOL_SIDE, birth.root))
-const inBirthOf = (label: bigint, poolRoot: bigint) => member(label, combinedPath(birth.path(Number(label) - 11), BIRTH_SIDE, poolRoot))
+/** A pool label's path in `ROOT`'s tree and in the prior's. */
+const inPool = (label: bigint) => member(label, registryPath(pool.path(Number(label) - 1)))
+const inPrior = (label: bigint) => member(label, registryPath(priorPool.path(Number(label) - 1)))
+/** Label 1 as the right child at the top level, beside the pool root: where `ROOT` holds 0. */
+const rightOfPool = () => {
+	const siblings = Array<bigint>(19).fill(0n)
+	siblings[0] = pool.root
+	return member(1n, { index: 1, depth: 1, siblings })
+}
 
-type Signed = { record?: Partial<AspRecordV1>; signedAt?: bigint; binding?: Partial<AspRecordBindingV1>; key?: typeof ASP_KEY }
+type Signed = { record?: Partial<AspRecordV2>; signedAt?: bigint; binding?: Partial<AspRecordBindingV2>; key?: typeof ASP_KEY }
 function signed(s: Signed = {}): Asp["liveness"] {
 	const record = { ...RECORD, ...s.record }
 	const signedAt = s.signedAt ?? SIGNED_AT
-	const digest = aspRecordDigestV1({ ...BINDING, ...s.binding }, record, signedAt)
+	const digest = aspRecordDigestV2({ ...BINDING, ...s.binding }, record, signedAt)
 	return { record, signedAt, signature: (s.key ?? ASP_KEY).sign(digest) }
+}
+
+/**
+ * The record signed as the earlier, version 1 layout lays it out: its own tag, and a birth root (0) between the pool
+ * root and the block. A key that signed that layout signed nothing this policy reads.
+ */
+function signedV1(): Asp["liveness"] {
+	const words = [
+		BigInt(`0x${Buffer.from("pp.bridge.asp.record.v1").toString("hex")}`),
+		BINDING.chainId,
+		BINDING.rollupVersion,
+		BigInt(BINDING.registry),
+		RECORD.sequence,
+		RECORD.poolRoot,
+		0n,
+		RECORD.l1Block,
+		RECORD.rootTime,
+		RECORD.root,
+		RECORD.priorRoot,
+		SIGNED_AT,
+	]
+	const preimage = Buffer.concat(words.map((w) => Buffer.from(w.toString(16).padStart(64, "0"), "hex")))
+	const digest = `0x${createHash("sha256").update(preimage).digest("hex")}` as Hex
+	return { record: RECORD, signedAt: SIGNED_AT, signature: ASP_KEY.sign(digest) }
 }
 
 const trust = (t: Partial<AspTrust> = {}): Trust => ({
@@ -81,9 +109,9 @@ function highS(sig: Hex): Hex {
 
 describe("checkAspLiveness: a record its ASP key signed within the window, and labels proven against one of its roots", () => {
 	it("returns the root the members proved and their labels, for the record's root and for a live prior", () => {
-		const live = checkAspLiveness({ liveness: signed(), members: [inPool(2n), inBirthOf(11n, pool.root), inPool(5n)] }, trust())
-		expect([live.root, [...live.labels]]).toEqual([ROOT, [2n, 11n, 5n]])
-		const prior = checkAspLiveness({ liveness: signed(), members: [inPrior(2n), inBirthOf(12n, priorPool.root)] }, trust())
+		const live = checkAspLiveness({ liveness: signed(), members: [inPool(2n), inPool(3n), inPool(5n)] }, trust())
+		expect([live.root, [...live.labels]]).toEqual([ROOT, [2n, 3n, 5n]])
+		const prior = checkAspLiveness({ liveness: signed(), members: [inPrior(2n), inPrior(4n)] }, trust())
 		expect(prior.root).toBe(PRIOR)
 	})
 
@@ -114,8 +142,14 @@ describe("checkAspLiveness: a record its ASP key signed within the window, and l
 			["a zero window", { liveness: signed(), members: one }, trust({ windowSec: 0n }), "S1_ASP_WINDOW"],
 			["a window past u32", { liveness: signed(), members: one }, trust({ windowSec: 1n << 32n }), "S1_ASP_WINDOW"],
 			[
-				"a root that is not the lists' root",
+				"a root that is not the pool's registry root",
 				{ liveness: signed({ record: { root: PRIOR } }), members: one },
+				undefined,
+				"S1_ASP_RECORD",
+			],
+			[
+				"a root over the pool root and a nonzero sibling",
+				{ liveness: signed({ record: { root: circomPoseidon2(pool.root, 1n) } }), members: one },
 				undefined,
 				"S1_ASP_RECORD",
 			],
@@ -133,6 +167,7 @@ describe("checkAspLiveness: a record its ASP key signed within the window, and l
 				"S1_ASP_RECORD",
 			],
 			["another key", { liveness: signed({ key: OTHER_KEY }), members: one }, undefined, "S1_ASP_SIGNATURE"],
+			["the same record signed as version 1 lays it out", { liveness: signedV1(), members: one }, undefined, "S1_ASP_SIGNATURE"],
 			[
 				"another key, signed after the anchor too",
 				{ liveness: signed({ key: OTHER_KEY, signedAt: ANCHOR_TIME + 1n }), members: one },
@@ -239,6 +274,12 @@ describe("checkAspLiveness: a record its ASP key signed within the window, and l
 			[
 				"a label in neither tree",
 				{ liveness: signed(), members: [{ ...inPool(1n), label: new Fr(9n) }] },
+				undefined,
+				"S1_ASP_NOT_MEMBER",
+			],
+			[
+				"a label placed right of the pool root, where the registry root holds 0",
+				{ liveness: signed(), members: [rightOfPool()] },
 				undefined,
 				"S1_ASP_NOT_MEMBER",
 			],

@@ -15,6 +15,9 @@ import {
 	TEE_FIELDS,
 } from "./schema"
 
+/** A template in today's form, decoded only, for a case to edit before it parses. */
+const template = (name: string) => JSON.parse(readFileSync(resolve(import.meta.dirname, `../fixtures/${name}.template.json`), "utf8"))
+
 const IMPORT =
 	/^(?:import|export)\s+(?!type\b)(?:\{[^}]*\}|\*(?:\s+as\s+\w+)?|\w+(?:\s*,\s*\{[^}]*\})?)\s+from\s+"([^"]+)"|^import\s+"([^"]+)"/gm
 
@@ -80,10 +83,9 @@ it("refuses the zero address in an address field", () => {
 })
 
 it("refuses an own file with an operator section, or without its postman, pool deployer, access router or relay", () => {
-	const file = (name: string) => JSON.parse(readFileSync(resolve(import.meta.dirname, `../deployments/${name}.json`), "utf8"))
-	const own = file("testnet-own")
+	const own = template("testnet-own")
 	const without = (section: string, field: string) => ({ ...own, [section]: { ...own[section], [field]: undefined } })
-	expect(() => parseDeployment({ ...own, operator: file("testnet-pool1").operator })).toThrow(
+	expect(() => parseDeployment({ ...own, operator: template("testnet-pool1").operator })).toThrow(
 		/operator: the own pool has no operator section/,
 	)
 	for (const [section, field] of [
@@ -97,25 +99,25 @@ it("refuses an own file with an operator section, or without its postman, pool d
 })
 
 it("names a later generation's runs apart from the first, and refuses generation 1", () => {
-	const file = JSON.parse(readFileSync(resolve(import.meta.dirname, "../deployments/testnet-pool1.json"), "utf8"))
+	const file = template("testnet-pool1")
 	expect(generationName(parseDeployment(file))).toBe("pool1")
 	expect(generationName(parseDeployment({ ...file, generation: 2 }))).toBe("pool1-g2")
 	expect(() => parseDeployment({ ...file, generation: 1 })).toThrow(/generation/)
 })
 
-it("takes the bot's list cadence up to the bot's own bound, and pool1's generation 2 sets 600", () => {
-	const file = JSON.parse(readFileSync(resolve(import.meta.dirname, "../deployments/testnet-pool1-g2.json"), "utf8"))
+it("takes the bot's list cadence up to the bot's own bound, such as an operator target's 600", () => {
+	const file = template("testnet-pool1")
 	expect(MAX_BOT_LIST_CADENCE_SEC).toBe(MAX_LIST_CADENCE_SEC)
-	expect(parseDeployment(file).network.botListCadenceSec).toBe(600)
 	const at = (botListCadenceSec: number) => ({ ...file, network: { ...file.network, botListCadenceSec } })
+	expect(parseDeployment(at(600)).network.botListCadenceSec).toBe(600)
 	expect(parseDeployment(at(MAX_LIST_CADENCE_SEC)).network.botListCadenceSec).toBe(MAX_LIST_CADENCE_SEC)
 	for (const v of [MAX_LIST_CADENCE_SEC + 1, -1, 1.5]) expect(() => parseDeployment(at(v)), String(v)).toThrow(/botListCadenceSec/)
 })
 
-it("takes own g2's mockAsp block, and refuses a non-positive bound, maxValue past valueCap, and the block on an operator target", () => {
-	const file = (name: string) => JSON.parse(readFileSync(resolve(import.meta.dirname, `../deployments/${name}.json`), "utf8"))
-	const g2 = file("testnet-own-g2")
-	expect(parseDeployment(g2).mockAsp).toEqual({
+it("takes the own pool's mockAsp block, and refuses a non-positive bound, maxValue past valueCap, and the block on an operator target", () => {
+	const mockAsp = { maxValue: "1000000000", valueCap: "100000000000", labelCap: 2000, postWindowSec: 120 }
+	const bounded = { ...template("testnet-own"), mockAsp }
+	expect(parseDeployment(bounded).mockAsp).toEqual({
 		maxValue: 1_000_000_000n,
 		valueCap: 100_000_000_000n,
 		labelCap: 2000,
@@ -128,14 +130,15 @@ it("takes own g2's mockAsp block, and refuses a non-positive bound, maxValue pas
 		[{ postWindowSec: 1.5 }, "mockAsp.postWindowSec: "],
 		[{ maxValue: "100000000001" }, "mockAsp.maxValue: maxValue exceeds valueCap"],
 	]
-	for (const [bad, message] of refusals) expect(() => parseDeployment({ ...g2, mockAsp: { ...g2.mockAsp, ...bad } })).toThrow(message)
-	expect(() => parseDeployment({ ...file("testnet-pool1"), mockAsp: g2.mockAsp })).toThrow(
+	for (const [bad, message] of refusals)
+		expect(() => parseDeployment({ ...bounded, mockAsp: { ...bounded.mockAsp, ...bad } })).toThrow(message)
+	expect(() => parseDeployment({ ...template("testnet-pool1"), mockAsp: bounded.mockAsp })).toThrow(
 		"mockAsp: an operator's pool runs no mock ASP of ours",
 	)
 })
 
 it("takes the ASP key a registry is deployed with as a non-zero address, and its window as a u32 of at least 1", () => {
-	const { bridge: _bridge, ...own } = JSON.parse(readFileSync(resolve(import.meta.dirname, "../deployments/testnet-own.json"), "utf8"))
+	const { bridge: _bridge, ...own } = template("testnet-own")
 	const withAsp = (asp: object) => ({ ...own, expected: { ...own.expected, ...asp } })
 	const asp = { aspSigner: "0x000000000000000000000000000000000000a5a5", aspWindowSec: 2 ** 32 - 1 }
 	expect(parseDeployment(withAsp(asp)).expected).toMatchObject(asp)
@@ -144,7 +147,7 @@ it("takes the ASP key a registry is deployed with as a non-zero address, and its
 })
 
 it("takes the expected ASP key and window together or not at all", () => {
-	const own = JSON.parse(readFileSync(resolve(import.meta.dirname, "../deployments/testnet-own.json"), "utf8"))
+	const own = template("testnet-own")
 	for (const half of [{ aspSigner: "0x000000000000000000000000000000000000a5a5" }, { aspWindowSec: 900 }])
 		expect(() => parseDeployment({ ...own, expected: { ...own.expected, ...half } })).toThrow(
 			/expected: expected the ASP key and window together/,
@@ -152,8 +155,8 @@ it("takes the expected ASP key and window together or not at all", () => {
 })
 
 it("holds a bridge's recorded ASP key and window to the file's expected ones, either side set", () => {
-	const own = JSON.parse(readFileSync(resolve(import.meta.dirname, "../deployments/testnet-own.json"), "utf8"))
-	const roles = { admin: own.expected.l2Deployer, poster: own.expected.botPoster, birthIntake: own.expected.birthIntake }
+	const own = template("testnet-own")
+	const roles = { admin: own.expected.l2Deployer, poster: own.expected.botPoster }
 	const A = "0x000000000000000000000000000000000000a5a5"
 	const B = "0x000000000000000000000000000000000000b5b5"
 	const file = (expected: object, registryArgs?: object) => ({
@@ -186,9 +189,9 @@ it("holds a bridge's recorded ASP key and window to the file's expected ones, ei
 
 it("refuses the local stacks' ASP key, in any case, as an expected or recorded key off chain 31337", () => {
 	expect(LOCAL_ASP_SIGNER).toBe(LOCAL_ASP.aspSigner)
-	const own = JSON.parse(readFileSync(resolve(import.meta.dirname, "../deployments/testnet-own.json"), "utf8"))
+	const own = template("testnet-own")
 	const upper = `0x${LOCAL_ASP_SIGNER.slice(2).toUpperCase()}`
-	const roles = { admin: own.expected.l2Deployer, poster: own.expected.botPoster, birthIntake: own.expected.birthIntake }
+	const roles = { admin: own.expected.l2Deployer, poster: own.expected.botPoster }
 	const withLocal = (aspSigner: string, l1ChainId: number) => ({
 		...own,
 		network: { ...own.network, l1ChainId },
@@ -204,8 +207,8 @@ it("refuses the local stacks' ASP key, in any case, as an expected or recorded k
 })
 
 it("takes a standalone TEE registry's section beside its L2 recipient, alone or with the bridge that binds it", () => {
-	const g7 = JSON.parse(readFileSync(resolve(import.meta.dirname, "../deployments/testnet-own-g7.json"), "utf8"))
-	const { bridge, ...target } = g7
+	const own = template("testnet-own")
+	const { bridge, ...target } = own
 	const recipient = `0x${"0b".repeat(32)}`
 	const tee = {
 		registry: "0x00000000000000000000000000000000000000a1",
@@ -242,7 +245,7 @@ it("takes a standalone TEE registry's section beside its L2 recipient, alone or 
 			/bridge.teeRegistry: teeRegistry, pcr0Hash and teeL2Recipient come together/,
 		],
 		[
-			{ ...g7, bridge: { ...bridge, ...pin } },
+			{ ...own, bridge: { ...bridge, ...pin } },
 			/bridge.teeRegistry: a bridge pinned to a standalone registry names it in a tee section/,
 		],
 	]
@@ -253,7 +256,7 @@ it("takes a standalone TEE registry's section beside its L2 recipient, alone or 
 	expect(() => parseDeployment({ ...standalone, expected: target.expected })).toThrow(
 		/expected.teeL2Recipient: a standalone TEE registry names the L2 recipient its registrations go to/,
 	)
-	expect(() => parseDeployment({ ...g7, expected: standalone.expected })).toThrow(
+	expect(() => parseDeployment({ ...own, expected: standalone.expected })).toThrow(
 		/expected.teeL2Recipient: a bridge without a standalone registry names no recipient; its registry's is the hub/,
 	)
 	const zero = { ...standalone, expected: { ...target.expected, teeL2Recipient: `0x${"00".repeat(32)}` } }
@@ -265,14 +268,10 @@ it("takes a standalone TEE registry's section beside its L2 recipient, alone or 
 	expect(() => parseDeployment(at(r))).toThrow(/expected.teeL2Recipient: an L2 recipient is a field element below BN254's modulus/)
 })
 
-it("takes the bot's poster and birth intake only as field elements below BN254's modulus", () => {
-	const g7 = JSON.parse(readFileSync(resolve(import.meta.dirname, "../deployments/testnet-own-g7.json"), "utf8"))
+it("takes the bot's poster only as a field element below BN254's modulus", () => {
+	const own = template("testnet-own")
 	const r = 0x30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001n
-	for (const field of ["botPoster", "birthIntake"]) {
-		const at = (w: bigint) => ({ ...g7, expected: { ...g7.expected, [field]: pad(numberToHex(w), { size: 32 }) } })
-		expect(parseDeployment(at(r - 1n)).expected?.[field as "botPoster"]).toBe(pad(numberToHex(r - 1n), { size: 32 }))
-		expect(() => parseDeployment(at(r))).toThrow(
-			new RegExp(`expected.${field}: an Aztec address is a field element below BN254's modulus`),
-		)
-	}
+	const at = (w: bigint) => ({ ...own, expected: { ...own.expected, botPoster: pad(numberToHex(w), { size: 32 }) } })
+	expect(parseDeployment(at(r - 1n)).expected?.botPoster).toBe(pad(numberToHex(r - 1n), { size: 32 }))
+	expect(() => parseDeployment(at(r))).toThrow(/expected.botPoster: an Aztec address is a field element below BN254's modulus/)
 })

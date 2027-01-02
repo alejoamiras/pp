@@ -1,4 +1,4 @@
-import { aspLeaf, assertLeanImtMember, BN254_P, buildLeanImt, combineRoots } from "@pp/bridge-spec"
+import { aspLeaf, assertLeanImtMember, BN254_P, registryRoot } from "@pp/bridge-spec"
 import { describe, expect, it } from "vitest"
 import fixture from "../test/fixtures/mock-asp.json"
 import { parseAspSnapshot, parseAspSnapshotUnverified, serializeAspSnapshot } from "./codec"
@@ -16,17 +16,9 @@ import {
 } from "./snapshot"
 
 const poolLeaves = fixture.leaves.map(BigInt)
-const birthLabels = [11n, 22n, 33n, 44n, 55n]
-const birthLeaves = birthLabels.map(aspLeaf).sort((a, b) => (a < b ? -1 : 1))
-const snap: AspSnapshot = {
-	sequence: 7n,
-	poolRoot: BigInt(fixture.root),
-	birthRoot: buildLeanImt(birthLeaves).root,
-	poolLeaves,
-	birthLeaves,
-}
+const snap: AspSnapshot = { sequence: 7n, poolRoot: BigInt(fixture.root), poolLeaves }
 const label = (i: number) => BigInt(fixture.labels[i] as string)
-const ROOT = combineRoots(snap.poolRoot, snap.birthRoot)
+const ROOT = registryRoot(snap.poolRoot)
 
 describe("snapshots", () => {
 	it("reproduce the mock ASP's own leaves and root", () => {
@@ -36,34 +28,30 @@ describe("snapshots", () => {
 		expect(() => verifySnapshot(snap)).not.toThrow()
 	})
 
-	it("give a path the circuit's membership check accepts against the root over both lists, from either list", () => {
-		for (const l of [label(0), birthLabels[2] as bigint]) {
-			const path = pathFor(snap, l)
-			expect(path).not.toBeNull()
-			expect(() => assertLeanImtMember(aspLeaf(l), path!, ROOT)).not.toThrow()
-		}
+	it("give a path the circuit's membership check accepts against the registry root", () => {
+		const path = pathFor(snap, label(0))!
+		expect(() => assertLeanImtMember(aspLeaf(label(0)), path, ROOT)).not.toThrow()
 		expect(pathFor(snap, 999n)).toBeNull()
-		// In both lists, the birth list answers: its side bit is the path's top bit.
-		const both = { ...snap, birthLeaves: [...birthLeaves, aspLeaf(label(0))].sort((a, b) => (a < b ? -1 : 1)) }
-		const top = pathFor({ ...both, birthRoot: buildLeanImt(both.birthLeaves).root }, label(0))!
-		expect(top.index >> (top.depth - 1)).toBe(1)
 	})
 
-	it("check every list against its root before any answer, whichever list holds the label", () => {
+	it("put a label left of the pool root under a zero sibling, and the right side proves nothing", () => {
+		const path = pathFor(snap, label(0))!
+		const top = path.depth - 1
+		expect([path.index >> top, path.siblings[top]]).toEqual([0, 0n])
+		const right = { ...path, index: path.index | (1 << top) }
+		expect(() => assertLeanImtMember(aspLeaf(label(0)), right, ROOT)).toThrow(expect.objectContaining({ code: "NotMember" }))
+	})
+
+	it("check the list against its root before any answer, and ask for its tree whatever the label", () => {
 		const cut = { ...snap, poolLeaves: poolLeaves.slice(1) }
-		expect(() => pathFor(cut, birthLabels[2] as bigint)).toThrow("RootMismatch: poolRoot")
-		expect(() => pathFor(cut, 999n)).toThrow("RootMismatch: poolRoot")
-		expect(() => pathFor({ ...snap, birthLeaves: birthLeaves.slice(1) }, 999n)).toThrow("RootMismatch: birthRoot")
-	})
-
-	it("ask for both lists' trees before looking a label up, whichever list holds it", () => {
-		for (const l of [label(0), birthLabels[0] as bigint, 999n]) {
-			const asked: string[] = []
+		for (const l of [label(1), 999n]) {
+			expect(() => pathFor(cut, l)).toThrow("RootMismatch: poolRoot")
+			let asked = 0
 			lookupPath(snap, l, (t) => {
-				asked.push(t.field)
+				asked++
 				return verifiedTree(t)
 			})
-			expect([l, asked]).toEqual([l, ["birthRoot", "poolRoot"]])
+			expect([l, asked]).toEqual([l, 1])
 		}
 	})
 
@@ -80,28 +68,22 @@ describe("snapshots", () => {
 		const r: RootRecord = {
 			sequence: 7n,
 			poolRoot: snap.poolRoot,
-			birthRoot: snap.birthRoot,
 			l1Block: 5n,
 			rootTime: 10_000n,
 			root: ROOT,
 			priorRoot: 0n,
 			poolSize: BigInt(snap.poolLeaves.length),
-			birthSize: BigInt(snap.birthLeaves.length),
 		}
 		expect(labelState(r, snap, label(0))).toBe("ACTIVE")
-		expect(labelState(r, snap, birthLabels[1] as bigint)).toBe("ACTIVE")
-		expect(labelState({ ...r, poolRoot: 1n, root: combineRoots(1n, r.birthRoot) }, snap, label(0))).toBe("STALE_ROOT")
-		// A root that is not its lists' root reads nothing: the path would prove against another one.
-		for (const root of [r.root + 1n, 0n]) expect(() => labelState({ ...r, root }, snap, label(0))).toThrow("RootMismatch: root")
-		// A reset clears both lists and the prior: one that keeps either is no record the registry holds.
-		expect(() => labelState({ ...r, poolRoot: 0n, root: 0n }, snap, label(0))).toThrow("RootMismatch: birthRoot")
-		const reset = { ...r, poolRoot: 0n, birthRoot: 0n, root: 0n }
-		expect(() => labelState({ ...reset, priorRoot: ROOT }, snap, label(0))).toThrow("RootMismatch: priorRoot")
 		expect(labelState(r, snap, label(4))).toBe("ABSENT")
-		const noBirths = { ...snap, birthLeaves: [], birthRoot: 0n }
-		const noBirthsRecord = { ...r, birthRoot: 0n, birthSize: 0n, root: combineRoots(snap.poolRoot, 0n) }
-		expect(labelState(noBirthsRecord, noBirths, birthLabels[0] as bigint)).toBe("ABSENT")
-		expect(labelState(noBirthsRecord, noBirths, label(0))).toBe("ACTIVE")
+		expect(labelState({ ...r, poolRoot: 1n, root: registryRoot(1n) }, snap, label(0))).toBe("STALE_ROOT")
+		// A root that is not its list's root reads nothing: the path would prove against another one.
+		for (const root of [r.root + 1n, 0n]) expect(() => labelState({ ...r, root }, snap, label(0))).toThrow("RootMismatch: root")
+		// A reset clears the root and the prior: one that keeps either is no record the registry holds.
+		const reset = { ...r, poolRoot: 0n, root: 0n, poolSize: 0n }
+		expect(() => labelState({ ...reset, root: ROOT }, snap, label(0))).toThrow("RootMismatch: root")
+		expect(() => labelState({ ...reset, priorRoot: ROOT }, snap, label(0))).toThrow("RootMismatch: priorRoot")
+		expect(labelState(reset, { ...snap, poolRoot: 0n, poolLeaves: [] }, label(0))).toBe("ABSENT")
 	})
 
 	it("prove against the record's root or its live prior, never 0", () => {
@@ -115,12 +97,10 @@ describe("snapshots", () => {
 
 	it("round-trip on the wire and refuse every malformed shape", () => {
 		const wire = JSON.parse(serializeAspSnapshot(snap))
+		expect(Object.keys(wire).sort()).toEqual(["poolLeaves", "poolRoot", "sequence"])
 		expect(parseAspSnapshot(wire)).toEqual(snap)
 		const cases: [string, (w: Record<string, unknown>) => unknown, string][] = [
 			["wrong pool root", (w) => ({ ...w, poolRoot: "1" }), "RootMismatch"],
-			["wrong birth root", (w) => ({ ...w, birthRoot: "1" }), "RootMismatch"],
-			["unsorted birth leaves", (w) => ({ ...w, birthLeaves: [...(w.birthLeaves as string[])].reverse() }), "UnsortedBirthLeaves"],
-			["duplicated birth leaf", (w) => ({ ...w, birthLeaves: Array(2).fill((w.birthLeaves as string[])[0]) }), "UnsortedBirthLeaves"],
 			["leaves under root 0", (w) => ({ ...w, poolRoot: "0" }), "RootMismatch"],
 			["zero leaf", (w) => ({ ...w, poolLeaves: ["0"] }), "OutOfRange"],
 			["leaf ≥ p", (w) => ({ ...w, poolLeaves: [BN254_P.toString()] }), "OutOfRange"],
@@ -129,7 +109,7 @@ describe("snapshots", () => {
 			["too many unreadable leaves", (w) => ({ ...w, poolLeaves: Array(MAX_LEAVES + 1).fill("x") }), "TooManyLeaves"],
 			["sequence 0", (w) => ({ ...w, sequence: "0" }), "OutOfRange"],
 			["unknown key", (w) => ({ ...w, cid: "x" }), "Malformed"],
-			["missing key", ({ birthLeaves: _, ...w }) => w, "Malformed"],
+			["missing key", ({ poolLeaves: _, ...w }) => w, "Malformed"],
 			["hex number", (w) => ({ ...w, sequence: "0x7" }), "Malformed"],
 			["leading zero", (w) => ({ ...w, sequence: "07" }), "Malformed"],
 			["JSON number", (w) => ({ ...w, sequence: 7 }), "Malformed"],

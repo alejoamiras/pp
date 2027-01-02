@@ -201,7 +201,7 @@ describe("the policy signer's recovery, out of process", () => {
 				// A random address holds no key: until the bot's account is poster again, nothing can post.
 				await setPoster((await AztecAddress.random()).toString().toLowerCase() as Hex)
 				const cleared = await aspRecord()
-				expect(cleared).toMatchObject({ poolRoot: 0n, birthRoot: 0n, root: 0n, priorRoot: 0n })
+				expect(cleared).toMatchObject({ poolRoot: 0n, root: 0n, priorRoot: 0n })
 				expect(cleared.sequence).toBeGreaterThan(posted.sequence)
 
 				const payee = freshPayee()

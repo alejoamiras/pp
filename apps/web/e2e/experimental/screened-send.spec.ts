@@ -80,18 +80,16 @@ async function s1Of(s: Seeded, hash: string) {
 
 const ascending = (a: bigint, b: bigint) => (a < b ? -1 : 1)
 
-/** The bot's latest signed record and lists, as it serves them. */
+/** The bot's latest signed record and list, as it serves them. */
 async function latestRecord(s: Seeded): Promise<string> {
 	const res = await fetch(recordUrl(s))
 	if (!res.ok) throw new Error(`the bot answered ${res.status} for its latest record`)
 	return res.text()
 }
 
-/** Whether `text`'s lists hold `label`, on the pool's list or the births'. */
+/** Whether `text`'s list holds `label`. */
 function holds(text: string, label: bigint): boolean {
-	const { lists } = parseSignedAspLists(JSON.parse(text))
-	const leaf = aspLeaf(label)
-	return lists.pool.includes(leaf) || lists.birth.includes(leaf)
+	return parseSignedAspLists(JSON.parse(text)).lists.pool.includes(aspLeaf(label))
 }
 
 /**

@@ -30,7 +30,7 @@ import { clear, fronting, HANDLE, inClear, SEALED, throughWallet, walletRefusing
 import { hubStorage } from "../../test-utils/hub-tee"
 
 const PIN = { teeRegistry: A20("1e"), pcr0Hash: A32("3c"), teeL2Recipient: A32("1d") }
-const REGISTRY_ARGS = { admin: A32("1a"), poster: A32("1b"), birthIntake: A32("1c"), aspSigner: A20("1f"), aspWindowSec: 900 }
+const REGISTRY_ARGS = { admin: A32("1a"), poster: A32("1b"), aspSigner: A20("1f"), aspWindowSec: 900 }
 const SEALING = parseStackManifest({
 	...MANIFEST,
 	bridge: { ...MANIFEST.bridge, ...PIN, registryArgs: REGISTRY_ARGS, signer: { url: "http://127.0.0.1:40109" } },

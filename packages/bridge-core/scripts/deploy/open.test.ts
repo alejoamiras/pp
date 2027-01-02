@@ -59,7 +59,7 @@ const TEE = a(0x7e)
 const GUARDIAN = "0x70997970c51812dc3a010c7d01b50e0d17dc79c8" as Address
 const REGISTRY = w(0xe9)
 const TOKEN = w(0x70)
-const ROLES = { admin: w(0xad), poster: w(0xb0), birthIntake: w(0xb1) }
+const ROLES = { admin: w(0xad), poster: w(0xb0) }
 const ASP = { aspSigner: a(0xa5a5), aspWindowSec: 900 }
 const REGISTRY_ARGS = { ...ROLES, ...ASP }
 const HEAD = { number: 100n, hash: w(0x100) }
@@ -89,7 +89,7 @@ beforeAll(async () => {
 		hub: (await deriveHub(tokenClassId, FACTORY, REGISTRY, NO_HUB_TEE)).address.toString() as Hex,
 		registryInit: await computeInitializationHashFromEncodedArgs(
 			ASP_REGISTRY_CONSTRUCTOR,
-			[ROLES.admin, ROLES.poster, ROLES.birthIntake, ASP.aspSigner, ASP.aspWindowSec].map((v) => new Fr(BigInt(v))),
+			[ROLES.admin, ROLES.poster, ASP.aspSigner, ASP.aspWindowSec].map((v) => new Fr(BigInt(v))),
 		),
 	}
 })
@@ -139,13 +139,12 @@ async function world(): Promise<World> {
 	}
 	const code = new Map<string, Hex>([[TEE, "0x6001"]])
 	const tokenSlot = await deriveStorageSlotInMap(hubTokenOfSlot(), EthAddress.fromString(ASSET))
-	const slot = (n: "admin" | "poster" | "birth_intake") => aspRootRegistryArtifact.storageLayout[n]?.slot.toString()
+	const slot = (n: "admin" | "poster") => aspRootRegistryArtifact.storageLayout[n]?.slot.toString()
 	const storage = new Map<string, Hex>([
 		[`${ids.hub}:${tokenSlot.toString()}`, TOKEN],
 		[`${ids.hub}:${(await portalSlot(TOKEN)).toString()}`, pad(PORTAL)],
 		[`${REGISTRY}:${slot("admin")}`, ROLES.admin],
 		[`${REGISTRY}:${slot("poster")}`, ROLES.poster],
-		[`${REGISTRY}:${slot("birth_intake")}`, ROLES.birthIntake],
 	])
 	await setLock(storage, ids.hub, "locked")
 	await setLock(storage, REGISTRY, "locked")

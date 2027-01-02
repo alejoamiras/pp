@@ -32,7 +32,7 @@ export type {
 } from "@pp/bridge-core"
 export type { AspSnapshot, LabelCheck, LabelPath, LabelState, RootRecord } from "@pp/label-paths"
 export type { AspRecordTrust } from "@pp/bridge-core/asp-record"
-export type { SignedAspRecordV1 } from "@pp/bridge-spec/aztec/asp-record"
+export type { SignedAspRecordV2 } from "@pp/bridge-spec/aztec/asp-record"
 export type { NoteStatus as PoolNoteStatus, PoolNoteView, RegistrationCall, RegistrationStep } from "@pp/pool-client"
 
 declare const brand: unique symbol

@@ -19,7 +19,7 @@ import type {
 	RootRecord,
 	SettleOutcome,
 	SettlePlan,
-	SignedAspRecordV1,
+	SignedAspRecordV2,
 	StaleRootCode,
 } from "./stack-types"
 import type { CheckedHubPolicy } from "./capabilities"
@@ -544,7 +544,7 @@ export interface AllowListProgress {
 }
 
 /** A checked ASP record: the signed part the wallet's request carries and each label's path, never the lists. */
-export type CheckedRecord = { liveness: SignedAspRecordV1; paths: ReadonlyMap<bigint, LabelPath> }
+export type CheckedRecord = { liveness: SignedAspRecordV2; paths: ReadonlyMap<bigint, LabelPath> }
 
 /**
  * A screened spend's check of the ASP's record: the text as served, the link's trust with the page's margin, the tip's
@@ -580,7 +580,11 @@ export interface ListLoad {
 }
 
 export interface AllowListPort {
-	/** The record and its time, both read at one block. */
+	/**
+	 * The record and its time, both read at one block.
+	 * @throws AllowListError `LIST_WRONG_REGISTRY` for a registry of another class than the one the page reads;
+	 *   `LIST_UNAVAILABLE` for a registry address that holds no contract yet
+	 */
 	current(): Promise<AllowListView>
 	/**
 	 * One background load, the page's only request to the list server: the record now, and its lists' snapshot
@@ -599,9 +603,8 @@ export interface AllowListPort {
 	nextLoad(after: number, signal?: AbortSignal): Promise<AllowListCode | null>
 	/**
 	 * `label`'s state under `view`'s record from the lists loaded, never downloading: with its path to the loaded root
-	 * when `ACTIVE`, while that root is `view`'s or its prior. `ACTIVE` comes only from a list's tree built to its posted
-	 * root, `ABSENT` only once every non-empty list's tree is and only for `view`'s own lists; an empty list holds no
-	 * label. A record without lists rejects with `LIST_NOT_POSTED` before the first post and `LIST_RESETTING` after a
+	 * when `ACTIVE`, while that root is `view`'s or its prior. `ACTIVE` and `ABSENT` come only from the list's tree built
+	 * to its posted root, `ABSENT` only for `view`'s own list. A record without lists rejects with `LIST_NOT_POSTED` before the first post and `LIST_RESETTING` after a
 	 * reset; lists not loaded with `LIST_LOADING`, or with the failure their load holds. Checks run one at a time, in
 	 * call order, with the loads.
 	 * @throws AllowListError
@@ -624,8 +627,8 @@ export interface AllowListPort {
 	/**
 	 * The ASP's signed record checked for a private send at the tip read when its turn comes, which it answers with: off
 	 * the page's main thread where the page has a worker, queued with the checks, shown and stopped by `cancel` as they are.
-	 * @throws AllowListError `LIST_CANCELLED`; `LIST_UNAVAILABLE` when the tip or the check could not be had, never for
-	 *   the record
+	 * @throws AllowListError `LIST_CANCELLED`; `LIST_WRONG_REGISTRY` as `current`; `LIST_UNAVAILABLE` when the tip or the
+	 *   check could not be had, never for the record
 	 */
 	checkRecord(c: Omit<RecordCheck, "tipSec">): Promise<{ view: AllowListView; result: RecordResult }>
 }

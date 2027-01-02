@@ -576,7 +576,7 @@ describe("sealSpend, a screened transfer", () => {
 		const h = await screened()
 		const { proof } = t.link
 		const args = proof.aspRegistryPreimage.constructorArgs
-		const unbounded = { ...proof.aspRegistryPreimage, constructorArgs: [...args.slice(0, 4), Fr.ZERO] }
+		const unbounded = { ...proof.aspRegistryPreimage, constructorArgs: [...args.slice(0, 3), Fr.ZERO] }
 		h.deps.setup!.link = async () => ({ ...t.link, proof: { ...proof, aspRegistryPreimage: unbounded } })
 		expect(await h.ask()).toEqual(refused("SPEND_NOT_BUILT"))
 		expect(h.calls).toEqual(SEEN)

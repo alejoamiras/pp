@@ -27,7 +27,7 @@ import { RecordSigner } from "@pp/asp-bot"
 import { signerConfigOf } from "@pp/asp-bot/standalone"
 import { predictPortal } from "@pp/bridge-core/portal-address"
 import { buildLeanImt } from "@pp/bridge-spec"
-import { aspRecordDigestV1 } from "@pp/bridge-spec/aztec/asp-record"
+import { aspRecordDigestV2 } from "@pp/bridge-spec/aztec/asp-record"
 import { cosignExitDigestV2, l2ToL1MessageHash } from "@pp/bridge-spec/cosign"
 import { exitContentV1 } from "@pp/bridge-spec/encode"
 import { claimPort, releasePorts, rowsOwnedBy } from "@pp/run-isolation/ports"
@@ -74,7 +74,7 @@ import { anvilKey, type LocalChain, startLocalAnvil, startMiner } from "./local-
 import { type RpcProxy, startRpcProxy } from "./rpc-proxy"
 
 const FIXTURES = fileURLToPath(new URL("../../fixtures/", import.meta.url))
-const OWN = fileURLToPath(new URL("../../deployments/testnet-own.json", import.meta.url))
+const OWN = fileURLToPath(new URL("../../fixtures/testnet-own.template.json", import.meta.url))
 const RUN3_REPLY = JSON.parse(readFileSync(join(FIXTURES, "nitro-run3.rpc-result.json"), "utf8")) as { attestation: string }
 const RUN3 = attestedEnclave(RUN3_REPLY, new Uint8Array(Buffer.from(RUN3_REPLY.attestation, "base64")))
 const RUN3_T = BigInt(Math.floor(RUN3.attestation.timestampMs / 1000))
@@ -424,7 +424,7 @@ function boundDeployment(c: Ctx, s: Stack, b: BoundParts, name: string, v: Varia
 	const own = JSON.parse(readFileSync(OWN, "utf8"))
 	const { lifetimeCap: _cap, ...expected } = own.expected
 	const word = (n: number) => pad(numberToHex(n), { size: 32 })
-	const registryArgs = { admin: word(23), poster: word(24), birthIntake: word(27), aspSigner: b.listSigner, aspWindowSec: 900 }
+	const registryArgs = { admin: word(23), poster: word(24), aspSigner: b.listSigner, aspWindowSec: 900 }
 	const d = {
 		...own,
 		generation: BOUND_GENERATION,
@@ -612,12 +612,12 @@ async function listKeyCase(c: Ctx, d: Full): Promise<string[]> {
 	const head = await c.l1.getBlock()
 	const e = { number: head.number, hash: head.hash, timestamp: head.timestamp }
 	const outcome = await new RecordSigner(config, () => {}).observe(
-		{ aztecTime: head.timestamp, sequence: 1n, e, pool: POOL_LEAVES, poolRoot: buildLeanImt(POOL_LEAVES).root, birth: [3n] },
+		{ aztecTime: head.timestamp, sequence: 1n, e, pool: POOL_LEAVES, poolRoot: buildLeanImt(POOL_LEAVES).root },
 		0n,
 	)
 	if (!("signed" in outcome)) throw new Error(`the bot's signer skipped the record: ${outcome.skipped}`)
 	const { record, signedAt, signature } = outcome.signed.signed
-	const by = await recoverAddress({ hash: aspRecordDigestV1(config.binding, record, signedAt), signature })
+	const by = await recoverAddress({ hash: aspRecordDigestV2(config.binding, record, signedAt), signature })
 	const signer = d.bridge.registryArgs?.aspSigner as Address
 	if (!isAddressEqual(by, signer)) throw new Error(`the bot's record recovers to ${by}, not the registry's aspSigner ${signer}`)
 	const other = {

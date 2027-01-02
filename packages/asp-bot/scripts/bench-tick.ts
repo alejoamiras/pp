@@ -1,5 +1,5 @@
 // The pool half of a tick that posts: the pool root over a downloaded set, and the snapshot body, which rebuilds
-// both trees. Run: bun run bench:tick [--leaves=1000,262144] [--ticks=1]
+// the tree. Run: bun run bench:tick [--leaves=1000,262144] [--ticks=1]
 // Prints one JSON line per list length, the slowest of `ticks` runs, and exits 1 when one passes 120 s.
 import { aspLeaf, buildLeanImt } from "@pp/bridge-spec"
 import { MAX_LEAVES } from "@pp/label-paths"
@@ -16,7 +16,7 @@ function tick(leaves: bigint[]) {
 	const t0 = performance.now()
 	const poolRoot = buildLeanImt(leaves).root
 	const t1 = performance.now()
-	new SnapshotBook().prepare({ sequence: 1n, poolRoot, birthRoot: 0n, poolLeaves: leaves, birthLeaves: [] })
+	new SnapshotBook().prepare({ sequence: 1n, poolRoot, poolLeaves: leaves })
 	const t2 = performance.now()
 	return { rootMs: Math.round(t1 - t0), bodyMs: Math.round(t2 - t1), totalMs: Math.round(t2 - t0) }
 }

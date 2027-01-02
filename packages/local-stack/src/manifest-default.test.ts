@@ -23,14 +23,14 @@ const DEFAULT: ManifestInputs = {
 		hub: word(8),
 		token: word(9),
 		registry: word(10),
-		registryArgs: { admin: word(11), poster: word(12), birthIntake: word(13), ...LOCAL_ASP },
+		registryArgs: { admin: word(11), poster: word(12), ...LOCAL_ASP },
 		deployBlock: 30n,
 		decimals: 6,
 		nameWord: word(14),
 		symbolWord: word(15),
 		...localTeePin(addr(16)),
 	},
-	bot: { url: "http://127.0.0.1:19002", poster: word(12), birthIntake: word(13), aspRecordFile: ASP_RECORD_FILE },
+	bot: { url: "http://127.0.0.1:19002", poster: word(12), aspRecordFile: ASP_RECORD_FILE },
 }
 
 const FIXTURE = new URL("../test/fixtures/default-manifest.json", import.meta.url)

@@ -2,7 +2,7 @@
 // zero-amount case asks 0), so a hub that burned first would fail with the token's message instead.
 
 use crate::test::utils::{
-    BIRTH_ROOT, deposit, fund, Hub, label_balance, only_pool_label, PORTAL_A, post_pool_root, post_pool_root_at,
+    deposit, fund, Hub, label_balance, only_pool_label, PORTAL_A, post_pool_root, post_pool_root_at,
     post_pool_root_kept, register_a, setup_with_asp,
 };
 use crate::TokenBridgeHub;
@@ -119,7 +119,7 @@ unconstrained fn exit_private_failure_revoked_label() {
 unconstrained fn exit_private_kept_prior_at_any_age() {
     let (h, user, token, label) = holder();
     let pool = hash_2([hash_1([label]), hash_1([OTHER_LABEL])]);
-    post_pool_root_kept(h, 2, pool, 2, hash_2([hash_1([label]), BIRTH_ROOT]));
+    post_pool_root_kept(h, 2, pool, 2, hash_2([hash_1([label]), 0]));
     h.env.mine_block_at(h.env.last_block_timestamp() + 10 * 365 * 86_400);
     exit_private(h, user, token, PAYEE, 4, label);
     assert_eq(label_balance(h, token, user, label), 6);

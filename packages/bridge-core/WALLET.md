@@ -37,7 +37,7 @@ page lists where it departs from what a real wallet does.
 
 ## `sealSpendRequest(intent, tee)`
 
-5. Bound the intent's length (`MAX_INTENT_CHARS`, 83,898,368 characters: twice `MAX_ASP_RECORD_BYTES` plus 4 KiB,
+5. Bound the intent's length (`MAX_INTENT_CHARS`, 41,955,328 characters: twice `MAX_ASP_RECORD_BYTES` plus 4 KiB,
    since a screened intent carries the ASP record as a JSON string), then parse it yourself: a malformed intent is
    `INVALID_REQUEST`, not a transport error. Refuse an off-curve recipient, a payee with a bad checksum, and the portal
    as payee.

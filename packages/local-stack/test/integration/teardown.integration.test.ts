@@ -147,7 +147,7 @@ describe.skipIf(!process.env.PP_STACK_INTEGRATION)("a stack tears down exactly w
 		const snap = parseAspSnapshot(await (await fetch(new URL("/v1/snapshots/latest", bot.url))).json())
 		const record = await readRootRecord({ aztecNode: m.aztecNode, registry: bridge.registry as Hex })
 		expect(record.sequence).toBeGreaterThan(0n)
-		expect([snap.sequence, snap.poolRoot, snap.birthRoot]).toEqual([record.sequence, record.poolRoot, record.birthRoot])
+		expect([snap.sequence, snap.poolRoot]).toEqual([record.sequence, record.poolRoot])
 		const cliPid = Number(run.lines.find((l) => l.startsWith("[stack] run "))?.match(/pid (\d+)$/)?.[1])
 		expect(Number(readFileSync(join(path, "..", "pid"), "utf8"))).toBe(cliPid)
 		const t0 = Date.now()

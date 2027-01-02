@@ -69,12 +69,12 @@ describe("request schemas", () => {
 
 describe("the ASP part's schema", () => {
 	const p = 21888242871839275222246405745257275088548364400416034343698204186575808495617n
-	const record = { sequence: "7", poolRoot: "1", birthRoot: "0", l1Block: "100", rootTime: "1800000000", root: "2", priorRoot: "0" }
+	const record = { sequence: "7", poolRoot: "1", l1Block: "100", rootTime: "1800000000", root: "2", priorRoot: "0" }
 	const liveness = { record, signedAt: "1800000060", signature: `0x${"11".repeat(64)}1b` }
 
 	it("takes a signed record with each word in its range and a 65-byte signature", () => {
 		expect(AspLivenessSchema.parse(liveness)).toEqual({
-			record: { sequence: 7n, poolRoot: 1n, birthRoot: 0n, l1Block: 100n, rootTime: 1_800_000_000n, root: 2n, priorRoot: 0n },
+			record: { sequence: 7n, poolRoot: 1n, l1Block: 100n, rootTime: 1_800_000_000n, root: 2n, priorRoot: 0n },
 			signedAt: 1_800_000_060n,
 			signature: liveness.signature,
 		})
@@ -87,7 +87,6 @@ describe("the ASP part's schema", () => {
 			["rootTime", { ...liveness, record: { ...record, rootTime: (2n ** 64n).toString() } }],
 			["signedAt", { ...liveness, signedAt: (2n ** 64n).toString() }],
 			["poolRoot", { ...liveness, record: { ...record, poolRoot: p.toString() } }],
-			["birthRoot", { ...liveness, record: { ...record, birthRoot: p.toString() } }],
 			["root", { ...liveness, record: { ...record, root: p.toString() } }],
 			["priorRoot", { ...liveness, record: { ...record, priorRoot: p.toString() } }],
 			["signature", { ...liveness, signature: `0x${"11".repeat(64)}` }],

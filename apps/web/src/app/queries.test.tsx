@@ -33,36 +33,33 @@ afterEach(() => {
 	vi.restoreAllMocks()
 })
 
-test.each(["poolSize", "birthSize"] as const)(
-	"a record with the same roots and times but another %s is checked again, never shown the old list's state",
-	async (length) => {
-		const { source: base } = createFixtureSource(null)
-		const first = await base.allowList.current()
-		const check = vi.fn(
-			async (view: AllowListView): Promise<LabelCheck> =>
-				view.record[length] === first.record[length]
-					? { state: "ACTIVE", path: { index: 0, depth: 0, siblings: [] } }
-					: { state: "ABSENT" },
-		)
-		const source = { ...base, allowList: { ...base.allowList, check } }
-		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-		const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
-		const longer: AllowListView = { ...first, record: { ...first.record, [length]: first.record[length] + 1n } }
-		const { result, rerender } = renderHook(({ view }) => useLabelCheck(source, view, 5n), {
-			wrapper,
-			initialProps: { view: first },
-		})
-		await waitFor(() => expect(result.current.data?.state).toBe("ACTIVE"))
-		rerender({ view: longer })
-		await waitFor(() => expect(result.current.data?.state).toBe("ABSENT"))
-		expect(check).toHaveBeenCalledTimes(2)
-	},
-)
+test("a record with the same root and times but another pool length is checked again, never shown the old list's state", async () => {
+	const { source: base } = createFixtureSource(null)
+	const first = await base.allowList.current()
+	const check = vi.fn(
+		async (view: AllowListView): Promise<LabelCheck> =>
+			view.record.poolSize === first.record.poolSize
+				? { state: "ACTIVE", path: { index: 0, depth: 0, siblings: [] } }
+				: { state: "ABSENT" },
+	)
+	const source = { ...base, allowList: { ...base.allowList, check } }
+	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+	const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+	const longer: AllowListView = { ...first, record: { ...first.record, poolSize: first.record.poolSize + 1n } }
+	const { result, rerender } = renderHook(({ view }) => useLabelCheck(source, view, 5n), {
+		wrapper,
+		initialProps: { view: first },
+	})
+	await waitFor(() => expect(result.current.data?.state).toBe("ACTIVE"))
+	rerender({ view: longer })
+	await waitFor(() => expect(result.current.data?.state).toBe("ABSENT"))
+	expect(check).toHaveBeenCalledTimes(2)
+})
 
 describe("a new block or a re-post of the same lists", () => {
 	const ROOT_TIME = 10_000n
 	const at = (nowSec: bigint, poolRoot = 7n, rootTime = ROOT_TIME): AllowListView => ({
-		record: withRoot({ sequence: rootTime, poolRoot, birthRoot: 0n, l1Block: 1n, rootTime, poolSize: 1n, birthSize: 0n }),
+		record: withRoot({ sequence: rootTime, poolRoot, l1Block: 1n, rootTime, poolSize: 1n }),
 		nowSec,
 	})
 	const ACTIVE: LabelCheck = { state: "ACTIVE", path: { index: 0, depth: 0, siblings: [] } }
@@ -128,7 +125,7 @@ test("a registry never posted that is then reset at the same time is checked aga
 	const { source } = createFixtureSource(null)
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 	const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
-	const none = { root: 0n, priorRoot: 0n, poolRoot: 0n, birthRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n, birthSize: 0n }
+	const none = { root: 0n, priorRoot: 0n, poolRoot: 0n, l1Block: 0n, rootTime: 0n, poolSize: 0n }
 	const at = (sequence: bigint): AllowListView => ({ record: { ...none, sequence }, nowSec: 1_000n })
 	const { result, rerender } = renderHook(({ view }) => useLabelCheck(source, view, 5n), {
 		wrapper,

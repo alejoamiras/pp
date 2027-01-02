@@ -11,9 +11,9 @@ import { type JobReply, type JobRequest, type Lists, listsKey } from "./snapshot
 const LISTED = [11n, 22n, 33n, 44n]
 const poolLeaves = LISTED.map(aspLeaf)
 const poolRoot = buildLeanImt(poolLeaves).root
-const record: RootRecord = withRoot({ sequence: 7n, poolRoot, birthRoot: 0n, l1Block: 1n, rootTime: 1_000n, poolSize: 4n, birthSize: 0n })
+const record: RootRecord = withRoot({ sequence: 7n, poolRoot, l1Block: 1n, rootTime: 1_000n, poolSize: 4n })
 const KEY = listsKey(record)
-const text = (sequence = 7n) => serializeAspSnapshot({ sequence, poolRoot, birthRoot: 0n, poolLeaves, birthLeaves: [] })
+const text = (sequence = 7n) => serializeAspSnapshot({ sequence, poolRoot, poolLeaves })
 
 function rig() {
 	const replies: JobReply[] = []
@@ -35,27 +35,22 @@ const outcome = (replies: JobReply[]) => replies.at(-1)
 
 describe("the allow-list worker", () => {
 	test.each([
-		["declared roots", withRoot({ ...record, poolRoot: poolRoot + 1n })],
-		["declared birth root", { ...record, birthRoot: 1n }],
-		["pool list's length", { ...record, poolSize: 5n }],
-		["birth list's length", { ...record, birthSize: 1n }],
-	])("refuses a list whose %s are not the record's before hashing anything", (_, lists) => {
+		["declared root", withRoot({ ...record, poolRoot: poolRoot + 1n })],
+		["length", { ...record, poolSize: 5n }],
+	])("refuses a list whose %s is not the record's before hashing anything", (_, lists) => {
 		const w = rig()
 		expect(w.load(text(), lists)).toEqual([{ kind: "failed", failure: "MISMATCH" }])
 		expect(w.check(11n)).toEqual([{ kind: "failed", failure: "NOT_LOADED" }])
 	})
 
-	test.each([
-		["pool", { poolSize: 5n }],
-		["birth", { birthSize: 1n }],
-	])("answers no check for a record with the held roots but another %s length: that is another list", (_, length) => {
+	test("answers no check for a record with the held root but another length: that is another list", () => {
 		const w = rig()
 		expect(outcome(w.load())).toEqual({ kind: "loaded" })
-		expect(w.check(11n, { ...record, sequence: 8n, ...length })).toEqual([{ kind: "failed", failure: "NOT_LOADED" }])
+		expect(w.check(11n, { ...record, sequence: 8n, poolSize: 5n })).toEqual([{ kind: "failed", failure: "NOT_LOADED" }])
 		expect(outcome(w.check(11n))).toMatchObject({ kind: "checked", result: { state: "ACTIVE" } })
 	})
 
-	test("builds each list's tree once, when it loads, and answers every label from it, an absent one too", () => {
+	test("builds the list's tree once, when it loads, and answers every label from it, an absent one too", () => {
 		const w = rig()
 		const loaded = w.load()
 		expect([builds(loaded), outcome(loaded)]).toEqual([1, { kind: "loaded" }])
@@ -68,43 +63,24 @@ describe("the allow-list worker", () => {
 		if (found?.kind !== "checked" || found.result.state !== "ACTIVE") throw new Error(`not active: ${JSON.stringify(found, String)}`)
 		expect(leanImtRoot(aspLeaf(11n), found.result.path)).toBe(record.root)
 		expect(hashing(w.check(22n))).toEqual([])
-		// The same roots under a new sequence carry the same list: its kept tree answers.
+		// The same root under a new sequence carries the same list: its kept tree answers.
 		expect(w.load(text(8n))).toEqual([{ kind: "loaded" }])
 		const again = w.check(33n)
 		expect(hashing(again)).toEqual([])
 		expect(outcome(again)).toMatchObject({ kind: "checked", result: { state: "ACTIVE" } })
 	})
 
-	test.each(["pool", "birth"] as const)(
-		"refuses a snapshot whose %s list does not rebuild to its root when it loads, whichever list a label is in",
-		(bad) => {
-			const born = [55n, 66n].map(aspLeaf).sort((a, b) => (a < b ? -1 : 1))
-			const both = withRoot({ ...record, birthRoot: buildLeanImt(born).root, birthSize: 2n })
-			const forgedLeaves = (honest: bigint[], extra: bigint) => [...honest.slice(1), aspLeaf(extra)].sort((a, b) => (a < b ? -1 : 1))
-			// Written by hand: the codec refuses to serialize a list that does not rebuild to its root.
-			const body = JSON.stringify({
-				sequence: "7",
-				poolRoot: String(both.poolRoot),
-				birthRoot: String(both.birthRoot),
-				poolLeaves: (bad === "pool" ? forgedLeaves(poolLeaves, 77n) : poolLeaves).map(String),
-				birthLeaves: (bad === "birth" ? forgedLeaves(born, 88n) : born).map(String),
-			})
-			const replies: JobReply[] = []
-			const jobs = snapshotJobs((r) => replies.push(r))
-			const send = (req: JobRequest) => {
-				replies.length = 0
-				jobs.handle(req)
-				return outcome(replies)
-			}
-			const key = listsKey(both)
-			const loaded = send({ kind: "load", key, text: body, lists: both })
-			const checks = [22n, 66n, 99n].map((label) => send({ kind: "check", key, record: both, label }))
-			expect([loaded, ...checks]).toEqual([
-				{ kind: "failed", failure: "MISMATCH" },
-				...checks.map(() => ({ kind: "failed", failure: "NOT_LOADED" })),
-			])
-		},
-	)
+	test("refuses a snapshot of the record's length whose list does not rebuild to its root when it loads", () => {
+		const w = rig()
+		// Written by hand: the codec refuses to serialize a list that does not rebuild to its root.
+		const forged = JSON.stringify({
+			sequence: "7",
+			poolRoot: String(poolRoot),
+			poolLeaves: [...poolLeaves.slice(1), aspLeaf(77n)].map(String),
+		})
+		expect(outcome(w.load(forged))).toEqual({ kind: "failed", failure: "MISMATCH" })
+		for (const label of [22n, 77n, 99n]) expect(w.check(label)).toEqual([{ kind: "failed", failure: "NOT_LOADED" }])
+	})
 
 	test("a reload the record refuses drops the list held before it, so no check answers from that one", () => {
 		const w = rig()
@@ -130,7 +106,7 @@ describe("the allow-list worker", () => {
 			const r = withRoot({ ...record, poolRoot: buildLeanImt(leaves).root, poolSize: BigInt(leaves.length) })
 			return {
 				r,
-				body: serializeAspSnapshot({ sequence: 7n, poolRoot: r.poolRoot, birthRoot: 0n, poolLeaves: leaves, birthLeaves: [] }),
+				body: serializeAspSnapshot({ sequence: 7n, poolRoot: r.poolRoot, poolLeaves: leaves }),
 			}
 		}
 		const replies: JobReply[] = []
@@ -145,7 +121,7 @@ describe("the allow-list worker", () => {
 	test("reports a large tree's build once per percent at most, and throws a failure that is no list's", () => {
 		const leaves = Array.from({ length: 300 }, (_, i) => aspLeaf(BigInt(i + 1)))
 		const wide: RootRecord = withRoot({ ...record, poolRoot: buildLeanImt(leaves).root, poolSize: 300n })
-		const body = serializeAspSnapshot({ sequence: 7n, poolRoot: wide.poolRoot, birthRoot: 0n, poolLeaves: leaves, birthLeaves: [] })
+		const body = serializeAspSnapshot({ sequence: 7n, poolRoot: wide.poolRoot, poolLeaves: leaves })
 		const replies: JobReply[] = []
 		const jobs = snapshotJobs((r) => replies.push(r))
 		jobs.handle({ kind: "load", key: listsKey(wide), text: body, lists: wide })
@@ -157,13 +133,7 @@ describe("the allow-list worker", () => {
 
 	test("calls a list longer than any tree oversized, and one it cannot read a mismatch", () => {
 		const w = rig()
-		const long = JSON.stringify({
-			sequence: "7",
-			poolRoot: String(poolRoot),
-			birthRoot: "0",
-			poolLeaves: Array(MAX_LEAVES + 1).fill("1"),
-			birthLeaves: [],
-		})
+		const long = JSON.stringify({ sequence: "7", poolRoot: String(poolRoot), poolLeaves: Array(MAX_LEAVES + 1).fill("1") })
 		expect(w.load(long)).toEqual([{ kind: "failed", failure: "OVERSIZED" }])
 		for (const body of ["not json", "{}", text().replace(`"${poolLeaves[0]}"`, '"0x1"')])
 			expect(w.load(body)).toEqual([{ kind: "failed", failure: "MISMATCH" }])

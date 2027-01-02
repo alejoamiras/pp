@@ -2,8 +2,8 @@
 import type { LabelCheck, RootRecord } from "@pp/label-paths"
 import type { RecordCheck, RecordResult } from "../ports"
 
-/** What a record commits its two lists to: a root does not fix its list's length, so both lengths too. */
-export type Lists = Pick<RootRecord, "poolRoot" | "birthRoot" | "poolSize" | "birthSize">
+/** What a record commits its list to: a root does not fix its list's length, so the length too. */
+export type Lists = Pick<RootRecord, "poolRoot" | "poolSize">
 
 /** `key` names the lists the page fetched `text` for. */
 export type JobRequest =
@@ -21,4 +21,4 @@ export type JobReply =
 	| { kind: "recordChecked"; result: RecordResult }
 	| { kind: "failed"; failure: ListFailure }
 
-export const listsKey = (r: Lists): string => [r.poolRoot, r.birthRoot, r.poolSize, r.birthSize].map((v) => v.toString(16)).join(":")
+export const listsKey = (r: Lists): string => [r.poolRoot, r.poolSize].map((v) => v.toString(16)).join(":")

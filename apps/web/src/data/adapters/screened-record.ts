@@ -118,11 +118,11 @@ export function recordOutcome(r: RecordResult, trust: AspRecordTrust, atSec: big
 
 /**
  * A record observed at Ethereum block `signedL1Block` that leaves the label out, said with what the posted allow list
- * answers for the label and the block its record was observed at: on it, at that block or a later one, is a record
- * behind the post, since the bot can post a new birth label at the block of a record it signed before; on it at an
- * earlier block, or not on it, is a label left out, since a pool removal always moves to a later block (one block has
- * one pool root) and the bot signs it before the registry posts it; no answer (`null`, or a view the post has moved
- * past) says neither. `label` names it in the sentence.
+ * answers for the label and the block its record was observed at: on it at a later block is a record behind the post;
+ * on it at the same block, which has one pool root and so one list, the two lists disagree, and "try again" is the
+ * sentence that sends no listed user to leave; on it at an earlier block, or not on it, is a label left out, since a
+ * removal always moves to a later block and the bot signs it before the registry posts it; no answer (`null`, or a
+ * view the post has moved past) says neither. `label` names it in the sentence.
  */
 export function unlistedBy(signedL1Block: bigint, posted: { state: LabelState; l1Block: bigint } | null, label?: string): AspRecordRefused {
 	const facts = label === undefined ? undefined : { label }

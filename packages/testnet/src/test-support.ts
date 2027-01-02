@@ -1,11 +1,12 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { type Hex, toHex } from "viem"
 import { onTestFinished } from "vitest"
 import { treeHub, treeTokenClassId } from "./class-pins"
 import { forgeArtifact } from "./creation"
 import { keyFilePath } from "./keyfile"
+import { parseDeployment } from "./schema"
 import { RUNTIME_PINS, type RuntimePin } from "./tee-pins"
 
 /** A scratch home under `~/.cache/pp/`, removed when the test finishes; never the account's key file. */
@@ -27,6 +28,23 @@ export async function treeGeneration() {
 	} as const
 	return { bridge: { ...pins, hub: (await treeHub(pins)).address.toString() }, expected: { tokenClassId: await treeTokenClassId() } }
 }
+
+const DEPLOYMENTS = resolve(import.meta.dirname, "../deployments")
+const jsonIn = (dir: string) =>
+	readdirSync(dir)
+		.filter((f) => f.endsWith(".json"))
+		.sort()
+		.map((f) => [f, JSON.parse(readFileSync(join(dir, f), "utf8"))] as const)
+
+/**
+ * Every committed deployment file by name, sorted: one this tree made, parsed; one an earlier tree made, as
+ * `earlier/<name>`, decoded only, since this tree's schema refuses it and its raw fields still name contracts on chain.
+ */
+export const committedDeployments = () =>
+	new Map([
+		...jsonIn(DEPLOYMENTS).map(([f, d]) => [f, parseDeployment(d)] as const),
+		...jsonIn(join(DEPLOYMENTS, "earlier")).map(([f, d]) => [`earlier/${f}`, d] as const),
+	])
 
 /** Writes `lines` as `home`'s key file with the given modes and returns its path. */
 export function writeKeyFile(home: string, lines: readonly string[], modes = { dir: 0o700, file: 0o600 }): string {

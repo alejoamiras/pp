@@ -3,15 +3,10 @@ import { circomPoseidon2 } from "./hash"
 
 // Verification only: no tree builder, so a verifier that loads this file loads no tree library.
 
-/** The deepest path inside one subtree; each list holds at most `2^MAX_SUBTREE_DEPTH` leaves. */
+/** The deepest path inside the pool tree; the list holds at most `2^MAX_SUBTREE_DEPTH` leaves. */
 export const MAX_SUBTREE_DEPTH = 18
-/** The deepest path the circuit takes: a subtree path plus the level that joins the two subtrees. */
+/** The deepest path the circuit takes: a pool-tree path plus the registry's top level. */
 export const MAX_DEPTH = MAX_SUBTREE_DEPTH + 1
-
-/** The registry's root hashes the pool subtree on the left and the birth subtree on the right. */
-export const POOL_SIDE = 0
-export const BIRTH_SIDE = 1
-export type Side = typeof POOL_SIDE | typeof BIRTH_SIDE
 
 /**
  * A membership path in `@zk-kit/lean-imt`'s proof format, field names as Noir's `pp_hash::LabelPath`:
@@ -47,36 +42,32 @@ export function leanImtRoot(leaf: bigint, path: LabelPath): bigint {
 }
 
 /**
- * The registry's root over the pool's and the birth list's roots, as `post_root` stores it.
+ * The registry's root over the pool tree's root, as `post_root` stores it: `hash_2([pool, 0])`. The pool
+ * root is the left child and 0 the right, a node no label path can end at, so the root admits only labels
+ * in the pool tree.
  *
- * @throws SpecRangeError `FieldOutOfRange` for either root outside [0, p); `ZeroRoot` for `pool = 0`,
- *   which no posted record holds (`birth = 0` is an empty birth list)
+ * @throws SpecRangeError `FieldOutOfRange` for `pool` outside [0, p); `ZeroRoot` for `pool = 0`, which no
+ *   posted record holds
  */
-export function combineRoots(pool: bigint, birth: bigint): bigint {
+export function registryRoot(pool: bigint): bigint {
 	if (assertField(pool, "pool") === 0n) throw new SpecRangeError("ZeroRoot", "pool")
-	return circomPoseidon2(pool, assertField(birth, "birth"))
+	return circomPoseidon2(pool, 0n)
 }
 
 /**
- * `sub`, a path inside one subtree, extended by the level that joins the two: the sibling is the
- * other subtree's root and the direction bit is `side`, so the result proves membership in
- * `combineRoots(pool, birth)`.
+ * `sub`, a path inside the pool tree, extended by the registry's top level: the node is the left child
+ * and its sibling 0, so the result proves membership in `registryRoot(pool)`.
  *
- * @throws SpecRangeError `SideOutOfRange` for a side that is neither; `DepthOutOfRange` for a `sub`
- *   deeper than `MAX_SUBTREE_DEPTH`, and `leanImtRoot`'s other path rejections for a malformed one;
- *   `FieldOutOfRange` for `other` outside [0, p); `ZeroRoot` for a birth-side label whose `other`, the
- *   pool root, is 0
+ * @throws SpecRangeError `DepthOutOfRange` for a `sub` deeper than `MAX_SUBTREE_DEPTH`, and `leanImtRoot`'s
+ *   other path rejections for a malformed one
  */
-export function combinedPath(sub: LabelPath, side: Side, other: bigint): LabelPath {
-	if (side !== POOL_SIDE && side !== BIRTH_SIDE) throw new SpecRangeError("SideOutOfRange", "side", String(side))
+export function registryPath(sub: LabelPath): LabelPath {
 	if (!Number.isInteger(sub.depth) || sub.depth < 0 || sub.depth > MAX_SUBTREE_DEPTH) {
 		throw new SpecRangeError("DepthOutOfRange", "depth", String(sub.depth))
 	}
 	checkPath(sub)
-	if (assertField(other, "other") === 0n && side === BIRTH_SIDE) throw new SpecRangeError("ZeroRoot", "other")
-	const siblings = [...sub.siblings]
-	siblings[sub.depth] = other
-	return { index: sub.index + side * 2 ** sub.depth, depth: sub.depth + 1, siblings }
+	// `checkPath` holds every sibling past `depth` at 0, so the top sibling is already the registry's.
+	return { index: sub.index, depth: sub.depth + 1, siblings: [...sub.siblings] }
 }
 
 /** `leaf` is in the tree with `root`; an empty tree's root (0) admits nothing. */

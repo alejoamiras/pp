@@ -19,7 +19,7 @@ import { deployTeeRegistry } from "./deploy-tee-registry-run"
 import { teeRegister } from "./tee-register-run"
 
 const read = (rel: string) => JSON.parse(readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8"))
-const OWN = read("../../deployments/testnet-own.json")
+const OWN = read("../../fixtures/testnet-own.template.json")
 const RUN3 = read("../../fixtures/nitro-run3.rpc-result.json") as { attestation: string }
 // The TEST-ONLY image `contracts/bridge/evm/test/fixtures` was recorded from: well-formed, and never pinnable on Sepolia.
 const TEST_ONLY = TEST_ONLY_PCR0S[1] as Hex

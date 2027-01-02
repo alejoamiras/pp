@@ -41,7 +41,14 @@ export interface Ports {
 	log(event: string, fields?: Record<string, unknown>): void
 }
 
-type Halt = "not_poster" | "no_l1_block" | "empty_set" | "asp_root_mismatch" | "size_mismatch" | "matched_block_unconfirmed"
+type Halt =
+	| "not_poster"
+	| "no_l1_block"
+	| "empty_set"
+	| "zero_asp_root"
+	| "asp_root_mismatch"
+	| "size_mismatch"
+	| "matched_block_unconfirmed"
 /**
  * A landed post carries the record read after it, `null` when that read failed or found another sequence: `post_root`
  * derives the prior root, so the arguments alone do not give the record. `asp_deferred`: the ASP API is needed but its
@@ -56,23 +63,15 @@ export type TickResult =
 export type Step = "tip" | "record" | "poster" | "l1Ceiling" | "l1Block" | "aspRootAt" | "aspApi" | "sign" | "post"
 
 type Pool = { root: bigint; leaves: bigint[] }
-/** The leaves behind a pair of roots: the pool list in the ASP's order, the birth list sorted. */
-type Lists = { pool: readonly bigint[]; birth: readonly bigint[] }
-/** A pair of roots and the lists behind them. */
-type Known = { poolRoot: bigint; birthRoot: bigint; lists: Lists }
+/** A pool root and the list behind it, in the ASP's order. */
+type Known = { root: bigint; leaves: readonly bigint[] }
 type PendingSend = Known & { sequence: bigint; readTime: bigint }
-type Shape = Pick<RootRecord, "poolRoot" | "birthRoot" | "poolSize" | "birthSize">
+type Shape = Pick<RootRecord, "poolRoot" | "poolSize">
 
-const shape = (k: Known): Shape => ({
-	poolRoot: k.poolRoot,
-	birthRoot: k.birthRoot,
-	poolSize: BigInt(k.lists.pool.length),
-	birthSize: BigInt(k.lists.birth.length),
-})
+const shape = (k: Known): Shape => ({ poolRoot: k.root, poolSize: BigInt(k.leaves.length) })
 
-/** Whether `k`'s lists are the ones `r` names: by roots and lengths, since a LeanIMT root also names a collapsed list. */
-const sameShape = (a: Shape, b: Shape): boolean =>
-	a.poolRoot === b.poolRoot && a.birthRoot === b.birthRoot && a.poolSize === b.poolSize && a.birthSize === b.birthSize
+/** Whether `a` and `b` name one list: by root and length, as a LeanIMT root also names a collapsed one. */
+const sameShape = (a: Shape, b: Shape): boolean => a.poolRoot === b.poolRoot && a.poolSize === b.poolSize
 
 const isOf = (k: Known, r: Shape): boolean => sameShape(shape(k), r)
 
@@ -89,6 +88,11 @@ const drops = (before: readonly bigint[], after: readonly bigint[]): boolean => 
 	return before.some((leaf) => !kept.has(leaf))
 }
 
+const ZERO_ASP_ROOT = {
+	why: "Ethereum's ASP registry stores no zero root, so the configured ASP registry or the Ethereum endpoint is not the pool's",
+	next: "nothing is matched, signed or posted over it, and the bot reads the root again each tick; check the configured ASP registry address and the Ethereum endpoint",
+}
+
 const ROOT_MISMATCH = {
 	why: "the ASP's leaves do not hash to the selected Ethereum block's root; around an update either side can lead",
 	next: "nothing is posted and /latest keeps a snapshot this process holds; the bot asks the API's root again on a later tick, no sooner than its request floor, and downloads the leaves when that root is not the one of the set it holds (or once, when Ethereum's root moved within the floor of a matched tick's ask); if this persists, compare the API's leaves with the registry's root",
@@ -99,11 +103,11 @@ const SIZE_MISMATCH = {
 	next: "the bot downloads the feed again on a later tick, no sooner than its request floor, and the halt clears once the lengths agree; otherwise compare both lists with the ASP's published list: if the feed is wrong, fix it; if the posted length is wrong, fix the feed first, then the admin calls set_poster, which clears the record, and the bot posts again",
 }
 
-type Sized = { list: "pool" | "birth"; root: bigint; posted: bigint; postedSize: bigint; size: number }
-
-/** A list that builds to the record's root at another length than the record's. */
-function sizeMismatch({ list, root, posted, postedSize, size }: Sized): Record<string, unknown> | null {
-	return posted !== 0n && posted === root && postedSize !== BigInt(size) ? { list, root, postedSize, size, ...SIZE_MISMATCH } : null
+/** A pool list that builds to the record's root at another length than the record's. */
+function sizeMismatch(record: RootRecord, pool: Pool): Record<string, unknown> | null {
+	const size = pool.leaves.length
+	if (record.poolRoot !== pool.root || record.poolSize === BigInt(size)) return null
+	return { root: pool.root, postedSize: record.poolSize, size, ...SIZE_MISMATCH }
 }
 
 /** The poster's state lives in memory only: a restart rebuilds it from the chain and the ASP. */
@@ -113,7 +117,7 @@ export class Poster {
 	/** The set the API served at the last download, matched or not; kept while the API's root stays its root. */
 	private held: Pool | null = null
 	private lastChangeReadTime: bigint | null = null
-	/** The record whose lists this process last knew, from its own post or the lists in hand, and those lists. */
+	/** The record whose list this process last knew, from its own post or the list in hand, and that list. */
 	private posted: Known | null = null
 	/** List-changing posts sent but not known to have landed, with their read times; see `notePending` for the bound. */
 	private pending: PendingSend[] = []
@@ -205,7 +209,7 @@ export class Poster {
 		this.ctx.step = "record"
 		const record = await p.record(tip.hash)
 		this.noteReset(record)
-		// Before any other read can fail: after `set_poster` clears the roots, `/latest` must stop serving.
+		// Before any other read can fail: after `set_poster` clears the record, `/latest` must stop serving.
 		this.book.setCurrent(record)
 		this.book.prune(record)
 		this.ctx.step = "poster"
@@ -215,9 +219,9 @@ export class Poster {
 		if (notPoster && !this.opts.signer) return this.halt("not_poster", notPoster)
 		// A send whose acknowledgement was lost can land without its body; after a restart, until this tick holds it.
 		if (record.poolRoot !== 0n && !this.book.servesLatest(record.sequence)) {
-			this.log("record_unheld", { sequence: record.sequence, poolRoot: record.poolRoot, birthRoot: record.birthRoot })
+			this.log("record_unheld", { sequence: record.sequence, poolRoot: record.poolRoot })
 		}
-		// Before `listAt`, whose fallback reads the record's lists, which a landed send may name.
+		// Before `listAt`, whose fallback reads the record's list, which a landed send may name.
 		this.noteLanded(record)
 		this.ctx.step = "l1Ceiling"
 		const l1Ceiling = await p.l1PublishBlock(tip)
@@ -233,6 +237,8 @@ export class Poster {
 		this.ctx.step = "aspRootAt"
 		const root = await p.aspRootAt(selected)
 		if (root === null) return this.halt("empty_set", { l1Block: selected.number })
+		// Before any list is matched, held or signed over it: a cleared record's zero root would match an empty list.
+		if (root === 0n) return this.halt("zero_asp_root", { l1Block: selected.number, ...ZERO_ASP_ROOT })
 		const matched = this.pool?.root === root
 		this.ctx.step = "aspApi"
 		const at = this.listAt(await this.poolFor(root, tip.time), selected, record)
@@ -275,10 +281,7 @@ export class Poster {
 		this.resetAt = resetAt
 	}
 
-	/**
-	 * Signs, then decides and, when it says so, posts `at.pool` at `at.e`. Every post names the empty birth list, which
-	 * retires a birth root another poster left.
-	 */
+	/** Signs, then decides and, when it says so, posts `at.pool` at `at.e`. */
 	private async decideOn(
 		tip: AztecTip,
 		record: RootRecord,
@@ -289,19 +292,13 @@ export class Poster {
 	): Promise<TickResult> {
 		const { pool, e } = at
 		// The feed must not replace a length the record already holds for its root, for the signer either.
-		const poolSize = { root: pool.root, posted: record.poolRoot, postedSize: record.poolSize, size: pool.leaves.length }
-		const poolMismatch = sizeMismatch({ list: "pool", ...poolSize })
-		if (poolMismatch) return this.mismatched(poolMismatch)
+		const mismatch = sizeMismatch(record, pool)
+		if (mismatch) return this.mismatched(mismatch)
 		await this.sign(tip, record, at)
 		if (notPoster) return this.halt("not_poster", notPoster)
-		const birthLeaves: bigint[] = []
-		const birthRoot = 0n
-		const birthSize = { root: birthRoot, posted: record.birthRoot, postedSize: record.birthSize, size: birthLeaves.length }
-		const birthMismatch = sizeMismatch({ list: "birth", ...birthSize })
-		if (birthMismatch) return this.mismatched(birthMismatch)
-		this.holdCurrent(record, pool, birthLeaves, birthRoot)
-		// Lists the record already holds end a hold, as when a post that timed out lands later.
-		if (pool.root === record.poolRoot && birthRoot === record.birthRoot) this.holding = false
+		this.holdCurrent(record, pool)
+		// A list the record already holds ends a hold, as when a post that timed out lands later.
+		if (pool.root === record.poolRoot) this.holding = false
 
 		const d = decide({
 			record,
@@ -309,13 +306,11 @@ export class Poster {
 			e,
 			l1Ceiling,
 			poolRoot: pool.root,
-			birthRoot,
 			poolSize: BigInt(pool.leaves.length),
-			birthSize: BigInt(birthLeaves.length),
 			lastChangeReadTime: this.lastChangeReadTime,
 			listCadenceSec: this.cadence(),
-			removes: this.removes(record, pool, birthLeaves, birthRoot),
-			keepPrior: this.keepPrior(record, pool, birthLeaves),
+			removes: this.removes(record, pool),
+			keepPrior: this.keepPrior(record, pool),
 			postNow,
 			inclusionMarginSec: this.opts.inclusionMarginSec,
 			tickElapsedSec: this.elapsedSec(),
@@ -325,7 +320,7 @@ export class Poster {
 		this.ctx.step = "aspRootAt"
 		if (at.earlier && !(await this.stillMatched(at))) return { post: false, reason: "matched_block_unconfirmed" }
 		this.ctx.step = "post"
-		return this.send(d, record, { pool, birthLeaves }, tip.time)
+		return this.send(d, record, pool, tip.time)
 	}
 
 	/**
@@ -368,27 +363,21 @@ export class Poster {
 
 	/**
 	 * Sends `d`'s post and, once it lands, moves the clocks it starts and reads the record it made. The body is built
-	 * first, since that rebuilds both trees, then the lag is checked again with the time spent: a skip changes nothing.
+	 * first, since that rebuilds the tree, then the lag is checked again with the time spent: a skip changes nothing.
 	 */
-	private async send(
-		d: Decision & { post: true },
-		record: RootRecord,
-		lists: { pool: Pool; birthLeaves: bigint[] },
-		readTime: bigint,
-	): Promise<TickResult> {
+	private async send(d: Decision & { post: true }, record: RootRecord, pool: Pool, readTime: bigint): Promise<TickResult> {
 		const { args } = d
-		const body = { sequence: args.sequence, poolRoot: args.poolRoot, birthRoot: args.birthRoot, poolLeaves: lists.pool.leaves }
-		const prepared = this.book.prepare({ ...body, birthLeaves: lists.birthLeaves })
+		const prepared = this.book.prepare({ sequence: args.sequence, poolRoot: args.poolRoot, poolLeaves: pool.leaves })
 		if (lagged(readTime, this.elapsedSec(), this.opts.inclusionMarginSec, args.rootTime)) {
 			this.log("lag", { sequence: record.sequence, l1Block: args.l1Block, atSend: true })
 			return { post: false, reason: "lag" }
 		}
-		const changes = args.poolRoot !== record.poolRoot || args.birthRoot !== record.birthRoot
-		const sent = { poolRoot: args.poolRoot, birthRoot: args.birthRoot, lists: { pool: lists.pool.leaves, birth: lists.birthLeaves } }
+		const changes = args.poolRoot !== record.poolRoot
+		const sent: Known = { root: args.poolRoot, leaves: pool.leaves }
 		if (changes) this.notePending({ sequence: args.sequence, ...sent, readTime })
 		// Held once the node acknowledges the transaction: the record names the sequence once the post is proposed,
 		// before `post` resolves at the checkpoint. A send that fails before then holds nothing, so one whose
-		// acknowledgement was lost can land without a body here; `holdCurrent` holds it again while the lists match.
+		// acknowledgement was lost can land without a body here; `holdCurrent` holds it again while the list matches.
 		const { inclusionTime } = await this.ports.post(args, () => this.install(prepared))
 		this.book.setCurrent(args)
 		this.posted = sent
@@ -404,7 +393,7 @@ export class Poster {
 		return { post: true, args, landed }
 	}
 
-	/** The record at the checkpointed tip when it is this send's, at its sequence with its roots and lengths; `null` otherwise or when a read fails. */
+	/** The record at the checkpointed tip when it is this send's, at its sequence with its root and length; `null` otherwise or when a read fails. */
 	private async landed(args: PostArgs): Promise<RootRecord | null> {
 		try {
 			const r = await this.ports.record((await this.ports.tip()).hash)
@@ -419,15 +408,15 @@ export class Poster {
 		const dropped = this.book.install(p)
 		if (!dropped) return
 		try {
-			this.log("body_dropped", { sequence: p.sequence, poolRoot: dropped.poolRoot, birthRoot: dropped.birthRoot })
+			this.log("body_dropped", { sequence: p.sequence, poolRoot: dropped.poolRoot })
 		} catch {
 			// Runs between the broadcast and the wait: a logger that cannot write loses the line, never the wait.
 		}
 	}
 
 	/**
-	 * A change post whose send failed may still have landed: a record at its sequence with its roots says so, and it
-	 * starts the cadence. So may one dropped at the bound, whose roots are gone: a record at its sequence with roots no
+	 * A change post whose send failed may still have landed: a record at its sequence with its root says so, and it
+	 * starts the cadence. So may one dropped at the bound, whose root is gone: a record at its sequence with a root no
 	 * held send has, and not a reset, starts the cadence from the latest read dropped there. A pending post at or below
 	 * the record's sequence can no longer land.
 	 */
@@ -449,8 +438,8 @@ export class Poster {
 	}
 
 	/**
-	 * Notes a list-changing send once per pair of lists at its sequence, with the latest read of the pair, since any of
-	 * its sends may be the one that lands. Past {@link MAX_HELD_PER_SEQUENCE} pairs at one sequence, or
+	 * Notes a list-changing send once per list at its sequence, with the latest read of the list, since any of its
+	 * sends may be the one that lands. Past {@link MAX_HELD_PER_SEQUENCE} lists at one sequence, or
 	 * {@link MAX_PENDING_SENDS} in all, the oldest is dropped into `evicted`, which leaves the cadence alone until a
 	 * record at its sequence shows it may have landed.
 	 */
@@ -484,42 +473,36 @@ export class Poster {
 	}
 
 	/**
-	 * Whether posting these lists over `record` drops a leaf from a list it holds, which a cadence must not hold back.
-	 * Known limit: a record whose lists this process does not know, as a send dropped at its bound that landed or an
-	 * older record an Aztec rewind brought back, reads as no removal, so a change over it keeps the cadence's rules.
+	 * Whether posting `pool` over `record` drops a leaf from the list it holds, which a cadence must not hold back. An
+	 * equal-length list that swaps a leaf drops one. Known limit: a record whose list this process does not know, as a
+	 * send dropped at its bound that landed or an older record an Aztec rewind brought back, reads as no removal, so a
+	 * change over it keeps the cadence's rules.
 	 */
-	private removes(record: RootRecord, pool: Pool, birthLeaves: bigint[], birthRoot: bigint): boolean {
-		const k = this.known(record)
-		if (this.cadence() === 0n || !k) return false
-		return this.poolDrops(record, pool) || (birthRoot !== record.birthRoot && drops(k.lists.birth, birthLeaves))
+	private removes(record: RootRecord, pool: Pool): boolean {
+		return this.cadence() !== 0n && this.poolDrops(record, pool)
 	}
 
 	/**
-	 * `post_root`'s `keep_prior`: the record's root when this process knows the record's lists and neither list to post
-	 * drops a leaf of them, else 0, which retires the record's root. Unknown lists retire, so a change this process
-	 * cannot judge never keeps a dropped label spendable; naming the record judged makes `post_root` retire a record
-	 * swapped in meanwhile.
+	 * `post_root`'s `keep_prior`: the record's root when this process knows the record's list and the list to post
+	 * drops no leaf of it, else 0, which retires the record's root. `post_root` keeps on length alone, so this is what
+	 * retires an equal-length list that swaps a leaf. An unknown list retires, so a change this process cannot judge
+	 * never keeps a dropped label spendable; naming the record judged makes `post_root` retire a record swapped in
+	 * meanwhile.
 	 */
-	private keepPrior(record: RootRecord, pool: Pool, birthLeaves: readonly bigint[]): bigint {
+	private keepPrior(record: RootRecord, pool: Pool): bigint {
 		const k = this.known(record)
-		return k && !drops(k.lists.pool, pool.leaves) && !drops(k.lists.birth, birthLeaves) ? record.root : 0n
+		return k && !drops(k.leaves, pool.leaves) ? record.root : 0n
 	}
 
 	/**
 	 * Signs the tick's observation when the signer finds it due. Only a set matched at the selected block itself is an
-	 * observation: a set held from an earlier tick is not, and a stopping bot signs nothing. The birth list is the
-	 * registry's at the tip; with no list for the registry's birth root in hand, it signs nothing.
+	 * observation: a set held from an earlier tick is not, and a stopping bot signs nothing.
 	 */
 	private async sign(tip: AztecTip, record: RootRecord, at: ListAt): Promise<void> {
 		const signer = this.opts.signer
 		if (!signer || at.earlier || this.stopping()) return
 		this.ctx.step = "sign"
-		const birth = this.registryBirths(record)
-		if (!birth) {
-			this.log("record_unsigned", { reason: "births_unheld", birthRoot: record.birthRoot, l1Block: at.e.number })
-			return
-		}
-		const o = { aztecTime: tip.time, sequence: record.sequence, e: at.e, pool: at.pool.leaves, poolRoot: at.pool.root, birth }
+		const o = { aztecTime: tip.time, sequence: record.sequence, e: at.e, pool: at.pool.leaves, poolRoot: at.pool.root }
 		const out = await signer.observe(o, this.elapsedSec())
 		if ("signed" in out) {
 			const r = out.signed.signed.record
@@ -527,15 +510,10 @@ export class Poster {
 		} else if (out.skipped !== "not_due") this.log("record_unsigned", { reason: out.skipped, l1Block: at.e.number })
 	}
 
-	/** The birth list `record` names when this process holds it: the empty one, under a zero root; else `null`. */
-	private registryBirths(record: RootRecord): readonly bigint[] | null {
-		return record.birthRoot === 0n ? [] : null
-	}
-
 	/** Whether `pool` drops a leaf from the pool list `record` holds, when this process knows that list. */
 	private poolDrops(record: RootRecord, pool: Pool): boolean {
 		const k = this.known(record)
-		return k !== null && pool.root !== record.poolRoot && drops(k.lists.pool, pool.leaves)
+		return k !== null && pool.root !== record.poolRoot && drops(k.leaves, pool.leaves)
 	}
 
 	private known(record: RootRecord): Known | null {
@@ -655,18 +633,12 @@ export class Poster {
 		this.holding = false
 	}
 
-	/** Serves the current record when its roots and lengths are the lists this process holds, as after a restart. */
-	private holdCurrent(record: RootRecord, pool: Pool, birthLeaves: bigint[], birthRoot: bigint): void {
-		const ours =
-			record.poolRoot === pool.root &&
-			record.birthRoot === birthRoot &&
-			record.poolSize === BigInt(pool.leaves.length) &&
-			record.birthSize === BigInt(birthLeaves.length)
-		if (ours) this.posted = { poolRoot: pool.root, birthRoot, lists: { pool: pool.leaves, birth: birthLeaves } }
-		if (record.sequence > 0n && ours && !this.book.has(record.sequence)) {
-			const s = { sequence: record.sequence, poolRoot: pool.root, birthRoot, poolLeaves: pool.leaves, birthLeaves }
-			this.book.hold(s)
-		}
+	/** Serves the current record when its root and length are the list this process holds, as after a restart. */
+	private holdCurrent(record: RootRecord, pool: Pool): void {
+		const ours = isOf(pool, record)
+		if (ours) this.posted = { root: pool.root, leaves: pool.leaves }
+		if (record.sequence > 0n && ours && !this.book.has(record.sequence))
+			this.book.hold({ sequence: record.sequence, poolRoot: pool.root, poolLeaves: pool.leaves })
 		this.book.setCurrent(record)
 	}
 

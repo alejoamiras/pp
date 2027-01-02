@@ -5,15 +5,15 @@
  * ragequit never reaches this module: it is called on screened paths only.
  */
 import {
-	type AspRecordBindingV1,
-	type AspRecordV1,
-	aspRecordDigestV1,
+	type AspRecordBindingV2,
+	type AspRecordV2,
+	aspRecordDigestV2,
 	MAX_OBSERVATION_LAG,
-	type SignedAspRecordV1,
+	type SignedAspRecordV2,
 } from "@pp/bridge-spec/aztec/asp-record"
 import { Fr } from "@aztec-labs/aztec.js/fields"
 import { aspLeaf } from "@pp/bridge-spec/hash"
-import { assertLeanImtMemberOf, combineRoots, type LabelPath } from "@pp/bridge-spec/lean-imt-path"
+import { assertLeanImtMemberOf, type LabelPath, registryRoot } from "@pp/bridge-spec/lean-imt-path"
 import { type Constrained, markConstrained } from "./constrained"
 import type { AspMembership } from "./policy-signer"
 import { type ValidityRefusal, ValidityRefusedError } from "./refusals"
@@ -27,7 +27,7 @@ const U32_LIMIT = 1n << 32n
  * What the check trusts, each a value the caller has constrained: the ASP key's L1 address and the window, from the
  * registry's preimage; the chain and rollup version from `core`, and the registry's address; the anchor's time.
  */
-export type AspTrust = { signer: Hex; windowSec: bigint; binding: AspRecordBindingV1; anchorTime: bigint }
+export type AspTrust = { signer: Hex; windowSec: bigint; binding: AspRecordBindingV2; anchorTime: bigint }
 
 /** The live root every member proved against, and the labels they proved. */
 export type AspLive = { root: bigint; labels: ReadonlySet<bigint> }
@@ -36,11 +36,11 @@ const refuse = (code: ValidityRefusal): never => {
 	throw new ValidityRefusedError(code)
 }
 
-/** The record's digest, once `root` is the lists' root and every word is in range: anything else is no posted record. */
-function digestOf(binding: AspRecordBindingV1, liveness: SignedAspRecordV1): Hex {
-	const r: AspRecordV1 = liveness.record
+/** The record's digest, once `root` is `registryRoot(poolRoot)` and every word is in range: else no posted record. */
+function digestOf(binding: AspRecordBindingV2, liveness: SignedAspRecordV2): Hex {
+	const r: AspRecordV2 = liveness.record
 	try {
-		if (r.root === combineRoots(r.poolRoot, r.birthRoot)) return aspRecordDigestV1(binding, r, liveness.signedAt)
+		if (r.root === registryRoot(r.poolRoot)) return aspRecordDigestV2(binding, r, liveness.signedAt)
 	} catch {
 		// A word out of its range.
 	}
@@ -72,7 +72,7 @@ function provenRoot(m: AspMembership, root: bigint, prior: bigint): bigint {
  * refuses.
  * @throws ValidityRefusedError with the code of the first check that fails, in `VALIDITY_REFUSALS`' ASP order
  */
-export function checkAspRecord(liveness: SignedAspRecordV1, t: { readonly [K in keyof AspTrust]: Constrained<AspTrust[K]> }): void {
+export function checkAspRecord(liveness: SignedAspRecordV2, t: { readonly [K in keyof AspTrust]: Constrained<AspTrust[K]> }): void {
 	if (t.windowSec < 1n || t.windowSec >= U32_LIMIT) refuse("S1_ASP_WINDOW")
 	const { record, signedAt, signature } = liveness
 	const digest = digestOf(t.binding, liveness)
@@ -86,7 +86,7 @@ export function checkAspRecord(liveness: SignedAspRecordV1, t: { readonly [K in 
  * @throws ValidityRefusedError with the code of the first check that fails, in `VALIDITY_REFUSALS`' ASP order
  */
 export function checkAspLiveness(
-	asp: { liveness: SignedAspRecordV1; members: AspMembership[] } | undefined,
+	asp: { liveness: SignedAspRecordV2; members: AspMembership[] } | undefined,
 	t: { readonly [K in keyof AspTrust]: Constrained<AspTrust[K]> },
 ): Constrained<AspLive> {
 	if (!asp) return refuse("S1_ASP_MISSING")

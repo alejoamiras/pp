@@ -80,7 +80,7 @@ await main(async () => {
 		pool: { poolVault: d.pool.poolVault, asset: d.pool.asset },
 		deployerKey,
 		guardian: d.expected.guardian,
-		registry: { poster: d.expected.botPoster, birthIntake: d.expected.birthIntake, ...asp },
+		registry: { poster: d.expected.botPoster, ...asp },
 		teeRegistry: tee.registry,
 		teeKey: tee.keyRequired ? "required" : "optional",
 		// Every exit needs the bound registry's co-signature, and its enclave signs only for a hub that holds that registry

@@ -1,24 +1,24 @@
 import { createServer, type Server } from "node:http"
 import type { AddressInfo } from "node:net"
 import { serializeSignedAspLists } from "@pp/bridge-core/asp-record"
-import { type AspSnapshot, combineRoots, type RootRecord, serializeAspSnapshot } from "@pp/label-paths"
+import { type AspSnapshot, type RootRecord, registryRoot, serializeAspSnapshot } from "@pp/label-paths"
 import type { SignedRecord } from "./record-signer"
 
-type Lists = { poolRoot: bigint; birthRoot: bigint; poolSize: bigint; birthSize: bigint }
-type Held = Lists & { body: string }
+/** A pool list by its root and length, since a LeanIMT root also names a collapsed list. */
+type List = Pick<RootRecord, "poolRoot" | "poolSize">
+type Held = List & { body: string }
 
 const descending = (a: bigint, b: bigint) => (a > b ? -1 : a < b ? 1 : 0)
 
-const sameLists = (a: Lists, b: Lists) =>
-	a.poolRoot === b.poolRoot && a.birthRoot === b.birthRoot && a.poolSize === b.poolSize && a.birthSize === b.birthSize
+const sameList = (a: List, b: List) => a.poolRoot === b.poolRoot && a.poolSize === b.poolSize
 
 /** A serialized snapshot not yet served: `install` puts it in the book. */
 export type Prepared = { sequence: bigint; held: Held }
 
 /**
- * Bodies held at one sequence, each a full pair of lists. More than one is a send whose wait timed out and that may
- * still land, beside a later post at that sequence with other lists, so a fifth comes only after four sends in a row
- * there timed out while the lists kept moving. It drops the oldest.
+ * Bodies held at one sequence, each a whole list. More than one is a send whose wait timed out and that may still
+ * land, beside a later post at that sequence with another list, so a fifth comes only after four sends in a row there
+ * timed out while the list kept moving. It drops the oldest.
  */
 export const MAX_HELD_PER_SEQUENCE = 4
 
@@ -28,25 +28,24 @@ export class SnapshotBook {
 	private readonly held = new Map<bigint, Held[]>()
 	private current: bigint | null = null
 
-	/** Holds `s` as `install` does. Throws if the snapshot's roots do not rebuild. */
+	/** Holds `s` as `install` does. Throws if the snapshot's root does not rebuild. */
 	hold(s: AspSnapshot): void {
 		this.install(this.prepare(s))
 	}
 
-	/** Serializes `s`, which rebuilds both trees, and changes nothing the book serves. Throws as `hold` does. */
+	/** Serializes `s`, which rebuilds its tree, and changes nothing the book serves. Throws as `hold` does. */
 	prepare(s: AspSnapshot): Prepared {
 		const body = serializeAspSnapshot(s)
-		const [poolSize, birthSize] = [BigInt(s.poolLeaves.length), BigInt(s.birthLeaves.length)]
-		return { sequence: s.sequence, held: { poolRoot: s.poolRoot, birthRoot: s.birthRoot, poolSize, birthSize, body } }
+		return { sequence: s.sequence, held: { poolRoot: s.poolRoot, poolSize: BigInt(s.poolLeaves.length), body } }
 	}
 
 	/**
-	 * Holds a prepared body beside the others at its sequence, replacing one with the same lists, whose body is
-	 * the same. Past {@link MAX_HELD_PER_SEQUENCE} the oldest is dropped and its lists returned: a record that
+	 * Holds a prepared body beside the others at its sequence, replacing one with the same list, whose body is
+	 * the same. Past {@link MAX_HELD_PER_SEQUENCE} the oldest is dropped and its list returned: a record that
 	 * lands on that send then has no body here until the next post.
 	 */
-	install(p: Prepared): Lists | undefined {
-		const held = (this.held.get(p.sequence) ?? []).filter((h) => !sameLists(h, p.held))
+	install(p: Prepared): List | undefined {
+		const held = (this.held.get(p.sequence) ?? []).filter((h) => !sameList(h, p.held))
 		held.push(p.held)
 		this.held.set(p.sequence, held)
 		return held.length > MAX_HELD_PER_SEQUENCE ? held.shift() : undefined
@@ -54,9 +53,9 @@ export class SnapshotBook {
 
 	/**
 	 * Run right after `setCurrent` of the same record `r`. Below its sequence, keeps only the bodies a spend can
-	 * still prove against, one per root: the newest whose combined root is `r.root` or `r.priorRoot`, matched by
+	 * still prove against, one per root: the newest whose registry root is `r.root` or `r.priorRoot`, matched by
 	 * root, since a same-root re-post leaves the live prior more than one sequence back. A root the record's own
-	 * body serves keeps none below it. So the book stays bounded however often the same lists are re-posted. A
+	 * body serves keeps none below it. So the book stays bounded however often the same list is re-posted. A
 	 * client asking an older sequence of a live root gets a 404 and reads the latest record. A retired prior's
 	 * body goes at once: serving it would help build a path the ASP revoked. Sends never resolved at one sequence
 	 * go together: the record moved past before a read could tell which landed. The record's sequence and newer
@@ -65,7 +64,7 @@ export class SnapshotBook {
 	prune(r: Pick<RootRecord, "sequence" | "root" | "priorRoot">): void {
 		const resolved = (sequence: bigint) => {
 			const held = this.held.get(sequence)
-			return held?.length === 1 && held[0] ? combineRoots(held[0].poolRoot, held[0].birthRoot) : null
+			return held?.length === 1 && held[0] ? registryRoot(held[0].poolRoot) : null
 		}
 		const served = new Set([resolved(r.sequence)])
 		for (const sequence of [...this.held.keys()].sort(descending)) {
@@ -83,12 +82,12 @@ export class SnapshotBook {
 
 	/**
 	 * Points `/latest` at the registry's current record, or at nothing when this process holds no snapshot
-	 * with its roots and lengths, as after `set_poster` clears the record at the next sequence. Keeps only the
+	 * with its root and length, as after `set_poster` clears the record at the next sequence. Keeps only the
 	 * body that matches at the record's sequence.
 	 */
-	setCurrent(r: Pick<RootRecord, "sequence" | "poolRoot" | "birthRoot" | "poolSize" | "birthSize">): void {
+	setCurrent(r: Pick<RootRecord, "sequence"> & List): void {
 		const held = this.held.get(r.sequence)
-		const match = held?.find((h) => sameLists(h, r))
+		const match = held?.find((h) => sameList(h, r))
 		// Another record under this sequence means each body held there is a send that lost, to another post or to
 		// a reset; the last post's body, under an older sequence, keeps serving its root while that root is live.
 		if (held && !match) this.held.delete(r.sequence)
@@ -110,11 +109,10 @@ export class SnapshotBook {
 }
 
 /**
- * The record this bot instance signed last, with the lists behind its root, in memory only: a restart, or another
+ * The record this bot instance signed last, with the list behind its root, in memory only: a restart, or another
  * instance in the same process, serves none until its own first signature. It is serialized as it arrives, so
  * neither a later change to that object nor the book moving changes what is served. It does not wait for a post of
- * those lists: the pool set is the ASP API's set that hashes to the root on Ethereum, and the birth list is the one
- * the registry's record already names.
+ * that list: it is the ASP API's set that hashes to the root on Ethereum.
  */
 export class LatestRecord {
 	private last: string | undefined
@@ -148,8 +146,8 @@ function routed(path: string | undefined, book: SnapshotBook, latest: LatestReco
 
 /**
  * The two snapshot routes and the record route, which `latest` serves; without it, that route answers 404. The query
- * string is dropped unread, so no request can name a label. The page verifies both lists of a snapshot when it
- * downloads it, before it checks any label.
+ * string is dropped unread, so no request can name a label. The page verifies a snapshot's list against its root
+ * when it downloads it, before it checks any label.
  */
 export function respond(method: string, url: string, book: SnapshotBook, latest?: LatestRecord): Reply {
 	if (method !== "GET") return { status: 405, headers: { ...HEADERS, allow: "GET" }, body: "" }

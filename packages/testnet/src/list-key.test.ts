@@ -23,7 +23,7 @@ const WORD = keccak256(stringToHex("pp.testnet.list-key.test"))
 const holder = (aspSigner?: string, generation = 8) => ({
 	target: "own",
 	generation,
-	bridge: { registryArgs: { admin: WORD, poster: WORD, birthIntake: WORD, ...(aspSigner && { aspSigner, aspWindowSec: 900 }) } },
+	bridge: { registryArgs: { admin: WORD, poster: WORD, ...(aspSigner && { aspSigner, aspWindowSec: 900 }) } },
 })
 const refusal = (f: () => unknown): Error => {
 	try {
@@ -125,12 +125,13 @@ describe("the bot's list key", () => {
 })
 
 describe("the bot's run", () => {
-	const ownG7 = parseDeployment(JSON.parse(readFileSync(new URL("../deployments/testnet-own-g7.json", import.meta.url), "utf8"))) as Full
+	// Generation 1's classes, in today's form.
+	const own = parseDeployment(JSON.parse(readFileSync(new URL("../fixtures/testnet-own.template.json", import.meta.url), "utf8"))) as Full
 	const secrets = { poster: generateKey("l2") }
 
 	it("runs for a file of this tree's classes, and refuses another generation's before any key is read", async () => {
 		await expect(assertBotGeneration((await treeGeneration()) as never)).resolves.toBeUndefined()
-		await expect(assertBotGeneration(ownG7)).rejects.toMatchObject({
+		await expect(assertBotGeneration(own)).rejects.toMatchObject({
 			guard: "generation",
 			message: expect.stringMatching(/^generation: the bot posts for this tree's generation only: expected\.tokenClassId /),
 		})
@@ -142,15 +143,15 @@ describe("the bot's run", () => {
 	it("passes the ASP key, its window and the rollup version exactly when the registry pins a key, as the bot's own check takes them", () => {
 		const aspKey = generateKey("l1")
 		const aspSigner = privateKeyToAddress(aspKey).toLowerCase() as Address
-		const registryArgs = { ...(ownG7.bridge.registryArgs ?? holder().bridge.registryArgs), aspSigner, aspWindowSec: 900 }
-		const g8 = { ...ownG7, bridge: { ...ownG7.bridge, registryArgs } }
+		const registryArgs = { ...(own.bridge.registryArgs ?? holder().bridge.registryArgs), aspSigner, aspWindowSec: 900 }
+		const g8 = { ...own, bridge: { ...own.bridge, registryArgs } }
 		const signed = standaloneBotRun(g8, { ...secrets, aspSigner: aspKey }, 7)
-		expect(signed.config.deployment).toMatchObject({ aspSigner, aspWindowSec: 900, rollupVersion: ownG7.network.rollupVersion })
+		expect(signed.config.deployment).toMatchObject({ aspSigner, aspWindowSec: 900, rollupVersion: own.network.rollupVersion })
 		expect(signed.secrets.aspSigner).toBe(aspKey)
 		expect(() => checkStandaloneConfig(signed.config, signed.secrets)).not.toThrow()
 		expect(() => standaloneBotRun(g8, secrets, 7)).toThrow(/no list key was read/)
-		expect(() => standaloneBotRun(ownG7, { ...secrets, aspSigner: aspKey }, 7)).toThrow(/a list key for a registry that pins none/)
-		const unsigned = standaloneBotRun(ownG7, secrets, 7)
+		expect(() => standaloneBotRun(own, { ...secrets, aspSigner: aspKey }, 7)).toThrow(/a list key for a registry that pins none/)
+		const unsigned = standaloneBotRun(own, secrets, 7)
 		for (const k of ["aspSigner", "aspWindowSec", "rollupVersion"]) expect(unsigned.config.deployment).not.toHaveProperty(k)
 		expect(unsigned.secrets).not.toHaveProperty("aspSigner")
 		expect(unsigned.secrets.poster).toEqual(Fr.fromHexString(secrets.poster))
@@ -161,11 +162,11 @@ describe("the bot's run", () => {
 		const aspKey = generateKey("l1")
 		const aspSigner = privateKeyToAddress(aspKey).toLowerCase() as Address
 		const bot = (aspWindowSec: number) => () => {
-			const registryArgs = { ...(ownG7.bridge.registryArgs ?? holder().bridge.registryArgs), aspSigner, aspWindowSec }
-			const run = standaloneBotRun({ ...ownG7, bridge: { ...ownG7.bridge, registryArgs } }, { ...secrets, aspSigner: aspKey }, 7)
+			const registryArgs = { ...(own.bridge.registryArgs ?? holder().bridge.registryArgs), aspSigner, aspWindowSec }
+			const run = standaloneBotRun({ ...own, bridge: { ...own.bridge, registryArgs } }, { ...secrets, aspSigner: aspKey }, 7)
 			checkStandaloneConfig(run.config, run.secrets)
 		}
-		const deploy = (aspWindowSec: number) => () => assertDeployable({ network: ownG7.network, expected: { aspSigner, aspWindowSec } })
+		const deploy = (aspWindowSec: number) => () => assertDeployable({ network: own.network, expected: { aspSigner, aspWindowSec } })
 		expect(bot(660)).toThrow("deployment.aspWindowSec 660 must exceed")
 		expect(deploy(660)).toThrow("expected.aspWindowSec 660 s is too short")
 		expect(bot(661)).not.toThrow()

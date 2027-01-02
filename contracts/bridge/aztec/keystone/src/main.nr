@@ -7,7 +7,7 @@ use aztec::protocol::address::{AztecAddress, EthAddress};
 use aztec::protocol::traits::FromField;
 use claim_secret_lib::{derive_claim_secret, DOM_SEP__TOKEN_BRIDGE_PRIVATE_CLAIM_SECRET};
 
-// The v1 wire format, pool hashes, label paths, claim secret and birth hashes against
+// The v1 wire format, pool hashes, label paths, registry roots and claim secret against
 // packages/bridge-spec/vectors/v1.json (generated).
 mod vectors_v1;
 

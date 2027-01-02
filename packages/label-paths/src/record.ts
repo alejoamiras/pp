@@ -3,14 +3,18 @@ import { assertRecordRoot, type RootRecord, SnapshotError } from "./snapshot"
 
 export type Hex = `0x${string}`
 
-/** The registry's `current` slot: `WithHash<RootRecord, RECORD_FIELDS>` keeps the seven fields here, in order, then their hash. A test pins it to the artifact. */
+/** The registry's `current` slot: `WithHash<RootRecord, RECORD_FIELDS>` keeps the six fields here, in order, then their hash. A test pins it to the artifact. */
 export const ROOT_RECORD_SLOT = 4n
 
-/** The registry's `birth_intake` slot: zero there pauses shields, payment requests and payments. A test pins it to the artifact. */
-export const BIRTH_INTAKE_SLOT = 12n
-
-/** The registry's `SIZES_SLOT`, outside its declared storage: the pool list's length here, the birth list's one slot up. A test pins it to the source. */
+/** The registry's `SIZES_SLOT`, outside its declared storage: the pool list's length. A test pins it to the source. */
 export const SIZES_SLOT = 0x6c6973745f73697a6573n
+
+/**
+ * The class of the committed `AspRootRegistry`, the one whose storage {@link RECORD_LAYOUT} describes. An earlier class
+ * laid its record out otherwise, so {@link readRootRecord} refuses any other before it reads a slot. bridge-core's
+ * class-id test pins it to the artifact.
+ */
+export const REGISTRY_CLASS_ID: Hex = "0x0ab2ff081dfedda4d84bea73c436180db96f15e69546babfb1b07aaf40d83a71"
 
 /** One field of the record {@link readRootRecord} returns: the Noir field it mirrors, that field's type and its storage slot. */
 export type RecordSlot = Readonly<{ field: keyof RootRecord; noir: string; type: "u32" | "u64" | "Field"; slot: bigint }>
@@ -28,22 +32,30 @@ export const RECORD_LAYOUT: readonly RecordSlot[] = Object.freeze([
 	...laidOut(ROOT_RECORD_SLOT, [
 		{ field: "sequence", noir: "sequence", type: "u64" },
 		{ field: "poolRoot", noir: "pool_root", type: "Field" },
-		{ field: "birthRoot", noir: "birth_root", type: "Field" },
 		{ field: "l1Block", noir: "l1_block", type: "u64" },
 		{ field: "rootTime", noir: "root_time", type: "u64" },
 		{ field: "root", noir: "root", type: "Field" },
 		{ field: "priorRoot", noir: "prior_root", type: "Field" },
 	]),
-	...laidOut(SIZES_SLOT, [
-		{ field: "poolSize", noir: "pool", type: "u32" },
-		{ field: "birthSize", noir: "birth", type: "u32" },
-	]),
+	...laidOut(SIZES_SLOT, [{ field: "poolSize", noir: "pool", type: "u32" }]),
 ])
 
 export class RegistryAddressError extends Error {
 	constructor(value: unknown) {
 		super(`registry must be an AztecAddress string (0x and 64 lower-case hex digits, below p): ${String(value)}`)
 		this.name = "RegistryAddressError"
+	}
+}
+
+/** The registry address holds no contract, or one of a class other than {@link REGISTRY_CLASS_ID}. */
+export class RegistryClassError extends Error {
+	constructor(readonly found: string | null) {
+		super(
+			found === null
+				? "readRootRecord: no contract at the registry address"
+				: `readRootRecord: the registry is of class ${found}, not ${REGISTRY_CLASS_ID}`,
+		)
+		this.name = "RegistryClassError"
 	}
 }
 
@@ -223,6 +235,16 @@ function settle<T>(method: string, sent: Answer | Failure, attempt: number): T {
 }
 
 type Anchor = { number: number; hash: Hex }
+type Instance = { currentContractClassId?: unknown }
+
+/** Throws `RegistryClassError` unless `registry` holds a contract of {@link REGISTRY_CLASS_ID} at `anchor`. */
+async function assertRegistryClass(url: string, registry: Hex, anchor: Anchor, signal?: AbortSignal): Promise<void> {
+	const instance = await rpc<Instance | null>(url, "node_getContract", [registry, anchor], signal)
+	if (instance === null || instance === undefined) throw new RegistryClassError(null)
+	const found = instance.currentContractClassId
+	if (typeof found !== "string" || !HASH.test(found)) throw new Error("node_getContract: no class id in the answer")
+	if (found.toLowerCase() !== REGISTRY_CLASS_ID) throw new RegistryClassError(found.toLowerCase())
+}
 type BlockData = { blockHash?: unknown; header?: { globalVariables?: { blockNumber?: unknown } } }
 
 function blockParam(at: number | Hex | undefined): unknown {
@@ -262,31 +284,30 @@ function decode(v: unknown, field: string, limit: bigint): bigint {
 }
 
 /**
- * Throws unless `r` is a record the registry can hold. A zero pool root is `set_poster`'s reset (or no
- * post yet), which clears every field but `sequence`, the prior root included. Any other record has a pool length, a birth length
- * that is 0 exactly when the birth root is, and `root = combineRoots(poolRoot, birthRoot)`. A violation
- * throws `SnapshotError("RootMismatch")` naming the field, except a pool root without a pool length,
- * which throws an `Error`: the registry predates list lengths.
+ * Throws `SnapshotError("RootMismatch")`, naming the field, unless `r` is a record the registry can hold. A zero
+ * pool root is `set_poster`'s reset (or no post yet), which clears every field but `sequence`, the prior root
+ * included. Any other record has a pool length and `root = registryRoot(poolRoot)`.
  */
 export function checkRootRecord(r: RootRecord): void {
 	if (r.poolRoot === 0n) {
-		for (const k of ["root", "priorRoot", "birthRoot", "l1Block", "rootTime", "poolSize", "birthSize"] as const)
+		for (const k of ["root", "priorRoot", "l1Block", "rootTime", "poolSize"] as const)
 			if (r[k] !== 0n) throw new SnapshotError("RootMismatch", k)
 		return
 	}
-	if (r.poolSize === 0n) throw new Error("readRootRecord: a pool root without a pool length: the registry predates list lengths")
-	if ((r.birthRoot === 0n) !== (r.birthSize === 0n)) throw new SnapshotError("RootMismatch", "birthSize")
+	if (r.poolSize === 0n) throw new SnapshotError("RootMismatch", "poolSize")
 	assertRecordRoot(r)
 }
 
 /**
- * The registry's record and list lengths, keyless, by plain JSON-RPC to an Aztec node. `at` (a block
- * number or hash; default the latest block) is resolved to one block's height and hash first, and all
- * nine slots are read at both, so the lengths are the ones posted with the roots. Aztec 6.0.0's node
+ * The registry's record and pool length, keyless, by plain JSON-RPC to an Aztec node. `at` (a block number or hash;
+ * default the latest block) is resolved to one block's height and hash, the registry's class is checked there before
+ * any slot is read, so none is read from a registry whose storage {@link RECORD_LAYOUT} does not describe, and all
+ * seven slots are read at both, so the length is the one posted with the root. Aztec 6.0.0's node
  * checks `{ number, hash }` against its block at that height, then reads by height alone, so the height is
  * resolved again after the reads: a block that replaced the anchor during the call throws; one replaced and
  * restored within the call (A, then B, then A) is not caught. A bare hash the node does not check. Throws
- * `RegistryAddressError` before any request for a malformed `registry`, an `Error` naming the JSON-RPC
+ * `RegistryAddressError` before any request for a malformed `registry`, `RegistryClassError` before any slot is read
+ * for an address that holds no contract or another class, an `Error` naming the JSON-RPC
  * method on a node error, an out-of-range value or a block other than the one asked for, and what
  * `checkRootRecord` throws for a record the registry cannot hold. Each request tries a transport failure
  * twice more with the same parameters, after 250 ms and then 1 s, so it adds at most 1.25 s plus two attempts
@@ -303,6 +324,7 @@ export async function readRootRecord(a: {
 	if (typeof a.registry !== "string" || !ADDRESS.test(a.registry) || BigInt(a.registry) >= BN254_P)
 		throw new RegistryAddressError(a.registry)
 	const anchor = await blockAnchor(a.aztecNode, a.at, a.signal)
+	await assertRegistryClass(a.aztecNode, a.registry, anchor, a.signal)
 	const slots = RECORD_LAYOUT.map((e) => e.slot)
 	// The first slot to fail ends the others, so none keeps retrying after the read has failed.
 	const batch = linked(a.signal)

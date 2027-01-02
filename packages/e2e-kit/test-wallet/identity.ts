@@ -54,7 +54,6 @@ const LINK = exactly({
 			exactly({
 				admin: aztec,
 				poster: aztec,
-				birthIntake: aztec,
 				aspSigner: optional(evm),
 				aspWindowSec: optional(windowSec),
 			} satisfies Record<keyof NonNullable<LinkBridge["registryArgs"]>, Check>),

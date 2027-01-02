@@ -384,7 +384,7 @@ export const SUITES: Suite[] = [
 		expected: 4,
 	},
 	// packages/testnet owns the parts below, each on an anvil fork of Sepolia at its last finalized block,
-	// forked through the public endpoint testnet-own.json commits, with keys generated into a scratch home
+	// forked through the public endpoint the own template commits, with keys generated into a scratch home
 	// and every send to the fork. The fork anvil's group ends with the part, so the kill at the bound ends it
 	// too, leaving the run's directory under ~/.cache/pp. The workflow has fetched the pool already.
 	// `fork`: the own target's `keys`, `fund`, `deploy-pool`, `verify-deployment --pool-only`, the mock ASP

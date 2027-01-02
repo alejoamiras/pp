@@ -98,6 +98,7 @@ jobs:
               - 'packages/testnet/runtime-pins.json'
               - 'packages/testnet/src/**'
               - 'packages/testnet/deployments/**'
+              - 'packages/testnet/fixtures/**'
               # The other workspace inputs those CLIs load: the fork guard's pinned anvil, the bot's account
               # helpers, and pp-env's manifest and the toolchain pins it reads.
               - 'packages/sepolia-fork/src/**'

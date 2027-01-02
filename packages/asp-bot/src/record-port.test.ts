@@ -1,6 +1,6 @@
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
-import { type Hex, RegistryAddressError, readRootRecord, SnapshotError } from "@pp/label-paths"
+import { type Hex, RegistryAddressError, RegistryClassError, readRootRecord, SnapshotError } from "@pp/label-paths"
 import { describe, expect, it } from "vitest"
 import { errorText } from "./error-text"
 import { recordPort } from "./record-port"
@@ -20,6 +20,8 @@ describe("the record port", () => {
 			new RangeError("at: not a block hash: 0x12"),
 			new SnapshotError("RootMismatch", "root"),
 			new RegistryAddressError("0x12"),
+			new RegistryClassError(null),
+			new RegistryClassError(`0x${"ab".repeat(32)}`),
 		]
 		for (const e of own) await expect(failing(e)(AT).catch(errorText)).resolves.toBe(e.message)
 		const text = "https://user:key@node.example/rpc"

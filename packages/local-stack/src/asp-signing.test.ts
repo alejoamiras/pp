@@ -12,10 +12,10 @@ await mkdir(join(RUNS_DIR, ".."), { recursive: true })
 const scratch = await mkdtemp(join(RUNS_DIR, "..", "local-stack-unit-asp-"))
 afterAll(() => rm(scratch, { recursive: true, force: true }))
 
-/** A record over `pool`, in the version-1 ranges; its roots and signature are placeholders, as the writer checks none. */
+/** A record over `pool`, in the version-2 ranges; its roots and signature are placeholders, as the writer checks none. */
 function record(pool: bigint[], sequence = 3n): SignedAspLists {
-	const r = { sequence, poolRoot: 5n, birthRoot: 0n, l1Block: 9n, rootTime: 100n, root: 7n, priorRoot: 0n }
-	return { signed: { record: r, signedAt: 124n, signature: `0x${"1b".repeat(65)}` }, lists: { pool, birth: [] } }
+	const r = { sequence, poolRoot: 5n, l1Block: 9n, rootTime: 100n, root: 7n, priorRoot: 0n }
+	return { signed: { record: r, signedAt: 124n, signature: `0x${"1b".repeat(65)}` }, lists: { pool } }
 }
 
 describe("the local ASP key", () => {

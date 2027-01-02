@@ -149,6 +149,7 @@ unknown:
   - '!packages/testnet/**/*[sS][rR][cC]/[tT][eE][eE]-[tT][aA][rR][gG][eE][tT][sS].[tT][eE][sS][tT].[tT][sS]*/**'
   - '!packages/testnet/creation-codes.json'
   - '!packages/testnet/deployments/**'
+  - '!packages/testnet/fixtures/**'
   - '!packages/testnet/package.json'
   - '!packages/testnet/pool-creation-codes.json'
   - '!packages/testnet/runtime-pins.json'

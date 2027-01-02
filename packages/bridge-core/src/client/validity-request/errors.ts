@@ -35,11 +35,11 @@ const VALIDITY_REQUEST_FAILURES = [
 	/** A screened spend's label has no path among the caller's: the ASP record the request carries does not list it. */
 	"ASP_PATH_MISSING",
 	/**
-	 * A signed ASP record or its lists are not in the version-1 wire form: a key missing or unknown, a number that is no
-	 * decimal string, a word or a leaf out of its range, a list past `MAX_LEAVES`, or birth leaves out of order.
+	 * A signed ASP record or its list are not in the version-2 wire form: a key missing or unknown, a number that is no
+	 * decimal string, a word or a leaf out of its range, or a list past `MAX_LEAVES`.
 	 */
 	"ASP_RECORD_MALFORMED",
-	/** A signed ASP record's pool or birth list does not rebuild the root the record names. */
+	/** A signed ASP record's pool list does not rebuild the pool root the record names. */
 	"ASP_LISTS_MISMATCH",
 	/** A signed ASP record the enclave still takes at the anchor leaves less of its window than the caller's margin. */
 	"ASP_RECORD_MARGIN",

@@ -548,7 +548,15 @@ describe("home", () => {
 		await waitFor(() => labelRow(LABELS.active).getByText("No allow list yet"))
 	})
 
-	test("an allow list that cannot be read says so once the page's retry fails too", async () => {
+	test.each([
+		["cannot be read", new Error("node down"), "Allow list unreadable", "refresh to try again"],
+		[
+			"is in a registry the page cannot read",
+			new AllowListError("LIST_WRONG_REGISTRY"),
+			"Allow list not readable here",
+			messageOf("LIST_WRONG_REGISTRY"),
+		],
+	])("an allow list that %s says so once the page's retry fails too", async (_, error, state, detail) => {
 		// The page asks a failed read once more after 1 s; fake time passes that wait instead of real time.
 		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true })
 		onTestFinished(() => void vi.useRealTimers())
@@ -560,7 +568,7 @@ describe("home", () => {
 					...s.allowList,
 					current: () => {
 						reads++
-						return Promise.reject(new Error("node down"))
+						return Promise.reject(error)
 					},
 				},
 			}),
@@ -569,7 +577,7 @@ describe("home", () => {
 		await waitFor(() => expect(reads).toBe(1))
 		await act(async () => {})
 		await act(() => vi.advanceTimersByTimeAsync(1_000))
-		expect(await allowLine("Allow list unreadable")).toBe("Allow list unreadable refresh to try again")
+		expect(await allowLine(state)).toBe(`${state} ${detail}`)
 		expect(reads).toBe(2)
 	})
 })
