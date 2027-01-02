@@ -537,8 +537,8 @@ describe("a tick, edges", () => {
 	})
 
 	// Fails if a zero root from Ethereum is taken as an empty list: held over the cleared record, it fails every later
-	// tick, a post included, until a restart.
-	it("reads a zero root from Ethereum as no set, holds nothing over it, and posts once Ethereum names a list", async () => {
+	// tick, a post included, until a restart. Or if it reads as an empty set, which a pool before its first root is.
+	it("halts on a zero root from Ethereum under its own name, holds nothing over it, and posts once Ethereum names a list", async () => {
 		const { s, ports, reset } = chain()
 		const book = new SnapshotBook()
 		const bot = poster(ports, book)
@@ -547,7 +547,8 @@ describe("a tick, edges", () => {
 		s.chainRoot = 0n
 		s.aspLeaves = []
 		const ticks = [await bot.tick(), await bot.tick()]
-		expect([ticks, book.body("latest")]).toEqual([Array(2).fill({ post: false, reason: "empty_set" }), undefined])
+		expect([ticks, book.body("latest")]).toEqual([Array(2).fill({ post: false, reason: "zero_asp_root" }), undefined])
+		expect(s.logs.slice(-2)).toEqual(["zero_asp_root", "zero_asp_root"])
 		s.chainRoot = root(set1)
 		s.aspLeaves = set1
 		expect((await bot.tick()).post).toBe(true)

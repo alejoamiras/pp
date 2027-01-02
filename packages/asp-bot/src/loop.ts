@@ -41,7 +41,14 @@ export interface Ports {
 	log(event: string, fields?: Record<string, unknown>): void
 }
 
-type Halt = "not_poster" | "no_l1_block" | "empty_set" | "asp_root_mismatch" | "size_mismatch" | "matched_block_unconfirmed"
+type Halt =
+	| "not_poster"
+	| "no_l1_block"
+	| "empty_set"
+	| "zero_asp_root"
+	| "asp_root_mismatch"
+	| "size_mismatch"
+	| "matched_block_unconfirmed"
 /**
  * A landed post carries the record read after it, `null` when that read failed or found another sequence: `post_root`
  * derives the prior root, so the arguments alone do not give the record. `asp_deferred`: the ASP API is needed but its
@@ -79,6 +86,11 @@ type ListAt = { pool: Pool; e: L1Block; earlier: boolean }
 const drops = (before: readonly bigint[], after: readonly bigint[]): boolean => {
 	const kept = new Set(after)
 	return before.some((leaf) => !kept.has(leaf))
+}
+
+const ZERO_ASP_ROOT = {
+	why: "Ethereum's ASP registry stores no zero root, so the configured ASP registry or the Ethereum endpoint is not the pool's",
+	next: "nothing is matched, signed or posted over it, and the bot reads the root again each tick; check the configured ASP registry address and the Ethereum endpoint",
 }
 
 const ROOT_MISMATCH = {
@@ -224,8 +236,9 @@ export class Poster {
 		}
 		this.ctx.step = "aspRootAt"
 		const root = await p.aspRootAt(selected)
-		// Ethereum's registry refuses a zero root, so a zero answer names no set either: no list is built or held over it.
-		if (root === null || root === 0n) return this.halt("empty_set", { l1Block: selected.number })
+		if (root === null) return this.halt("empty_set", { l1Block: selected.number })
+		// Before any list is matched, held or signed over it: a cleared record's zero root would match an empty list.
+		if (root === 0n) return this.halt("zero_asp_root", { l1Block: selected.number, ...ZERO_ASP_ROOT })
 		const matched = this.pool?.root === root
 		this.ctx.step = "aspApi"
 		const at = this.listAt(await this.poolFor(root, tip.time), selected, record)

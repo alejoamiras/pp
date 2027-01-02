@@ -12,6 +12,9 @@ build a label path. Demo grade: snapshots live in memory, and a restart serves o
 2. Reads `latestASPRoot()` at that block and, for a root it has not matched yet, the ASP API's root
    and then its leaves (see The ASP API). It refuses leaves that do not hash to the block's root. For
    the root it matched last, it asks the API's root alone, on the same floor (see Trusted inputs).
+   It halts with `empty_set` while the registry holds no root yet, and with `zero_asp_root` on a
+   root of 0, which the pool's registry never stores: the configured address or the Ethereum
+   endpoint is not the pool's.
 3. Halts with `size_mismatch` when the record holds this root with a list of another length. One
    root has one honest list, so one of the two lists is collapsed, and the feed must not replace the
    length on chain. It drops the list it fetched and downloads the feed again on a later tick, no
